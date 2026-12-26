@@ -1165,14 +1165,27 @@ pub fn run_hpp_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
 /// is sent to, by its `action` or a button's `formaction` (see
 /// [`form_led_elsewhere`]).
 pub fn run_form_action_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
-    _value: &str,
+    value: &str,
     _baseline: &[u8],
     mut send: F,
 ) -> Option<(String, String, Vec<u8>)> {
-    let probe = g11_form_action_probes().remove(0);
-    let resp = send(&probe)?;
-    let what = form_led_elsewhere(&resp, &probe)?;
-    Some((probe, what, resp))
+    let token = g11_token(8);
+    let path = g11_token(6);
+    // With a scheme, and without one for a filter that looks for `http`.
+    let mut probes: Vec<String> = ["https:", ""]
+        .iter()
+        .map(|scheme| format!("{scheme}//{token}.example/{path}"))
+        .collect();
+    probes.extend(super::checks_link_file::keeping_probes(value, &token));
+    let host = format!("//{token}.example");
+    probes.into_iter().find_map(|probe| {
+        let resp = send(&probe)?;
+        // The host as an address, not only the token: the value percent-encoded
+        // into the page's own path leads nowhere else.
+        let injected = if probe.contains(&host) { &host } else { &probe };
+        let what = form_led_elsewhere(&resp, injected)?;
+        Some((probe, what, resp))
+    })
 }
 
 impl Drop for StoredBatch {
@@ -2366,6 +2379,55 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
     let _timeouts = crate::scan_config::enter_run(shared);
     let _wanted = shared.oob.want();
     audit_items(shared, items, 0, false);
+}
+
+#[cfg(test)]
+mod form_action_keeping_tests {
+    use super::run_form_action_reflected;
+
+    fn form(action: &str) -> Option<Vec<u8>> {
+        let html = format!("<form action=\"{action}\"><button>go</button></form>");
+        Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{html}").into_bytes())
+    }
+
+    #[test]
+    fn an_address_kept_in_the_forms_own_path_or_query_is_no_hit() {
+        let encoded = |v: &str| {
+            let v = v.replace(':', "%3A").replace('/', "%2F");
+            form(&format!("/search/{v}"))
+        };
+        assert!(run_form_action_reflected("https://app.test/in", b"", encoded).is_none());
+        let query = |v: &str| form(&format!("/in?next={v}"));
+        assert!(run_form_action_reflected("https://app.test/in", b"", query).is_none());
+    }
+
+    #[test]
+    fn a_form_target_checked_by_its_first_letters_takes_a_longer_host() {
+        let page = |v: &str| {
+            form(if v.starts_with("https://app.test") {
+                v
+            } else {
+                "/in"
+            })
+        };
+        let hit = run_form_action_reflected("https://app.test", b"", page);
+        assert!(hit.is_some_and(|(probe, ..)| probe.starts_with("https://app.test")));
+    }
+
+    #[test]
+    fn a_form_target_that_must_hold_the_old_address_is_still_led_elsewhere() {
+        let page = |v: &str| {
+            let v = if v.contains("https://app.test/in") {
+                v
+            } else {
+                "/in"
+            };
+            let html = format!("<form action=\"{v}\"><button>go</button></form>");
+            Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{html}").into_bytes())
+        };
+        let hit = run_form_action_reflected("https://app.test/in", b"", page);
+        assert!(hit.is_some_and(|(probe, ..)| probe.contains("?a\n")));
+    }
 }
 
 #[cfg(test)]

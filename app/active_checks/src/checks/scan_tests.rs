@@ -854,17 +854,30 @@ fn link_manip_detects_reflected_url_target() {
     // unmodified within the response header Location").
     let loc = |v: &str| Some(format!("HTTP/1.1 302 Found\r\nLocation: {v}\r\n\r\n").into_bytes());
     assert!(run_link_manip_check("/x", loc).is_some());
-    // An allowlisting redirector (Juice Shop /redirect) rejects the bare
-    // token, so nothing is reported; the value is never kept as a prefix.
-    let allow = |v: &str| {
-        Some(if v.contains("github.com") {
+    // A redirector that wants its own address at the start: the token is not
+    // put behind a page of it, so nothing is reported.
+    let answer = |allowed: bool, v: &str| {
+        Some(if allowed {
             format!("HTTP/1.1 302 Found\r\nLocation: {v}\r\n\r\n").into_bytes()
         } else {
             format!("HTTP/1.1 406 Not Acceptable\r\n\r\nUnrecognized target URL for redirect: {v}")
                 .into_bytes()
         })
     };
-    assert!(run_link_manip_check("https://github.com/x", allow).is_none());
+    let starts = |v: &str| answer(v.starts_with("https://github.com/x"), v);
+    assert!(run_link_manip_check("https://github.com/x", starts).is_none());
+    // One that only wants it somewhere in the address leads anywhere.
+    let holds = |v: &str| answer(v.contains("https://github.com/x"), v);
+    let hit = run_link_manip_check("https://github.com/x", holds).unwrap();
+    assert!(
+        hit.payload.ends_with("?a\nhttps://github.com/x"),
+        "{}",
+        hit.payload
+    );
+    // A bare site with a prefix check: a longer host passes it.
+    let site = |v: &str| answer(v.starts_with("https://github.com"), v);
+    let hit = run_link_manip_check("https://github.com", site).unwrap();
+    assert!(hit.payload.starts_with("https://github.com") && hit.payload.len() > 18);
     let text = |v: &str| Some(format!("HTTP/1.1 200 OK\r\n\r\n<p>you said {v}</p>").into_bytes());
     assert!(run_link_manip_check("/x", text).is_none());
     assert!(run_link_manip_check("/x", |_| Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec())).is_none());
