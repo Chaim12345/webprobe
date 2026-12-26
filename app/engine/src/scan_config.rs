@@ -44,6 +44,9 @@ pub struct ProjectScanner {
     /// default: see [`ScanConfig::write_methods`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub write_methods: bool,
+    /// See [`ScanConfig::reuse_connections`]; absent: this system's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_connections: Option<bool>,
     /// S-04: "Use static JavaScript analysis" (off unless turned on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub static_js_analysis: bool,
@@ -557,6 +560,7 @@ impl Default for ProjectScanner {
             parallel_timing: false,
             desync_checks: false,
             write_methods: false,
+            reuse_connections: None,
             static_js_analysis: false,
             static_js_seconds: None,
             disabled_insertion_points: Vec::new(),
@@ -670,6 +674,20 @@ pub fn run_config(
     shared: &crate::net::Shared,
 ) -> std::sync::Arc<webprobe_support::sync::Mutex<ScanConfig>> {
     running(shared).map_or_else(|| shared_config(shared), |r| r.config)
+}
+
+/// What a scan's requests on this thread go by, put in force: the audit's
+/// timeouts, until the guard is dropped, and whether the run keeps its
+/// connections.
+pub(crate) fn enter_run(shared: &crate::net::Shared) -> crate::net::TaskTimeouts {
+    let config = run_config(shared);
+    let config = config.lock();
+    let kept = &shared.scan.run().reuse_connections;
+    kept.store(
+        config.reuse_connections,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    config.audit_timeouts.enter()
 }
 
 /// The HTTP/2 switch as a scan reads it; see [`run_config`].
@@ -800,6 +818,11 @@ pub struct ScanConfig {
     /// by default, since they change or delete what is on the target. A
     /// request the user has a scan audit keeps its method either way.
     pub write_methods: bool,
+    /// Scan requests go over kept connections, also when the project's
+    /// keep-alive setting is off (#2162). Off by default where a kept
+    /// connection cannot ask for quick acknowledgements: there each answer of
+    /// some servers would wait for a delayed one.
+    pub reuse_connections: bool,
     /// S-04: "Use static JavaScript analysis". Off unless the user turns
     /// it on (Burp's `use_static_analysis`); it gates every check whose id
     /// starts with [`webprobe_js_static::js_static::report::ID_PREFIX`].
@@ -1031,6 +1054,9 @@ impl CrawlLimits {
     }
 }
 
+/// The default of [`ScanConfig::reuse_connections`].
+const REUSE_CONNECTIONS: bool = cfg!(target_os = "linux");
+
 impl Default for ScanConfig {
     fn default() -> Self {
         ScanConfig {
@@ -1038,6 +1064,7 @@ impl Default for ScanConfig {
             parallel_timing: false,
             desync_checks: false,
             write_methods: false,
+            reuse_connections: REUSE_CONNECTIONS,
             static_js: false,
             static_js_seconds: webprobe_js_static::js_static::report::DEFAULT_SECONDS,
             disabled_insertion: BTreeSet::new(),
@@ -1173,6 +1200,7 @@ impl ScanConfig {
             parallel_timing: s.parallel_timing,
             desync_checks: s.desync_checks,
             write_methods: s.write_methods,
+            reuse_connections: s.reuse_connections.unwrap_or(REUSE_CONNECTIONS),
             static_js: s.static_js_analysis,
             static_js_seconds: s
                 .static_js_seconds
@@ -1243,6 +1271,7 @@ impl ScanConfig {
         s.parallel_timing = self.parallel_timing;
         s.desync_checks = self.desync_checks;
         s.write_methods = self.write_methods;
+        s.reuse_connections = Some(self.reuse_connections).filter(|on| *on != REUSE_CONNECTIONS);
         s.static_js_analysis = self.static_js;
         s.static_js_seconds = Some(self.static_js_seconds)
             .filter(|n| *n != webprobe_js_static::js_static::report::DEFAULT_SECONDS);
@@ -1684,6 +1713,7 @@ mod tests {
         c.parallel_timing = true;
         c.desync_checks = true;
         c.write_methods = true;
+        c.reuse_connections = !REUSE_CONNECTIONS;
         c.disabled_insertion.insert("header".into());
         c.disabled_insertion.insert(NESTED_KEY.into());
         c.crawl = CrawlLimits {

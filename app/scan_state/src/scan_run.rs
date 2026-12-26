@@ -116,6 +116,9 @@ pub struct TaskRun {
     /// (#2175). While a batch audits several items at once, this run is not
     /// held itself, and it still works.
     working_for: AtomicUsize,
+    /// The run's requests go over kept connections (#2162). Set as a scan
+    /// begins, from its configuration.
+    pub reuse_connections: AtomicBool,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,
@@ -151,6 +154,7 @@ impl TaskRun {
             stored: Arc::clone(&self.stored),
             fenced: Arc::clone(&self.fenced),
             parent: Some(Arc::clone(self)),
+            reuse_connections: AtomicBool::new(self.reuse_connections.load(Ordering::SeqCst)),
             ..TaskRun::default()
         })
     }

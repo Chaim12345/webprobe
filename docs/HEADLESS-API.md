@@ -1516,10 +1516,22 @@ Top 10 tests run on every audited request (one of them passively).
 
 ## Connection reuse
 
-By default every scan, Repeater and Intruder request opens its own
-connection, as Burp's does (`http.http1.enable_keep_alive` is off). To reuse
-HTTP/1 connections, which matters for a remote HTTPS target or one that
-limits new connections, set it:
+On Linux a scan reuses its connections by default. Over a network that saves
+most of the time: a small HTTPS target 30 ms away took 15 seconds instead of 36,
+with the same issues. Timed probes and requests that a server may read
+differently keep a connection of their own. When a server closes such
+connections early, the request is sent once more on a new one; when that goes on,
+or when the server serves few connections at a time, the scan goes back to a
+connection for each request. On Windows and macOS it is off by default, because
+some servers answer slowly there on a reused connection. Change it with:
+- desktop: "Reuse connections" in the scan configuration
+- `scan --no-connection-reuse`
+- `settings_set` with `reuse_connections`; the project saves it under the same
+  name when it is not the default
+
+By default every Repeater and Intruder request opens its own connection, as
+Burp's does (`http.http1.enable_keep_alive` is off). To reuse HTTP/1
+connections in every tool, set it:
 - desktop: Settings, Network, HTTP, "Use keep-alive for HTTP/1 if the server supports it"
 - `webprobe-headless --keep-alive proxy|scan ...` (or the same key in a
   `--config-file`)

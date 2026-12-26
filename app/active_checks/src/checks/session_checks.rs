@@ -12,7 +12,8 @@
 //!   base64url or plain), differ only in one number. Either it moves by a
 //!   fixed step and the next login's token is the one predicted from it,
 //!   or it is a Unix time (s, ms or us) at a steady offset from the
-//!   scanner's clock.
+//!   scanner's clock. A login can wait for its turn, so the token's time is
+//!   compared with the whole span between sending and answer.
 //! - Session fixation: a login sent with a made-up cookie value, and that
 //!   value then opens the user's page.
 //! - Session not invalidated after logout: the sibling logout (same path
@@ -209,9 +210,18 @@ pub enum Pattern {
     Clock { unit: &'static str },
 }
 
-/// The pattern in `tokens`, given the scanner's Unix time in microseconds
-/// when each was issued.
-pub fn pattern(tokens: &[String], issued_us: &[u128]) -> Option<Pattern> {
+/// When a login was sent and when its answer was in: the scanner's Unix
+/// time in microseconds. Its token was issued somewhere in between. In a
+/// busy scan a request can wait seconds for its turn, so the span's middle
+/// says little about when that was.
+pub type Issued = (u128, u128);
+
+/// How far the offsets of a clock's tokens may lie apart beyond what the
+/// logins' own spans explain, in microseconds.
+const CLOCK_SPREAD_US: i128 = 2_000_000;
+
+/// The pattern in `tokens`, given when each was issued.
+pub fn pattern(tokens: &[String], issued: &[Issued]) -> Option<Pattern> {
     let shapes: Vec<(String, Vec<u128>)> = tokens.iter().map(|t| shape(t)).collect();
     let first = &shapes.first()?.0;
     if shapes
@@ -228,14 +238,28 @@ pub fn pattern(tokens: &[String], issued_us: &[u128]) -> Option<Pattern> {
     };
     let vals: Vec<u128> = shapes.iter().map(|(_, n)| n[index]).collect();
     for (unit, div) in [("s", 1_000_000u128), ("ms", 1_000), ("us", 1)] {
-        let offs: Vec<i128> = vals
+        // The lowest and the highest offset from our clock that each token
+        // allows. One clock issued them all if some offset fits every one.
+        let offs: Vec<(i128, i128)> = vals
             .iter()
-            .zip(issued_us)
-            .map(|(v, t)| (*v as i128) * div as i128 - *t as i128)
+            .zip(issued)
+            .map(|(v, (sent, answered))| {
+                let told = (*v as i128).saturating_mul(div as i128);
+                (
+                    told.saturating_sub(*answered as i128),
+                    told.saturating_sub(*sent as i128),
+                )
+            })
             .collect();
-        let near = offs.iter().all(|o| o.abs() < 86_400 * 1_000_000);
-        let spread = offs.iter().max()? - offs.iter().min()?;
-        if near && spread <= 2_000_000 {
+        let near = offs.iter().all(|(low, high)| {
+            low.saturating_abs().max(high.saturating_abs()) < 86_400 * 1_000_000
+        });
+        let apart = offs
+            .iter()
+            .map(|o| o.0)
+            .max()?
+            .saturating_sub(offs.iter().map(|o| o.1).min()?);
+        if near && apart <= CLOCK_SPREAD_US {
             return Some(Pattern::Clock { unit });
         }
     }
@@ -276,16 +300,16 @@ pub fn follows(last: &str, next: &str, index: usize, step: i128) -> bool {
 /// ours, so two gaps can both be, say, an even number of steps: the step
 /// taken from them is twice the real one, and the token that follows does
 /// not fit it although the tokens do count (#2183).
-pub fn step_unsettled(tokens: &[String], issued_us: &[u128]) -> bool {
+pub fn step_unsettled(tokens: &[String], issued: &[Issued]) -> bool {
     let n = tokens.len();
     if n < 4 {
         return false;
     }
-    let Some(Pattern::Step { index, step }) = pattern(&tokens[..n - 1], &issued_us[..n - 1]) else {
+    let Some(Pattern::Step { index, step }) = pattern(&tokens[..n - 1], &issued[..n - 1]) else {
         return false;
     };
     !follows(&tokens[n - 2], &tokens[n - 1], index, step)
-        && matches!(pattern(tokens, issued_us), Some(Pattern::Step { .. }))
+        && matches!(pattern(tokens, issued), Some(Pattern::Step { .. }))
 }
 
 /// Logins sent beyond the first five while [`step_unsettled`].
@@ -345,11 +369,10 @@ impl RequestCheck for SessionManagement {
             return;
         }
         // A fresh login: its session cookie.
-        let login = |cookie: Option<(&str, &str)>| -> Option<(Vec<u8>, u128)> {
+        let login = |cookie: Option<(&str, &str)>| -> Option<(Vec<u8>, Issued)> {
             let t0 = now_us();
             let r = cx.send(aimed(&cx.req, "POST", &target, cookie, None).as_bytes())?;
-            let t1 = now_us();
-            Some((r, (t0 + t1) / 2))
+            Some((r, (t0, now_us())))
         };
         let Some((first, _)) = login(None) else {
             return;
@@ -413,7 +436,7 @@ impl RequestCheck for SessionManagement {
 
         // Predictable token.
         let mut tokens = vec![value.clone()];
-        let mut issued = vec![0u128];
+        let mut issued: Vec<Issued> = vec![(0, 0)];
         for sent in 0..4 + FURTHER_LOGINS {
             if sent >= 4 && !step_unsettled(&tokens[1..], &issued[1..]) {
                 break;
@@ -610,7 +633,7 @@ mod tests {
         let tokens =
             |numbers: &[u32]| -> Vec<String> { numbers.iter().map(|n| format!("S-{n}")).collect() };
         // Any time that the numbers are far from: they count, not tell it.
-        let clock = [1_800_000_000_000_000u128; 6];
+        let clock = [(1_800_000_000_000_000u128, 1_800_000_000_000_000u128); 6];
         let unsettled = |numbers: &[u32]| step_unsettled(&tokens(numbers), &clock[..numbers.len()]);
         assert!(unsettled(&[4031, 4033, 4037, 4040]));
         assert!(!unsettled(&[4031, 4033, 4037, 4040, 4045]), "settled at 1");
@@ -635,10 +658,11 @@ mod tests {
     #[test]
     fn token_patterns() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let at = |us: u128| (us, us);
         let t = [
-            1_797_600_000_000_000u128,
-            1_797_600_000_500_000,
-            1_797_600_001_000_000,
+            at(1_797_600_000_000_000),
+            at(1_797_600_000_500_000),
+            at(1_797_600_001_000_000),
         ];
         assert_eq!(
             pattern(&s(&["S-4001", "S-4002", "S-4003"]), &t),
@@ -678,8 +702,26 @@ mod tests {
         };
         let c = s(&[&hexed(now + 10), &hexed(now + 900), &hexed(now + 2000)]);
         assert_eq!(
-            pattern(&c, &[now, now + 880, now + 1990]),
+            pattern(&c, &[at(now), at(now + 880), at(now + 1990)]),
             Some(Pattern::Clock { unit: "us" })
+        );
+        // Logins that waited for their turn before they were sent: 5 s, not
+        // at all, and 8 s. The spans' middles are 4 s apart.
+        let late = s(&[
+            &hexed(now + 5_000_000),
+            &hexed(now + 5_010_007),
+            &hexed(now + 13_010_000),
+        ]);
+        let waited = [
+            (now, now + 5_002_000),
+            (now + 5_002_000, now + 5_012_000),
+            (now + 5_012_000, now + 13_012_000),
+        ];
+        assert_eq!(pattern(&late, &waited), Some(Pattern::Clock { unit: "us" }));
+        // The same tokens from logins answered at once: no clock runs so.
+        assert_eq!(
+            pattern(&late, &[at(now), at(now + 10_000), at(now + 20_000)]),
+            None
         );
         assert_eq!(
             pattern(&s(&["S-7001-123456", "S-7002-998877", "S-7003-000111"]), &t),

@@ -220,6 +220,36 @@ fn attack_tools_have_connections_of_their_own() {
     assert_eq!(shared.egress.h2_pool.lock().len(), 2);
 }
 
+/// The same under a scan (#2162): what the others of the connection ask is
+/// asked again, and the one it was closed for has no answer.
+#[test]
+fn a_scan_repeats_the_requests_that_another_ones_payload_cut() {
+    let shared = Shared::in_memory();
+    let run = shared.scan.run();
+    run.reuse_connections.store(true, Ordering::SeqCst);
+    let (port, accepted) = lab(&shared, &["h2"]);
+    let scan = |path: &str| {
+        let _tool = crate::net::tool_scope("Scanner");
+        let raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        crate::resource_pool::pooled_exchange(&shared, true, "127.0.0.1", port, raw.as_bytes())
+    };
+    assert!(scan("/first").resp.is_some());
+    assert!(scan("/second").resp.is_some());
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "they share one");
+    std::thread::scope(|scope| {
+        let scan = &scan;
+        let others: Vec<_> = (0..3)
+            .map(|_| scope.spawn(move || scan("/payload?wait=1500")))
+            .collect();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(scan("/close").resp.is_none());
+        for other in others {
+            let up = other.join().unwrap();
+            assert!(up.resp.is_some(), "{:?}", up.error);
+        }
+    });
+}
+
 /// A server (or a firewall before it) answers one request by closing the
 /// connection, and every request on it fails. For a while after that the
 /// requests to that server each have a connection, so that the one that

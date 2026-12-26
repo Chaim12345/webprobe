@@ -297,6 +297,9 @@ pub struct SendContext {
     /// added to it. The authorization matrix compares who is let in, so
     /// what goes out must be exactly who it says.
     pub(crate) as_written: bool,
+    /// Whether a scan's request may use a kept connection. Set where it gets
+    /// its place in the resource pool.
+    pub(crate) scan_conn: super::scan_reuse::ScanConn,
     /// The request had its conversion tags expanded: the Logger row says
     /// so. Set on an explicit context only.
     pub(crate) expanded_tags: bool,
@@ -324,6 +327,7 @@ impl SendContext {
             read_streams: false,
             history_source: None,
             as_written: false,
+            scan_conn: Default::default(),
             expanded_tags: false,
             audited: super::AUDITED.with(|a| a.borrow().clone()),
         }

@@ -256,6 +256,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Time-based probes beside other requests (WebProbe)",
             "Request smuggling and desync checks (can disturb other users)",
             "Send PUT, PATCH and DELETE requests (can change or delete data)",
+            "Reuse connections",
             "Audit checks",
             "Handling application errors",
             "Handling frequent insertion points",

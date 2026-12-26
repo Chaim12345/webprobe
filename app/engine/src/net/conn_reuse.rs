@@ -1,6 +1,7 @@
 // Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use super::scan_reuse::{self, Patience, ScanConn};
 use super::*;
 
 /// Whether the request's `Connection` header asks for the connection to
@@ -225,6 +226,9 @@ pub const READ_ERROR_PREFIX: &str = "read: ";
 pub(super) struct SendConn<'a> {
     conn: &'a mut UpstreamConn,
     timeout_ms: Option<u64>,
+    /// For the first read of a scan's request on a new connection, and how long
+    /// that may take in all.
+    patience: Option<(&'a Patience<'a>, u64)>,
 }
 
 impl<'a> SendConn<'a> {
@@ -237,13 +241,62 @@ impl<'a> SendConn<'a> {
         if let Some(ms) = timeout_ms {
             conn.set_read_timeout_ms(ms)?;
         }
-        Ok(Self { conn, timeout_ms })
+        Ok(Self {
+            conn,
+            timeout_ms,
+            patience: None,
+        })
+    }
+
+    /// [`Self::for_send`] for a request on a new connection that may wait for
+    /// our kept ones to go.
+    fn with_patience(mut self, patience: Option<&'a Patience<'a>>, ctx: &SendContext) -> Self {
+        let whole = webprobe_support::dns::read_timeout_ms_for(ctx.waits());
+        self.patience = patience.map(|patience| (patience, whole));
+        self
     }
 }
 
 impl Read for SendConn<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.conn.read(buf)
+        let Some((patience, whole)) = self.patience.take() else {
+            return self.conn.read(buf);
+        };
+        let tcp = self.conn.tcp().try_clone()?;
+        let got = patiently(patience, &tcp, whole, || self.conn.read(buf));
+        if matches!(&got, Ok(n) if *n > 0) {
+            patience.answered();
+        }
+        got
+    }
+}
+
+/// `read` from the connection of `tcp` in the turns of `patience`. It takes no
+/// longer than `whole` milliseconds, or as long as it does for zero.
+fn patiently<T>(
+    patience: &Patience<'_>,
+    tcp: &std::net::TcpStream,
+    whole: u64,
+    mut read: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    let started = std::time::Instant::now();
+    let limit = |ms| tcp.set_read_timeout(webprobe_support::dns::socket_timeout(ms));
+    loop {
+        let spent = started.elapsed().as_millis() as u64;
+        let left = match whole {
+            0 => u64::MAX,
+            whole => whole.saturating_sub(spent).max(1),
+        };
+        let turn = patience.turn().as_millis() as u64;
+        limit(turn.min(left))?;
+        let got = read();
+        let late = matches!(&got, Err(e) if matches!(e.kind(), TimedOut | WouldBlock));
+        if !late || left <= turn {
+            limit(whole)?;
+            return got;
+        }
+        patience.next();
     }
 }
 
@@ -316,10 +369,11 @@ pub fn send_inner(
     let routed = webprobe_upstream::upstream::absolute_form_request(&config, &req, host, port);
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
-        .unwrap_or_else(|| shared.conn.keep_alive.load(Ordering::SeqCst));
+        .unwrap_or_else(|| scan_reuse::wanted(shared, ctx));
     let client_header = ctx_choice(ctx).is_some_and(|c| c.reuse.client_header);
     // A header left as sent that asks for the close is not pooled.
     let keep_alive = keep_alive && !(client_header && asks_close(&routed));
+    let keep_alive = keep_alive && scan_reuse::may_keep(shared, ctx, host, port);
     let routed = if client_header {
         routed.to_vec()
     } else if keep_alive {
@@ -328,7 +382,7 @@ pub fn send_inner(
         set_connection(&routed, "close")
     };
     let key = (host.to_string(), port, config.clone(), 0);
-    let fresh = sink.as_ref().is_some_and(|s| s.sends_body());
+    let fresh = sink.as_ref().is_some_and(|s| s.sends_body()) || ctx.scan_conn == ScanConn::KeptNew;
     let pooled = if keep_alive && !fresh {
         shared.egress.pool.lock().take(&key)
     } else {
@@ -409,21 +463,37 @@ pub fn send_inner(
     // Retire on error and let the caller decide whether another send is safe.
     #[cfg(test)]
     scanner_send_admission(shared)?;
+    let patience = (!reused)
+        .then(|| Patience::new(shared, ctx, (host, port)))
+        .flatten();
     let mut conn = SendConn::for_send(&mut stream, ctx)
-        .map_err(|e| format!("response timeout not applied: {e}"))?;
+        .map_err(|e| format!("response timeout not applied: {e}"))?
+        .with_patience(patience.as_ref(), ctx);
+    let exchanged = exchange_noting(&mut conn, &routed, super::ntlm_auth::reborrow(&mut sink));
+    // Without a byte of an answer nothing has gone into the sink, and what has
+    // a body to pass on is not sent on a kept connection.
+    if reused && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), is_cut(&exchanged))
+    {
+        return send_inner(shared, &again, host, port, &req, sink);
+    }
     let Exchanged {
         resp,
         interim,
         reusable,
         timing,
-    } = exchange_noting(&mut conn, &routed, super::ntlm_auth::reborrow(&mut sink))?;
+    } = exchanged?;
     if super::proxy_ntlm::wanted(&config, &resp) && !sink.as_ref().is_some_and(|s| s.streamed()) {
         return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
             .map_err(|e| e.to_string());
     }
-    if keep_alive && reusable && response_headers_allow_reuse(&resp) {
+    if keep_alive
+        && reusable
+        && response_headers_allow_reuse(&resp)
+        && scan_reuse::may_keep(shared, ctx, host, port)
+    {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
+        scan_reuse::kept(shared, ctx, host, port);
         if reused {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
@@ -741,6 +811,8 @@ enum Shared2<'a> {
     /// The server's connections are not shared for now: the send has one
     /// of its own, which is closed after it.
     Apart,
+    /// The connection ended under the request, before an answer.
+    Cut(webprobe_h2::h2::StreamError),
 }
 
 /// The longest a request waits for a connection another one is opening.
@@ -796,6 +868,7 @@ fn send_on_shared<'a>(
                 // between the look and the send.
                 Err(failure) if !failure.sent => {}
                 Err(failure) if failure.replayable() && !replayed => replayed = true,
+                Err(failure) if failure.cut => return Ok(Shared2::Cut(failure.error)),
                 Err(failure) => return Err(failure.error),
             }
         }
@@ -888,9 +961,9 @@ pub fn send_tls_inner(
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
     let choice = ctx_choice(ctx);
-    // The sender's own reuse choice per protocol (Repeater), else the
-    // project's keep-alive setting for both.
-    let project_keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
+    // The sender's own reuse choice per protocol (Repeater), else the scan's
+    // or the project's keep-alive setting for both.
+    let project_keep_alive = scan_reuse::wanted(shared, ctx);
     let keep_alive = choice
         .and_then(|c| c.reuse.h1)
         .unwrap_or(project_keep_alive);
@@ -899,6 +972,8 @@ pub fn send_tls_inner(
         .unwrap_or(project_keep_alive);
     let client_header = choice.is_some_and(|c| c.reuse.client_header);
     let keep_alive = keep_alive && !(client_header && asks_close(&req));
+    let keep_alive = keep_alive && scan_reuse::may_keep(shared, ctx, host, port);
+    let keep_h2 = keep_h2 && scan_reuse::may_share(shared, ctx, host, port);
     let req = if client_header {
         req.to_vec()
     } else if keep_alive {
@@ -993,17 +1068,24 @@ pub fn send_tls_inner(
         match sent.map_err(|e| e.message())? {
             Shared2::Answered(response, timing) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
+                scan_reuse::stale(shared, ctx, (host, port), false);
                 return Ok((response, "HTTP/2", timing, true, Vec::new()));
             }
             Shared2::Open(turn) => opening = turn,
             // A connection to this server was cut with several requests on
             // it: for a while each request has its own.
             Shared2::Apart => share_h2 = false,
+            Shared2::Cut(error) => {
+                return match scan_reuse::stale(shared, ctx, (host, port), true) {
+                    Some(again) => send_tls_inner(shared, &again, host, port, &req, sink),
+                    None => Err(error.message()),
+                };
+            }
         }
     }
     // Pooled HTTP/1 connections are HTTP/1.x: an HTTP/2 demand without a
     // pooled h2 connection needs a fresh one.
-    let fresh = sink.as_ref().is_some_and(|s| s.sends_body());
+    let fresh = sink.as_ref().is_some_and(|s| s.sends_body()) || ctx.scan_conn == ScanConn::KeptNew;
     let pooled = if want_h2 == Some(true) || custom_sni || force_h2 || !keep_alive || fresh {
         None
     } else {
@@ -1049,10 +1131,25 @@ pub fn send_tls_inner(
     // Fresh connections settle ALPN during the handshake; if the server chose
     // h2, run this request through the HTTP/2 client (pooled connections are
     // always HTTP/1.x — the h2 path returns without pooling).
+    let patience = (!reused)
+        .then(|| Patience::new(shared, ctx, (host, port)))
+        .flatten();
     let alpn_h2 = !reused
         && match &mut stream {
             UpstreamConn::Tls(tls) => {
-                let _ = tls.conn.complete_io(&mut tls.sock);
+                let tcp = tls.sock.try_clone().ok();
+                match patience.as_ref().zip(tcp) {
+                    Some((patience, tcp)) => {
+                        let whole = webprobe_support::dns::read_timeout_ms_for(ctx.waits());
+                        let shake = || tls.conn.complete_io(&mut tls.sock);
+                        if patiently(patience, &tcp, whole, shake).is_ok() {
+                            patience.answered();
+                        }
+                    }
+                    None => {
+                        let _ = tls.conn.complete_io(&mut tls.sock);
+                    }
+                }
                 tls.conn.alpn_protocol() == Some(b"h2".as_slice())
             }
             _ => false,
@@ -1095,7 +1192,16 @@ pub fn send_tls_inner(
             // The server never processed the stream (GOAWAY, REFUSED_STREAM),
             // so one more try on a fresh connection is safe.
             Err(failure) if failure.replayable() => failure,
-            Err(failure) => return Err(failure.error.message()),
+            Err(failure) => {
+                // With others on it already, it may have ended for one of them.
+                if failure.cut
+                    && conn.cut_many()
+                    && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), true)
+                {
+                    return send_tls_inner(shared, &again, host, port, &req, sink);
+                }
+                return Err(failure.error.message());
+            }
         };
         #[cfg(test)]
         scanner_send_admission(shared)?;
@@ -1182,19 +1288,25 @@ pub fn send_tls_inner(
         }
     }
     // HTTP/1 on the wire: a request shown as HTTP/2 goes out as HTTP/1.1.
-    let req = as_http1(&req).into_owned();
+    let wire = as_http1(&req).into_owned();
     // The same unknown-outcome rule applies to HTTP/1 over TLS: never replay
     // after a write/read error, even when the socket came from the pool.
     #[cfg(test)]
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
-        .map_err(|e| format!("response timeout not applied: {e}"))?;
+        .map_err(|e| format!("response timeout not applied: {e}"))?
+        .with_patience(patience.as_ref(), ctx);
+    let exchanged = exchange_noting(&mut conn, &wire, super::ntlm_auth::reborrow(&mut sink));
+    if reused && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), is_cut(&exchanged))
+    {
+        return send_tls_inner(shared, &again, host, port, &req, sink);
+    }
     let Exchanged {
         resp: result,
         interim,
         reusable,
         timing,
-    } = exchange_noting(&mut conn, &req, sink).map_err(|e| {
+    } = exchanged.map_err(|e| {
         // A fresh connection that failed in the handshake may be a server
         // too old for this connector (#1709): say where to list it.
         let hint = if reused {
@@ -1204,9 +1316,15 @@ pub fn send_tls_inner(
         };
         format!("{e}{hint}")
     })?;
-    if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
+    if keep_alive
+        && reusable
+        && !custom_sni
+        && response_headers_allow_reuse(&result)
+        && scan_reuse::may_keep(shared, ctx, host, port)
+    {
         restore_read_timeout(&stream, ctx);
         shared.egress.tls_pool.lock().put(key, stream);
+        scan_reuse::kept(shared, ctx, host, port);
         if reused {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
@@ -1275,6 +1393,15 @@ pub(super) struct Exchanged {
     pub timing: Timing,
 }
 
+/// Whether the connection ended without a byte of an answer.
+fn is_cut(exchanged: &Result<Exchanged, ExchangeError>) -> bool {
+    match exchanged {
+        Ok(done) => done.resp.is_empty() && done.interim.is_empty(),
+        Err(ExchangeError::Write(e) | ExchangeError::Unanswered(e)) => scan_reuse::is_cut(e),
+        Err(_) => false,
+    }
+}
+
 /// Why an exchange gave no response. The text is what the send reports.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ExchangeError {
@@ -1285,6 +1412,9 @@ pub(super) enum ExchangeError {
     Body(std::io::Error),
     #[error("{prefix}{0}", prefix = READ_ERROR_PREFIX)]
     Read(std::io::Error),
+    /// The same before the first byte.
+    #[error("{prefix}{0}", prefix = READ_ERROR_PREFIX)]
+    Unanswered(std::io::Error),
     #[cfg(test)]
     #[error("budgeted transport incomplete: unmanaged stream exchange unsupported")]
     Unmanaged,
@@ -1339,14 +1469,17 @@ pub(super) fn exchange_noting<S: Read + Write + ResponseRead>(
         first: None,
     };
     let mut interim = webprobe_codec::codec::Interim::default();
-    let (resp, reusable) = webprobe_codec::codec::read_message_noting(
+    let read = webprobe_codec::codec::read_message_noting(
         &mut timed,
         &mut buffer,
         &method,
         sink,
         Some(&mut interim),
-    )
-    .map_err(ExchangeError::Read)?;
+    );
+    let (resp, reusable) = read.map_err(|e| match timed.first {
+        None => ExchangeError::Unanswered(e),
+        Some(_) => ExchangeError::Read(e),
+    })?;
     if resp.is_empty()
         && let Some(why) = refused
     {

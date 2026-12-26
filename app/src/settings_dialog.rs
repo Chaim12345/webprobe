@@ -1295,6 +1295,8 @@ mod tests {
     #[test]
     fn the_search_finds_the_controls_by_their_names() {
         use egui::accesskit::Role;
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let mut app = App::new(webprobe_core::net::Shared::in_memory());
         let mut missed = Vec::new();
         for def in PAGES {
