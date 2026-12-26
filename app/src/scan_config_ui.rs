@@ -57,6 +57,11 @@ pub(crate) fn scan_config_editor(
     )
     .on_hover_text("Look for an OpenAPI or Swagger definition on each site, and request and audit the operations of one that is found. PUT, PATCH and DELETE operations are sent only with \"Send PUT, PATCH and DELETE requests\" on; otherwise the task's log names them.");
     ui.checkbox(
+        &mut config.crawl.self_register,
+        "Sign up for an account when no login is given",
+    )
+    .on_hover_text("Where a site has a sign-up form, make an account with a made-up name and an example.com address, and crawl and audit signed in with it. Skipped with a login, session cookies or cookies for the host in the cookie jar. The account stays on the site; the event log names it.");
+    ui.checkbox(
         &mut config.crawl.discover_content,
         "Discover content before crawling (WebProbe)",
     )

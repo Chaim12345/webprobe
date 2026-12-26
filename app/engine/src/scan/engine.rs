@@ -1423,6 +1423,35 @@ fn crawl_run(
     let phase = crate::net::check_stats::phase(shared, "crawl");
     // The browser stays between these crawls, and ends with the last.
     let browser = crate::crawl_browser::hold(shared);
+    // #2219: with no session to scan in, sign up for one before anything of
+    // an origin is crawled.
+    let sign_up = !audit_only
+        && login.is_none()
+        && session_cookies.is_none()
+        && !crate::crawl_login::has_session(shared)
+        && crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .self_register;
+    let mut signed_out = std::collections::HashMap::new();
+    if sign_up {
+        let mut tried = std::collections::BTreeSet::new();
+        for url in start_urls {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if tried.insert(crate::crawl::origin_key(url))
+                && let Some(account) = crate::crawl_register::sign_up(shared, url)
+            {
+                signed_out.insert(url.clone(), account.pages);
+                if let Some(landing) = account.landing
+                    && !starts.contains(&landing)
+                {
+                    starts.push(landing);
+                }
+            }
+        }
+    }
     let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
     while next < starts.len() {
         let url = &starts[next].clone();
@@ -1603,6 +1632,12 @@ fn crawl_run(
                 &audited,
                 &mut memory,
             ));
+        }
+        // What the site showed before the sign-up comes first: signed in,
+        // the same addresses may only redirect.
+        if let Some(mut pages) = signed_out.remove(url.as_str()) {
+            pages.append(&mut items);
+            items = pages;
         }
         let items = answers.new_items(&mut audited, url, items);
         if crawl_only {
@@ -1955,12 +1990,15 @@ fn seed_is_covered(
 fn session_upkeep(shared: &Shared, e: &HistEntry) -> Option<crate::crawl_login::LoginCredentials> {
     let config = crate::scan_config::run_config(shared);
     let config = config.lock();
-    let creds = config
-        .crawl
-        .login
-        .clone()
-        .filter(|_| config.maintain_session && !config.crawl.fastest())?;
+    if !config.maintain_session || config.crawl.fastest() {
+        return None;
+    }
+    let login = config.crawl.login.clone();
     drop(config);
+    // #2219: an account the scan signed up for is kept signed in too. Items
+    // are then still audited side by side: signing in again only replaces the
+    // session's cookies.
+    let creds = login.or_else(|| crate::crawl_login::registered(shared))?;
     let login_page = e
         .resp_raw
         .as_ref()

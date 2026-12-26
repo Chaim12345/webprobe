@@ -106,6 +106,10 @@ const TYPED: &[(&str, Kind)] = &[
     ("crawler.customization.parse_api_definitions", Kind::Bool),
     ("crawler.customization.request_robots_txt", Kind::Bool),
     ("crawler.customization.request_sitemap", Kind::Bool),
+    (
+        "crawler.login_functions.attempt_to_self_register_a_user",
+        Kind::Bool,
+    ),
     ("scanner.audit_optimization.scan_speed", Kind::Str),
     ("scanner.audit_optimization.scan_accuracy", Kind::Str),
     (
@@ -610,6 +614,7 @@ pub const APPLIED: &[&str] = &[
     "crawler.customization.parse_api_definitions",
     "crawler.customization.request_robots_txt",
     "crawler.customization.request_sitemap",
+    "crawler.login_functions.attempt_to_self_register_a_user",
     "scanner.audit_optimization.scan_speed",
     "scanner.audit_optimization.scan_accuracy",
     "scanner.issues_reported.scan_type_passive",
@@ -727,6 +732,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(v) = flag("crawler.customization.request_sitemap") {
         c.crawl.sitemap = v;
+    }
+    if let Some(v) = flag("crawler.login_functions.attempt_to_self_register_a_user") {
+        c.crawl.self_register = v;
     }
     for t in &crate::scan_config::INSERTION_TYPES {
         if let Some(on) = flag(&format!("scanner.insertion_point_types.{}", t.burp)) {

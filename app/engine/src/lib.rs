@@ -20,6 +20,7 @@ pub mod crawl_extended;
 mod crawl_forms;
 pub mod crawl_live;
 pub mod crawl_login;
+mod crawl_register;
 pub mod crawled_pages;
 pub mod cve_list;
 pub mod discovery;

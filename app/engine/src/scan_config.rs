@@ -66,6 +66,9 @@ pub struct ProjectScanner {
     /// Read API definitions the crawl finds; on unless turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_api_definitions: Option<bool>,
+    /// Sign up for an account when there is no session; on unless turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_self_register: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_sitemap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -568,6 +571,7 @@ impl Default for ProjectScanner {
             crawl_max_locations: None,
             crawl_robots: None,
             crawl_api_definitions: None,
+            crawl_self_register: None,
             crawl_sitemap: None,
             crawl_engine: None,
             crawl_max_minutes: None,
@@ -903,6 +907,10 @@ pub struct CrawlLimits {
     /// definition, and request and audit the operations of one the crawl
     /// finds.
     pub api_definitions: bool,
+    /// login_functions.attempt_to_self_register_a_user: with no login and no
+    /// session cookies given, make an account where the site has a sign-up
+    /// form and crawl signed in with it.
+    pub self_register: bool,
     /// crawl_limits.maximum_crawl_time in minutes (0: no limit).
     pub max_minutes: u64,
     /// crawl_limits.maximum_request_count (0: no limit).
@@ -968,6 +976,7 @@ impl Default for CrawlLimits {
             robots: true,
             sitemap: true,
             api_definitions: true,
+            self_register: true,
             max_minutes: 150,
             max_requests: 0,
             engine: String::new(),
@@ -1216,6 +1225,7 @@ impl ScanConfig {
                 robots: s.crawl_robots.unwrap_or(d.robots),
                 sitemap: s.crawl_sitemap.unwrap_or(d.sitemap),
                 api_definitions: s.crawl_api_definitions.unwrap_or(d.api_definitions),
+                self_register: s.crawl_self_register.unwrap_or(d.self_register),
                 max_minutes: s.crawl_max_minutes.unwrap_or(d.max_minutes),
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
                 engine: s.crawl_engine.clone().unwrap_or_default(),
@@ -1281,6 +1291,7 @@ impl ScanConfig {
         s.crawl_robots = Some(self.crawl.robots);
         s.crawl_sitemap = Some(self.crawl.sitemap);
         s.crawl_api_definitions = Some(self.crawl.api_definitions).filter(|on| !on);
+        s.crawl_self_register = Some(self.crawl.self_register).filter(|on| !on);
         s.crawl_engine = Some(self.crawl.engine.clone()).filter(|e| !e.is_empty());
         s.crawl_max_minutes = Some(self.crawl.max_minutes);
         s.crawl_max_requests = Some(self.crawl.max_requests);
@@ -1385,6 +1396,9 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "request_robots_txt": c.crawl.robots,
                 "request_sitemap": c.crawl.sitemap,
                 "parse_api_definitions": c.crawl.api_definitions,
+            },
+            "login_functions": {
+                "attempt_to_self_register_a_user": c.crawl.self_register,
             },
             "crawl_project_option_overrides": c.crawl.timeouts.to_tree(),
             "error_handling": c.crawl.errors.to_tree(),
@@ -1722,6 +1736,7 @@ mod tests {
             robots: false,
             sitemap: true,
             api_definitions: false,
+            self_register: false,
             max_minutes: 10,
             max_requests: 500,
             engine: "Lightpanda".into(),
