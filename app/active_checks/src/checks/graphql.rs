@@ -1701,10 +1701,11 @@ impl PointCheck for SsiInjection {
     fn server_side(&self) -> bool {
         true
     }
-    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+    fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun) {
         if cx.stopped() {
             return;
         }
+        template_collaborator::probe_include(cx, st, pt);
         let ip = pt.ip;
         let rec = Recorder::default();
         let send = |payload: &str| -> Option<String> {
@@ -1810,10 +1811,12 @@ impl PointCheck for TemplateInjection {
     fn server_side(&self) -> bool {
         true
     }
-    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+    fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun) {
         if cx.stopped() {
             return;
         }
+        // Before the gate: a blind expression changes no answer.
+        template_collaborator::probe_templates(cx, st, pt);
         let ip = pt.ip;
         let rec = Recorder::default();
         let send = |payload: &str| -> Option<String> {
@@ -1923,10 +1926,12 @@ impl PointCheck for ReflectedXss {
     fn server_side(&self) -> bool {
         true
     }
-    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+    fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun) {
         if cx.stopped() {
             return;
         }
+        // A page this scan never sees: slots only when stored XSS is on.
+        callout::probe_script(cx, st, pt);
         let ip = pt.ip;
         let rec = Recorder::default();
         let send = |payload: &str| -> Option<Vec<u8>> {
@@ -2844,10 +2849,12 @@ impl PointCheck for SqlErrorInjection {
     fn server_side(&self) -> bool {
         true
     }
-    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+    fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun) {
         if cx.stopped() {
             return;
         }
+        // #2223: out of band first, as it needs nothing from the answer.
+        sql_collaborator::probe(cx, st, pt);
         let ip = pt.ip;
         let rec = Recorder::default();
         let send = |payload: &str| -> Option<String> {

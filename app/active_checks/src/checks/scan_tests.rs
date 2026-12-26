@@ -3774,7 +3774,8 @@ fn collaborator_pending_issues_carry_their_probe() {
         issue_type_id("SMTP header injection")
     );
     // burp.Zc99 at normal speed: replace, pipe, ampersand, combined.
-    assert_eq!(&slots[4..8], ["#0:cmd0", "#0:cmd1", "#0:cmd2", "#0:cmd3"]);
+    let cmds: Vec<_> = slots.iter().filter(|s| s.starts_with("#0:cmd")).collect();
+    assert_eq!(cmds, ["#0:cmd0", "#0:cmd1", "#0:cmd2", "#0:cmd3"]);
     let cmd = &get(&cmd0).2;
     assert_eq!(
         (cmd.name.as_str(), cmd.sev.as_str(), cmd.confidence.as_str()),
@@ -4050,6 +4051,12 @@ fn oob_slots_cover_every_point_and_xml_oob_where_it_applies() {
     // q (query), the URL parameter name (no out-of-band check runs on
     // it: Zibp.ZU, Zx8l, Zp7s), Referer (header), filename "p" (path).
     let cmd = |i: usize| (0..4).map(move |k| format!("#{i}:cmd{k}"));
+    let sql = |i: usize| ["ms", "my", "ora"].map(|db| format!("#{i}:sql{db}"));
+    let code = |i: usize| {
+        (["jel", "spel", "spelh", "ognl", "fm", "vm", "th"].iter())
+            .map(move |engine| format!("#{i}:tpl{engine}"))
+            .chain([format!("#{i}:ssicmd"), format!("#{i}:xssb")])
+    };
     // Each value gets the bare domain and http:// (burp.Zbxl.Zu at Normal).
     let want: Vec<String> = ["#0:ext", "#0:ext1", "#0:xsd", "#0:xi"]
         .iter()
@@ -4075,6 +4082,15 @@ fn oob_slots_cover_every_point_and_xml_oob_where_it_applies() {
                 .iter()
                 .map(|s| format!("#host:ce:{s}")),
         )
+        // The blind injection probes come last (#2223). No include is tried
+        // in the Referer header.
+        // A number is tried bare and quoted.
+        .chain(["ms", "msq", "my", "myq", "ora", "oraq"].map(|db| format!("#0:sql{db}")))
+        .chain(code(0))
+        .chain(sql(2))
+        .chain(code(2).filter(|s| !s.ends_with("ssicmd")))
+        .chain(sql(3))
+        .chain(code(3))
         .collect();
     let default = crate::scan_config::ScanConfig::default();
     assert_eq!(slots_for(req, ScanSpeed::Normal, &default), want);
