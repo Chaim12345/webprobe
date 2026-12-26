@@ -33,8 +33,10 @@ pub struct ScanOps {
     pub pooled_oob: fn(&Shared, &[u8]) -> OobSlots,
     /// SMTP header injection pairs for a plain audit (F-05, #1299).
     pub pooled_smtp: fn(&Shared, &[u8]) -> Vec<SmtpOob>,
-    /// Open the stored-input batch for one task (dropped as the task ends).
-    pub open_stored_batch: fn(&Arc<Shared>) -> Box<dyn Any>,
+    /// Open the stored-input batch for one task (dropped as the task ends);
+    /// true for a task that crawls, whose audit sends the once-per-host
+    /// checks again (#2201).
+    pub open_stored_batch: fn(&Arc<Shared>, bool) -> Box<dyn Any>,
     /// Before an audit item is scanned: true to scan it, false when the
     /// audit's plan leaves nothing to attack (passive, or no point under
     /// its ranges). M4 rows 9-10.
@@ -963,7 +965,10 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     let _tool = crate::net::tool_scope("Scanner");
     // One stored-input store for the whole task; stage A4 runs as the
     // task ends (scan::StoredBatch).
-    let stored = scan_ops().map(|ops| (ops.open_stored_batch)(shared));
+    // The crawl inside the task joins this batch, so what a new crawl starts
+    // afresh is said here (#2201).
+    let crawls = matches!(kind, TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. });
+    let stored = scan_ops().map(|ops| (ops.open_stored_batch)(shared, crawls));
     // One (entry, prepared payloads) item per request; plain audits draw
     // their OOB payloads from the pool when they reach it.
     type Prepared = Option<(Vec<(String, String, String)>, Vec<SmtpOob>)>;
@@ -1351,6 +1356,33 @@ mod tests {
             !cookies_a.lock().iter().any(|c| c.contains("sid=bbb")),
             "task b's session never reached task a's site"
         );
+    }
+
+    /// #2201: a crawl task starts with no host marked as probed, so its
+    /// audit sends the once-per-host checks a scan before it sent; an audit
+    /// without a crawl keeps the marks, as Burp's does.
+    #[test]
+    fn a_crawl_task_forgets_which_hosts_an_earlier_scan_probed() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .crawl
+            .engine = "none".into();
+        let (port, _) = login_site("alice", "aaa");
+        let mark = || {
+            let dedup = shared.scan_dedup();
+            dedup.openapi_hosts.lock().insert("probed".into());
+        };
+        let marked = || shared.scan_dedup().openapi_hosts.lock().contains("probed");
+        mark();
+        let audit = enqueue(&shared, "audit", TaskKind::Audit(Vec::new()));
+        assert!(wait_for(&shared, audit, TaskState::Finished, 60));
+        assert!(marked(), "an audit keeps what the scans before it probed");
+        let url = format!("http://127.0.0.1:{port}/");
+        let crawl = enqueue(&shared, "crawl", TaskKind::Crawl { urls: vec![url] });
+        assert!(wait_for(&shared, crawl, TaskState::Finished, 120));
+        assert!(!marked(), "a crawl starts with fresh marks");
     }
 
     /// `scanner.error_handling`: audit items whose probes all go

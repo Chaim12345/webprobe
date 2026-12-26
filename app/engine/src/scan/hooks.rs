@@ -100,7 +100,9 @@ pub fn register_task_ops() {
         },
         pooled_oob: |shared, req_raw| crate::scan::pooled_oob(shared, req_raw),
         pooled_smtp: |shared, req_raw| crate::scan::pooled_smtp(shared, req_raw),
-        open_stored_batch: |shared| Box::new(crate::scan::StoredBatch::open(shared)),
+        open_stored_batch: |shared, crawls| {
+            Box::new(crate::scan::StoredBatch::open(shared, crawls))
+        },
         audit_gate: |shared, id, entry| {
             crate::scan::audit_ranges::before_scan(shared, id, entry)
                 == crate::scan::audit_ranges::Next::Scan

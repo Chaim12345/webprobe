@@ -5729,7 +5729,7 @@ fn host_probe_incomplete_wire_attempts_wait_for_a_new_explicit_scan() {
                         .wait_idle(Some(std::time::Duration::from_secs(10)))
                 );
             };
-            let batch = crate::scan::StoredBatch::open(&shared);
+            let batch = crate::scan::StoredBatch::open(&shared, false);
             run();
             run();
             assert_eq!(
@@ -5813,7 +5813,7 @@ fn host_probe_unknown_routed_batch_has_zero_direct_egress() {
                 .wait_idle(Some(std::time::Duration::from_secs(10)))
         );
     };
-    let batch = crate::scan::StoredBatch::open(&shared);
+    let batch = crate::scan::StoredBatch::open(&shared, false);
     run();
     run();
     assert_eq!(attempts.load(Ordering::SeqCst), 1);

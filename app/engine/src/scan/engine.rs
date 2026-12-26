@@ -734,8 +734,9 @@ pub struct StoredBatch {
 }
 
 impl StoredBatch {
-    pub fn open(shared: &Arc<Shared>) -> StoredBatch {
-        Self::open_with(shared, false, 0)
+    /// A task's batch; `fresh_crawl` when the task crawls.
+    pub fn open(shared: &Arc<Shared>, fresh_crawl: bool) -> StoredBatch {
+        Self::open_with(shared, fresh_crawl, 0)
     }
     fn open_with(shared: &Arc<Shared>, fresh_crawl: bool, collect_gen: u64) -> StoredBatch {
         let host_owner = crate::host_probe_state::open_batch(shared, fresh_crawl);
