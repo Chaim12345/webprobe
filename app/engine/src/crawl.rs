@@ -4955,6 +4955,15 @@ fn submit_dom_stored_variant(
 
 /// An empty page in a new context of the browser for `host`. When the browser
 /// ends under it, once more in the next one.
+/// Keeps the DOM checks' browser open while this lives, so that pages loaded
+/// one after another do not each start it. `None` without a browser.
+pub fn dom_browser_hold(shared: &Arc<Shared>, host: &str) -> Option<Box<dyn std::any::Any + Send>> {
+    let bin = chromium_binary()?;
+    let browser =
+        crate::dom_browser::DomBrowser::of(shared, std::path::Path::new(&bin), host).ok()?;
+    Some(Box::new(browser))
+}
+
 fn dom_page(
     shared: &Arc<Shared>,
     bin: &std::path::Path,
@@ -5070,11 +5079,18 @@ fn dom_probe_with_binary(
     if shared.scan.run().stop.load(Ordering::SeqCst) {
         return Err(DomProbeError::StoppedBeforeNavigation);
     }
-    let base = url.split('#').next().unwrap_or(url);
+    // A URL that names a hash route (`#/…`, `#!…`) already carries its
+    // payload in the route's values; replacing the fragment would leave the
+    // route.
+    let target = match url.split_once('#') {
+        Some((_, route)) if route.starts_with(['/', '!']) => url.to_string(),
+        Some((base, _)) => format!("{base}#{canary}"),
+        None => format!("{url}#{canary}"),
+    };
     cdp.call(
         "Page.navigate",
         serde_json::json!({
-            "url": format!("{base}#{canary}"),
+            "url": target,
             // A same-origin Referer carrying its own token, so a page
             // that reads document.referrer into a sink is attributed.
             "referrer": format!(

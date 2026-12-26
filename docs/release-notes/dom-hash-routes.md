@@ -1,0 +1,1 @@
+- The DOM checks now test parameters inside hash routes (`#/search?q=`). Each route the crawl saw on a page is opened with a probe in its values, or under `q`, `query`, `search` and `id` when the crawl saw none. It costs one browser load per route, at most 16 per page.

@@ -28,6 +28,8 @@ mod bcheck_library_tests;
 #[cfg(test)]
 mod discovered_pages_tests;
 #[cfg(test)]
+mod dom_route_tests;
+#[cfg(test)]
 mod fuzz_tests;
 #[cfg(test)]
 mod issue_texts_tests;
