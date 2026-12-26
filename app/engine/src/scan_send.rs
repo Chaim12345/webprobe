@@ -117,6 +117,14 @@ fn exchange_one_inner(
         // The others hold the host's timing gate and have waited before it.
         crate::resource_pool::wait_for_page(shared, ctx, host, port, raw);
     }
+    // #2224: a form with a one-time token gets a fresh one for this send.
+    let Some(form) = crate::form_tokens::kept(shared, https, host, port, raw) else {
+        return crate::resource_pool::pooled_timed(shared, ctx, https, host, port, raw);
+    };
+    let _turn = form.turns.lock();
+    // Only a POST carries a token; a load of the form's page just takes turns.
+    let fresh = raw.starts_with(b"POST ").then(|| form.freshen(shared, raw));
+    let raw = fresh.as_deref().unwrap_or(raw);
     crate::resource_pool::pooled_timed(shared, ctx, https, host, port, raw)
 }
 

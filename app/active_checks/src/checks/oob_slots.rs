@@ -46,6 +46,26 @@ pub(super) fn slots_for(
     if config.check_enabled("active.collaborator-everywhere") {
         out.extend(EVERYWHERE_SLOTS.iter().map(|s| format!("#host:ce:{s}")));
     }
+    // #2223, last: a short pool starves these before any older check.
+    for (i, ip) in points.iter().enumerate() {
+        // A parameter's name is left to the in-band probes.
+        if matches!(ip.kind, IpKind::ParamName(_)) {
+            continue;
+        }
+        if check_applies(&SqlErrorInjection, ip, config) {
+            out.extend(sql_collaborator::slots(i, &ip.decoded_value()));
+        }
+        // A Fast audit leaves the seven template engines out.
+        if speed != ScanSpeed::Fast && check_applies(&TemplateInjection, ip, config) {
+            out.extend(template_collaborator::slots(i));
+        }
+        if check_applies(&SsiInjection, ip, config) {
+            out.push(format!("#{i}:{}", template_collaborator::SSI_SLOT));
+        }
+        if config.check_enabled("active.xss-stored") && check_applies(&ReflectedXss, ip, config) {
+            out.push(format!("#{i}:{}", callout::SCRIPT_SLOT));
+        }
+    }
     out
 }
 

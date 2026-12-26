@@ -5,7 +5,7 @@
 //! Burp family SCANNER_ACTIVE_CHECKS_EXTERNAL_INTERACTION.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::collaborator::{CollaboratorState, Interaction};
@@ -15,6 +15,10 @@ use webprobe_support::sync::Mutex;
 /// Pending ids kept at most; the oldest are dropped beyond it (an id that
 /// never sees its interaction must not be kept forever).
 const MAX_PENDING: usize = 100_000;
+/// How long, and how many, unclaimed interactions wait for their id: past the
+/// longest a probe waits for its answer.
+const EARLY_FOR: Duration = Duration::from_secs(120);
+const MAX_EARLY: usize = 1000;
 
 /// How much of the interactions seen is kept for extensions and BChecks, in
 /// bytes. More than the largest batch one poll brings, so all of it is there
@@ -51,6 +55,13 @@ type OwnerSource = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 #[derive(Default)]
 pub struct OobState {
     pending: Mutex<Vec<Pending>>,
+    /// Interactions whose id is not pending, with when they came: a server can
+    /// call out while the probe is still waiting for its answer, before the
+    /// check has registered the id.
+    early: Mutex<VecDeque<(Instant, Interaction)>>,
+    /// Ids registered so far, and as many as the last look at `early` saw.
+    registered: AtomicU64,
+    looked_at: AtomicU64,
     /// "id|kind" pairs already raised as External service interaction.
     reported: Mutex<HashSet<String>>,
     /// Pre-minted (id, payload domain) pairs for scans off the UI thread.
@@ -120,6 +131,7 @@ impl OobState {
             delivery,
             owner,
         });
+        self.registered.fetch_add(1, Ordering::SeqCst);
         let excess = pending.len().saturating_sub(MAX_PENDING);
         pending.drain(..excess);
     }
@@ -303,11 +315,41 @@ impl OobState {
     /// registered the payload.
     pub fn match_new_owned(&self, collab: &CollaboratorState) -> Vec<(ScanIssue, Option<u64>)> {
         let fresh = collab.take_unmatched();
-        if fresh.is_empty() {
+        self.observe(&fresh);
+        self.match_late(fresh)
+    }
+
+    /// [`OobState::match_interactions_owned`] over `fresh` and the earlier
+    /// interactions no id had claimed. Those still unclaimed are kept for
+    /// [`EARLY_FOR`], at most [`MAX_EARLY`] of them.
+    fn match_late(&self, fresh: Vec<Interaction>) -> Vec<(ScanIssue, Option<u64>)> {
+        let mut early = self.early.lock();
+        early.retain(|(at, _)| at.elapsed() < EARLY_FOR);
+        // Nothing new on either side: what was unclaimed still is.
+        let registered = self.registered.load(Ordering::SeqCst);
+        let grown = self.looked_at.swap(registered, Ordering::SeqCst) != registered;
+        if fresh.is_empty() && (early.is_empty() || !grown) {
             return Vec::new();
         }
-        self.observe(&fresh);
-        self.match_interactions_owned(&fresh)
+        let now = Instant::now();
+        early.extend(fresh.into_iter().map(|it| (now, it)));
+        let mut claimed = Vec::new();
+        {
+            let pending = self.pending.lock();
+            let ids: HashSet<&str> = pending.iter().map(|p| p.id.as_str()).collect();
+            early.retain(|(_, it)| match &it.token {
+                Some(token) if ids.contains(token.as_str()) => {
+                    claimed.push(it.clone());
+                    false
+                }
+                Some(_) => true,
+                None => false,
+            });
+        }
+        let excess = early.len().saturating_sub(MAX_EARLY);
+        early.drain(..excess);
+        drop(early);
+        self.match_interactions_owned(&claimed)
     }
 
     /// Keep interactions for extensions' Collaborator clients.
@@ -489,6 +531,35 @@ fn seen(it: &Interaction) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server calls out while the probe still waits for its answer: the
+    /// interaction is kept and matched once the check registers the id.
+    #[test]
+    fn a_call_that_beats_its_registration_is_matched_later() {
+        use crate::collaborator::{DnsInteraction, InteractionDetail};
+        let lookup = Interaction {
+            id: 1,
+            at: 1,
+            source: "192.0.2.1".into(),
+            token: Some("early".into()),
+            detail: InteractionDetail::Dns(DnsInteraction {
+                qname: "early".into(),
+                qtype: 1,
+                raw_query: Vec::new(),
+            }),
+        };
+        let oob = OobState::default();
+        assert!(oob.match_late(vec![lookup]).is_empty());
+        let issue = ScanIssue {
+            name: "SQL injection".into(),
+            ..Default::default()
+        };
+        oob.register("early".into(), Some("DNS"), issue);
+        let found = oob.match_late(Vec::new());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0.name, "SQL injection");
+        assert!(oob.match_late(Vec::new()).is_empty(), "once");
+    }
 
     /// One batch proves several ids and one of them twice; each is raised once
     /// and the others go on waiting.

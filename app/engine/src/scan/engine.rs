@@ -2220,6 +2220,8 @@ fn audit_items(
         if session.is_some() {
             crate::crawl_login::refresh(shared, &mut e);
         }
+        // #2224: a form's one-time token is renewed as the audit goes.
+        let _tokens = crate::form_tokens::learn(shared, &mut e);
         let again = e.clone();
         crate::tasks::ItemErrors::begin(shared);
         let oob = pooled_oob(shared, &e.req_raw);
@@ -2336,6 +2338,8 @@ fn audit_items(
             if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
                 return false;
             }
+            let mut e = e;
+            let _tokens = crate::form_tokens::learn(shared, &mut e);
             let again = e.clone();
             crate::tasks::ItemErrors::begin(shared);
             let oob = pooled_oob(shared, &e.req_raw);

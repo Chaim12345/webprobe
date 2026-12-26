@@ -1037,6 +1037,9 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             if state_of(shared, id) == Some(TaskState::Cancelled) {
                 return false;
             }
+            // #2224: a form's one-time token is renewed as the audit goes.
+            let mut e = e;
+            let _tokens = crate::form_tokens::learn(shared, &mut e);
             ItemErrors::begin(shared);
             let (oob, smtp) = prepared.unwrap_or_else(|| {
                 scan_ops().map_or_else(Default::default, |ops| {
