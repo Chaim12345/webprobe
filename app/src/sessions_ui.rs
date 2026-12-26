@@ -328,6 +328,12 @@ fn check_how(ui: &mut Ui, rule: &mut net::SessionRule, macros: &[String]) {
                 }
             });
         ui.checkbox(&mut how.stop_if_valid, "If valid, apply no further rules");
+        if !how.by_macro.is_empty() {
+            small(ui, "Check every");
+            let count = egui::DragValue::new(&mut how.every).range(1..=10_000);
+            let hint = "After a valid result, this many requests pass before the next check.";
+            ui.add(count.suffix(" requests")).on_hover_text(hint);
+        }
     });
 }
 

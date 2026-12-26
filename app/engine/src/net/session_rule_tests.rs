@@ -8,10 +8,18 @@ use std::sync::atomic::AtomicUsize;
 /// greets a logged-in client and asks everyone else to log in, anything
 /// else echoes the request head. Counts logins.
 fn app() -> (u16, Arc<AtomicUsize>) {
+    let (port, logins, _) = counting_app();
+    (port, logins)
+}
+
+/// [`app`], counting the requests for `/protected` too.
+fn counting_app() -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let logins = Arc::new(AtomicUsize::new(0));
     let counter = logins.clone();
+    let looks = Arc::new(AtomicUsize::new(0));
+    let seen = looks.clone();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut buf = [0u8; 4096];
@@ -22,6 +30,7 @@ fn app() -> (u16, Arc<AtomicUsize>) {
                 counter.fetch_add(1, Ordering::SeqCst);
                 ("Set-Cookie: sid=ok; Path=/\r\n", "logged in".to_string())
             } else if path == "/protected" {
+                seen.fetch_add(1, Ordering::SeqCst);
                 (
                     "",
                     if req.contains("sid=ok") {
@@ -36,7 +45,7 @@ fn app() -> (u16, Arc<AtomicUsize>) {
             let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
         }
     });
-    (port, logins)
+    (port, logins, looks)
 }
 
 fn body(up: &Upstream) -> String {
@@ -187,6 +196,54 @@ fn a_session_is_checked_by_macro_and_a_valid_one_ends_the_rules() {
     shared.session.rules.lock()[0].check = "(".into();
     assert!(apply().contains("X-Later: 1"));
     assert_eq!(logins.load(Ordering::SeqCst), 1);
+}
+
+/// A check every few requests: only a session seen valid is trusted, and
+/// only for the requests after it.
+#[test]
+fn a_session_check_every_few_requests_trusts_only_a_valid_answer() {
+    let shared = Shared::in_memory();
+    let (port, logins, looks) = counting_app();
+    sign_in_and_look(&shared, port);
+    let mut check = rule("check session", "login", &["Scanner"]);
+    check.check = "welcome".into();
+    check.check_invalid_on_match = false;
+    check.check_how = SessionCheck {
+        by_macro: "look".into(),
+        stop_if_valid: true,
+        every: 3,
+        ..SessionCheck::default()
+    };
+    let later = rule("set header", "X-Later: 1", &["Scanner"]);
+    shared.session.rules.lock().extend([check, later]);
+    // Whether the later rule ran, and the checks and logins so far.
+    let apply = || {
+        let req = format!("GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let ctx = SendContext::capture();
+        let out = apply_session_rules_for(&shared, &ctx, "Scanner", req.as_bytes(), port, false);
+        let later = String::from_utf8(out.unwrap()).unwrap().contains("X-Later");
+        let count = |n: &Arc<AtomicUsize>| n.load(Ordering::SeqCst);
+        (later, count(&looks), count(&logins))
+    };
+    // Signed out: checked, and the login runs.
+    assert_eq!(apply(), (true, 1, 1));
+    // The login is confirmed before anything is skipped.
+    assert_eq!(apply(), (false, 2, 1));
+    // Two requests are taken as valid: no macro, and no later rule.
+    assert_eq!(apply(), (false, 2, 1));
+    assert_eq!(apply(), (false, 2, 1));
+    assert_eq!(apply(), (false, 3, 1));
+    // The session is lost inside a window: the next check finds it.
+    *shared.session.cookie_jar.lock() = Default::default();
+    assert_eq!(apply(), (false, 3, 1));
+    assert_eq!(apply(), (false, 3, 1));
+    assert_eq!(apply(), (true, 4, 2));
+    assert_eq!(apply(), (false, 5, 2));
+    // An edited check starts again, and so does a new set of rules.
+    shared.session.rules.lock()[0].check = "welcom".into();
+    assert_eq!(apply(), (false, 6, 2));
+    shared.session.forget_checks();
+    assert_eq!(apply(), (false, 7, 2));
 }
 
 /// The check's own macro is no login: a later `{name}` still stands for what
