@@ -436,6 +436,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                     }
                 });
             }
+            crate::scan_config_ui::extra_checks(ui, &app.shared);
             crate::tool_pages::new_task_auto_start(app, ui);
             ui.add_space(10.0);
             crate::pool_ui::settings_section(app, ui);
@@ -1258,7 +1259,10 @@ mod tests {
             ]
         );
         // Search matches labels, groups and keywords, case-insensitively.
-        assert_eq!(labels("COOKIE", 0), ["Proxy", "Repeater", "Sessions"]);
+        assert_eq!(
+            labels("COOKIE", 0),
+            ["Proxy", "Repeater", "Tasks", "Sessions"]
+        );
         assert_eq!(labels("listeners", 0), ["Proxy"]);
         assert_eq!(
             labels("tools", 0),
@@ -1275,6 +1279,7 @@ mod tests {
         assert!(labels("no-such-setting", 0).is_empty());
         // And the names of the controls (#2060).
         assert_eq!(labels("Robots.txt", 0), ["Tasks"]);
+        assert_eq!(labels("desync", 0), ["Tasks"]);
         assert_eq!(labels("sign request", 0), ["Sessions"]);
         assert_eq!(labels("wrap text", 0), ["Side panel"]);
         // A page about it is opened before one with a control of the name.
@@ -1285,18 +1290,15 @@ mod tests {
     }
 
     /// #2060: every check box and radio button that a page shows at first is
-    /// found by its name. Not asked of the two pages with a box for each
-    /// audit check.
+    /// found by its name (the box of an audit check has none). Not asked of
+    /// the library, whose editor is the Tasks page's.
     #[test]
     fn the_search_finds_the_controls_by_their_names() {
         use egui::accesskit::Role;
         let mut app = App::new(webprobe_core::net::Shared::in_memory());
         let mut missed = Vec::new();
         for def in PAGES {
-            if matches!(
-                def.pane,
-                SettingsPane::Tasks | SettingsPane::ConfigurationLibrary
-            ) {
+            if def.pane == SettingsPane::ConfigurationLibrary {
                 continue;
             }
             let ctx = egui::Context::default();

@@ -284,6 +284,20 @@ pub(crate) fn scan_config_editor(
         });
 }
 
+/// The switch for the checks Burp does not have. It belongs to the project,
+/// not to a scan configuration.
+pub(crate) fn extra_checks(ui: &mut Ui, shared: &webprobe_core::net::Shared) {
+    use std::sync::atomic::Ordering;
+    let mut on = shared.scan_cfg.extra_checks.load(Ordering::SeqCst);
+    if ui
+        .checkbox(&mut on, "WebProbe extra checks")
+        .on_hover_text("Also run checks Burp does not have: passive (missing CSP, Referrer-Policy, version banners, ...) and active (reflected DOM canary, stored echo, TRACE echo, OPTIONS methods, header reflection). Off: a scan sends and reports what Burp's would.")
+        .changed()
+    {
+        shared.scan_cfg.extra_checks.store(on, Ordering::SeqCst);
+    }
+}
+
 fn section(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).strong().size(13.5).color(theme::ink()));
 }
