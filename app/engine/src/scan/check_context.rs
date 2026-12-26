@@ -94,6 +94,9 @@ pub struct ScanCtx {
     pub point: String,
 }
 
+/// How often a request that was answered with 429 is sent again.
+const REPEATS_AFTER_429: usize = 3;
+
 impl ScanCtx {
     /// Fetch the baseline and assemble the context. Runs on the scan thread.
     #[expect(
@@ -151,11 +154,18 @@ impl ScanCtx {
         // Its time is the target's own, without the wait for its turn: the
         // time-based checks compare every probe with it.
         let ctx = crate::net::SendContext::capture();
-        cx.wait_for_page(cx.req.as_bytes(), &ctx);
-        let (up, took) = {
+        let fetch = || {
+            cx.wait_for_page(cx.req.as_bytes(), &ctx);
             let _shared = cx.take_gate(Turn::Ordinary);
             cx.exchange_ungated(cx.req.as_bytes(), &ctx)
         };
+        let (mut up, mut took) = fetch();
+        for _ in 0..REPEATS_AFTER_429 {
+            if !cx.refused_for_now(cx.req.as_bytes(), &up) {
+                break;
+            }
+            (up, took) = fetch();
+        }
         let (resp, elapsed_ms) = (up.resp, took.as_millis() as u64);
         let raw = resp.clone().unwrap_or_default();
         let body = resp
@@ -197,7 +207,29 @@ impl ScanCtx {
 
     /// [`ScanCtx::send`] returning the whole exchange, so a check can branch
     /// on the protocol actually used without a thread-local.
+    ///
+    /// A 429 says nothing about what was sent, so the request goes again when
+    /// the page's turn comes, a few times at most (#2190). A check that looks
+    /// for the 429 itself uses [`ScanCtx::exchange_once`].
     pub fn exchange(&self, raw: &[u8]) -> crate::net::Upstream {
+        for _ in 0..REPEATS_AFTER_429 {
+            let up = self.exchange_once(raw);
+            if !self.refused_for_now(raw, &up) {
+                return up;
+            }
+        }
+        self.exchange_once(raw)
+    }
+
+    /// The page answered 429 and may take the request later.
+    fn refused_for_now(&self, raw: &[u8], up: &crate::net::Upstream) -> bool {
+        (up.resp.as_deref()).and_then(crate::resource_pool::status_of) == Some(429)
+            && !self.stopped()
+            && crate::resource_pool::page_has_turns(&self.shared, &self.host, self.port, raw)
+    }
+
+    /// [`ScanCtx::exchange`], taking a 429 for an answer.
+    pub fn exchange_once(&self, raw: &[u8]) -> crate::net::Upstream {
         self.exchange_with(raw, &crate::net::SendContext::capture())
     }
 

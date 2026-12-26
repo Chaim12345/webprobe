@@ -632,7 +632,7 @@ impl RequestCheck for PasswordResetRequest {
             if cx.stopped() {
                 return;
             }
-            let Some(r) = cx.send(cx.req.as_bytes()) else {
+            let Some(r) = cx.exchange_once(cx.req.as_bytes()).resp else {
                 return;
             };
             answers.push(r);

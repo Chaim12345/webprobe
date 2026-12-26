@@ -325,6 +325,18 @@ fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
         hashed.is_none(),
         "a digest of the input is not XPath: {hashed:?}"
     );
+    // Another check's PUT has made a page of the false payload.
+    let stored = xpath_boolean_detection(
+        Some(&baseline),
+        webprobe_variations::Accuracy::Normal,
+        "1",
+        &xpath_boolean_pairs("1", false),
+        |payload| {
+            let known = payload.contains("and false()");
+            Some(xpath_response(if known { "a note" } else { "none" }))
+        },
+    );
+    assert!(stored.is_none(), "a stored page is not XPath: {stored:?}");
 }
 
 /// The registries are the run order; reordering changes which duplicate
@@ -1676,6 +1688,34 @@ fn a_blind_condition_is_named_after_its_language() {
     assert!(names(&both, "/filter?name=bob").is_empty());
     assert_eq!(names(&both[1..], "/xpath?name=alice"), ["XPath injection"]);
     assert!(names(&both[1..], "/sql?name=alice").is_empty());
+}
+
+/// A page with a request limit refuses each request the first time (#2190).
+#[test]
+fn a_probe_that_was_refused_with_429_is_sent_again() {
+    crate::test_checks();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let seen = std::sync::Mutex::new(std::collections::HashSet::new());
+    let port = lab_serve(listener, move |_, path, _| {
+        let (status, body) = if seen.lock().unwrap().insert(path.to_string()) {
+            ("429 Too Many Requests", "Slow down")
+        } else if path.contains('\'') || path.contains("%27") {
+            ("500 Internal Server Error", "Unclosed quotation mark")
+        } else {
+            ("200 OK", "ok")
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let req = format!("GET /login?user=x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let checks = ["active.sql-injection-error"];
+    let found = lab_scan(port, &checks, "GET", "/login?user=x", req);
+    assert!(
+        found.iter().any(|(name, ..)| name == "SQL injection"),
+        "{found:?}"
+    );
 }
 
 /// Three items are audited at once with Burp's pool of ten. Three pages that
