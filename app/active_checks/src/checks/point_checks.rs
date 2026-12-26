@@ -881,25 +881,47 @@ pub fn el_probe(d1: &str, d2: &str, a: &str, b: &str) -> (String, String) {
     )
 }
 
-pub fn xpath_boolean_pairs(value: &str) -> Vec<(String, String)> {
-    vec![
-        (
-            format!("{value} and true()"),
-            format!("{value} and false()"),
-        ),
-        (
-            format!("{value} and not(false())"),
-            format!("{value} and not(true())"),
-        ),
-        (
-            format!("{value}' and true() and 'x'='x"),
-            format!("{value}' and false() and 'x'='y"),
-        ),
-        (
-            format!("{value}\" and true() and \"x\"=\"x"),
-            format!("{value}\" and false() and \"x\"=\"y"),
-        ),
-    ]
+/// The boolean pairs of the XPath check. `after_sql`: the boolean SQL test
+/// ran on this point and found nothing. Its `' and '1'='1` and `1 or 2=2`
+/// are XPath too, so only a value between double quotes is left to test.
+pub fn xpath_boolean_pairs(value: &str, after_sql: bool) -> Vec<(String, String)> {
+    let mut pairs = vec![(
+        format!("{value}\" and true() and \"x\"=\"x"),
+        format!("{value}\" and false() and \"x\"=\"y"),
+    )];
+    if !after_sql {
+        pairs.splice(
+            0..0,
+            [
+                (
+                    format!("{value} and true()"),
+                    format!("{value} and false()"),
+                ),
+                (
+                    format!("{value}' and true() and 'x'='x"),
+                    format!("{value}' and false() and 'x'='y"),
+                ),
+            ],
+        );
+    }
+    pairs
+}
+
+/// The pairs that follow a condition the boolean SQL test found: `true()`
+/// is a condition in XPath and an error in SQL. The base value may select
+/// something (`and` hides it) or nothing (`or` shows it).
+pub fn xpath_follow_up_pairs(value: &str) -> Vec<(String, String)> {
+    let numeric = !value.is_empty() && value.chars().all(|c| c.is_ascii_digit());
+    let pair = |form: &dyn Fn(&str) -> String| (form("true()"), form("false()"));
+    let mut pairs = vec![
+        pair(&|c| format!("{value}' and {c} and 'x'='x")),
+        pair(&|c| format!("{value}' or {c} or 'x'='y")),
+    ];
+    if numeric {
+        pairs.push(pair(&|c| format!("{value} and {c}")));
+        pairs.push(pair(&|c| format!("{value} or {c}")));
+    }
+    pairs
 }
 
 pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
@@ -1004,19 +1026,20 @@ fn decode_echo(bytes: &[u8]) -> Vec<u8> {
 }
 
 pub fn xpath_boolean_detection(
-    baseline: &[u8],
+    baseline: Option<&[u8]>,
     accuracy: webprobe_variations::Accuracy,
     value: &str,
+    pairs: &[(String, String)],
     send: impl Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<(String, String, Vec<webprobe_variations::Attr>)> {
-    let clean_baseline = strip_reflection(baseline, value);
-    for (positive, negative) in xpath_boolean_pairs(value) {
+    let clean_baseline = baseline.map(|b| strip_reflection(b, value));
+    for (positive, negative) in pairs {
         let mut positive_send =
-            || send(&positive).map(|response| strip_reflection(&response, &positive));
+            || send(positive).map(|response| strip_reflection(&response, positive));
         let mut negative_send =
-            || send(&negative).map(|response| strip_reflection(&response, &negative));
+            || send(negative).map(|response| strip_reflection(&response, negative));
         if let Some(attributes) = webprobe_variations::differential(
-            Some(&clean_baseline),
+            clean_baseline.as_deref(),
             accuracy,
             &mut positive_send,
             &mut negative_send,
@@ -1025,11 +1048,7 @@ pub fn xpath_boolean_detection(
             // first on every attribute that told true from false. An
             // endpoint that hashes or transforms its input answers any
             // two different values differently, and fails here.
-            let alternate = if positive.contains("not(false())") {
-                positive.replacen("not(false())", "true()", 1)
-            } else {
-                positive.replacen("true()", "not(false())", 1)
-            };
+            let alternate = positive.replacen("true()", "not(false())", 1);
             let Some(first) = positive_send() else {
                 continue;
             };
@@ -1041,7 +1060,7 @@ pub fn xpath_boolean_detection(
                 webprobe_variations::fingerprint(&second),
             );
             if attributes.iter().all(|k| a.get(k) == b.get(k)) {
-                return Some((positive, negative, attributes));
+                return Some((positive.clone(), negative.clone(), attributes));
             }
         }
     }
@@ -1114,8 +1133,40 @@ pub fn xpath_error_in(body: &[u8], baseline: &[u8]) -> Option<(&'static str, u8)
 /// Zg_c with SQL injection): a quote appended to the value, then a double
 /// quote; reported when an XPath error message appears that the base
 /// response lacks. Zs76.Zs: High, Firm; detail burp.Zwvf. The boolean half
-/// uses Zuuv-style true()/false() pairs with the response-variation engine.
+/// uses true()/false() pairs with the response-variation engine; for a value
+/// between single quotes and for a number it follows the boolean SQL test,
+/// whose conditions XPath evaluates as well.
 pub struct XPathInjection;
+
+impl XPathInjection {
+    /// The boolean half with `pairs`: the issue when one of them is
+    /// evaluated. `baseline`: a response that the true side has to match.
+    pub fn boolean_issue(
+        cx: &ScanCtx,
+        ip: &InsertionPoint,
+        baseline: Option<&[u8]>,
+        pairs: &[(String, String)],
+        confidence: &str,
+    ) -> Option<webprobe_support::issues::ScanIssue> {
+        let rec = Recorder::default();
+        let send = |payload: &str| {
+            if cx.stopped() {
+                return None;
+            }
+            let req = inject_payload(&cx.req, ip, payload);
+            rec.send(cx, payload, req.as_bytes())
+        };
+        let (positive, negative, attributes) =
+            xpath_boolean_detection(baseline, cx.settings.accuracy, &ip.value, pairs, send)?;
+        let detail = format!(
+            "True condition {positive:?} and false condition {negative:?} produced consistently different responses (attributes: {attributes:?})."
+        );
+        Some(
+            mk_point("XPath injection", "high", confidence, &cx.entry, ip, detail)
+                .with_evidence(evidence([rec.last(&positive), rec.last(&negative)])),
+        )
+    }
+}
 
 impl PointCheck for XPathInjection {
     fn id(&self) -> &'static str {
@@ -1132,7 +1183,7 @@ impl PointCheck for XPathInjection {
         true
     }
     fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
-        if cx.stopped() || cx.baseline.raw.is_empty() {
+        if cx.stopped() || cx.baseline.raw.is_empty() || pt.xpath_reported {
             cx.progress();
             return;
         }
@@ -1175,27 +1226,17 @@ impl PointCheck for XPathInjection {
         // shell input that difference has another cause, so it is not run:
         // one issue per point names the injection that was proven.
         if !reported && !cx.stopped() && !pt.sqli_reported && !pt.cmd_reported {
-            let accuracy = cx.settings.accuracy;
-            let rec = Recorder::default();
-            let send = |payload: &str| {
-                if cx.stopped() {
-                    return None;
-                }
-                let req = inject_payload(&cx.req, ip, payload);
-                rec.send(cx, payload, req.as_bytes())
-            };
-            if let Some((positive, negative, attributes)) =
-                xpath_boolean_detection(&cx.baseline.raw, accuracy, &ip.value, send)
-            {
-                cx.report(vec![mk_point(
-                    "XPath injection",
-                    "high",
-                    "Tentative",
-                    &cx.entry,
-                    ip,
-                    format!("True condition {positive:?} and false condition {negative:?} produced consistently different responses (attributes: {attributes:?})."),
-                ).with_evidence(evidence([rec.last(&positive), rec.last(&negative)]))]);
-            }
+            let sql = SqlBooleanInjection;
+            let after_sql = cx.runs_check(sql.id(), sql.issue())
+                && crate::scan_config::run_config(&cx.shared)
+                    .lock()
+                    .check_enabled(sql.id());
+            let pairs = xpath_boolean_pairs(&ip.value, after_sql);
+            cx.report(
+                Self::boolean_issue(cx, ip, Some(&cx.baseline.raw), &pairs, "Tentative")
+                    .into_iter()
+                    .collect(),
+            );
         }
         cx.progress();
     }

@@ -48,22 +48,13 @@ pub fn reflected_xss_severity(kind: &IpKind) -> &'static str {
     }
 }
 
-/// #1185: the stated media type of a response that browsers will not render
-/// as markup: `X-Content-Type-Options: nosniff` (the first such header) and
-/// a Content-Type that is not HTML, XML or SVG. None when the response may
-/// be rendered or sniffed (no Content-Type, no nosniff, or a markup type).
-/// Keyed on nosniff, not on `text/plain` alone, so a plain-text response a
-/// browser may still sniff keeps its severity (#762).
+/// The media type of a response that a browser does not render as markup.
+/// None when it may: no Content-Type, one that names no type, or a markup
+/// type. A browser guesses the type only then; `text/plain` is checked for
+/// binary data and never becomes HTML, with or without
+/// `X-Content-Type-Options: nosniff` (WHATWG MIME Sniffing, section 7).
 pub fn unrendered_media_type(resp: &[u8]) -> Option<String> {
     let p = util::parse_http(resp);
-    let nosniff = p
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("x-content-type-options"))
-        .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("nosniff"));
-    if !nosniff {
-        return None;
-    }
     let ct = p
         .headers
         .iter()
@@ -75,14 +66,32 @@ pub fn unrendered_media_type(resp: &[u8]) -> Option<String> {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-    let markup = essence.is_empty()
-        || essence == "text/html"
-        || essence == "application/xhtml+xml"
-        || essence == "text/xml"
-        || essence == "application/xml"
-        || essence == "text/xsl"
+    let (main, sub) = essence.split_once('/')?;
+    let unknown = main.is_empty()
+        || sub.is_empty()
+        || matches!(
+            essence.as_str(),
+            "unknown/unknown" | "application/unknown" | "*/*"
+        );
+    // The parts of a multipart/x-mixed-replace answer have their own types.
+    let markup = main == "multipart"
+        || matches!(
+            essence.as_str(),
+            "text/html" | "application/xhtml+xml" | "text/xml" | "application/xml" | "text/xsl"
+        )
         || essence.ends_with("+xml");
-    (!markup).then_some(essence)
+    (!unknown && !markup).then_some(essence)
+}
+
+/// What an issue about reflected or stored markup says when the response is
+/// not rendered as markup ([`unrendered_media_type`]). Such an issue is
+/// rated Information.
+pub fn unrendered_note(resp: &[u8]) -> Option<String> {
+    unrendered_media_type(resp).map(|mt| {
+        format!(
+            " However, the response states the content type {mt}, which browsers do not render as markup: the payload runs only where something else shows this response as HTML."
+        )
+    })
 }
 
 /// Collaborator slots the scanner wants for a request: `#<point>:ext`,

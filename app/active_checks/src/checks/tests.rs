@@ -276,9 +276,10 @@ fn xpath_response(body: &str) -> Vec<u8> {
 fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
     let baseline = xpath_response("baseline");
     let found = xpath_boolean_detection(
-        &baseline,
+        Some(&baseline),
         webprobe_variations::Accuracy::Normal,
         "1",
+        &xpath_boolean_pairs("1", false),
         |payload| {
             let truth = (payload.contains("true()") && !payload.contains("not(true())"))
                 || payload.contains("not(false())");
@@ -288,16 +289,18 @@ fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
     );
     assert!(found.is_some());
     let absent = xpath_boolean_detection(
-        &baseline,
+        Some(&baseline),
         webprobe_variations::Accuracy::Normal,
         "1",
+        &xpath_boolean_pairs("1", false),
         |_| Some(xpath_response("same")),
     );
     assert!(absent.is_none());
     let reflected = xpath_boolean_detection(
-        &baseline,
+        Some(&baseline),
         webprobe_variations::Accuracy::Normal,
         "1",
+        &xpath_boolean_pairs("1", false),
         |payload| Some(xpath_response(&format!("echo {payload}"))),
     );
     assert!(
@@ -307,9 +310,10 @@ fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
     // An endpoint that answers with a digest of its input tells any two
     // values apart, true()/false() included.
     let hashed = xpath_boolean_detection(
-        &baseline,
+        Some(&baseline),
         webprobe_variations::Accuracy::Normal,
         "1",
+        &xpath_boolean_pairs("1", false),
         |payload| {
             let h = payload
                 .bytes()
@@ -1588,6 +1592,125 @@ fn a_shells_error_is_not_sql_and_a_header_list_trusts_no_address() {
     let spoof = ["active.spoofable-client-ip"];
     assert!(names(&spoof, "/headers").is_empty());
     assert_eq!(names(&spoof, "/console"), ["Spoofable client IP address"]);
+}
+
+/// A lookup by name that shows only whether something was found, with the
+/// value put into an XPath or an SQL condition as it is. `' or '1'='1` works
+/// in both, and `true()` tells which it was.
+#[test]
+fn a_blind_condition_is_named_after_its_language() {
+    fn term(t: &str, xpath: bool) -> Option<bool> {
+        match t.trim() {
+            "true()" | "not(false())" if xpath => return Some(true),
+            "false()" | "not(true())" if xpath => return Some(false),
+            _ => {}
+        }
+        let literal = |s: &str| {
+            let s = s.trim();
+            if s == "name" {
+                return Some("alice".to_string());
+            }
+            let inner = s
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .filter(|s| !s.contains('\''));
+            let number = !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+            (inner.or(number.then_some(s))).map(String::from)
+        };
+        let (l, r) = t.split_once('=')?;
+        Some(literal(l)? == literal(r)?)
+    }
+    fn holds(condition: &str, xpath: bool) -> Option<bool> {
+        let mut any = false;
+        for side in condition.split(" or ") {
+            let mut all = true;
+            for t in side.split(" and ") {
+                all &= term(t, xpath)?;
+            }
+            any |= all;
+        }
+        Some(any)
+    }
+    crate::test_checks();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(listener, |_, path, _| {
+        let value = path.split_once("name=").map_or("", |(_, v)| v);
+        let value = util::url_decode(value.split('&').next().unwrap_or(""));
+        let xpath = path.starts_with("/xpath");
+        let equal = (value.split(" or ").nth(1))
+            .and_then(|c| c.split(" and ").next())
+            .and_then(|c| c.trim_end_matches("-- ").split_once('='))
+            .is_some_and(|(l, r)| l.replace('\'', "") == r.replace('\'', ""));
+        let condition = if path.starts_with("/filter") {
+            format!("1={}", u8::from(equal))
+        } else {
+            format!("name='{value}'")
+        };
+        let condition = match condition.split_once("-- ") {
+            Some((before, _)) if !xpath => before,
+            _ => condition.as_str(),
+        };
+        let body = if holds(condition, xpath) == Some(true) {
+            "One person has this name."
+        } else {
+            "Nobody here."
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let names = |checks: &[&str], path: &str| -> Vec<String> {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        lab_scan(port, checks, "GET", path, req)
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect()
+    };
+    let both = ["active.sql-injection-boolean", "active.xpath-injection"];
+    assert_eq!(names(&both, "/xpath?name=alice"), ["XPath injection"]);
+    assert_eq!(names(&both, "/xpath?name=bob"), ["XPath injection"]);
+    assert_eq!(names(&both, "/sql?name=alice"), ["SQL injection"]);
+    assert_eq!(names(&both, "/sql?name=bob"), ["SQL injection"]);
+    // Refuses a comparison of equal values, and evaluates nothing.
+    assert!(names(&both, "/filter?name=bob").is_empty());
+    assert_eq!(names(&both[1..], "/xpath?name=alice"), ["XPath injection"]);
+    assert!(names(&both[1..], "/sql?name=alice").is_empty());
+}
+
+/// The template probes are one request at a point whose value the page does
+/// not show, and all of them where it does.
+#[test]
+fn template_probes_follow_only_where_the_value_shows() {
+    crate::test_checks();
+    let sent = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+    let log = sent.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(listener, move |_, path, _| {
+        let value = path.split_once("q=").map_or("", |(_, v)| v);
+        let value = util::url_decode(value.split('&').next().unwrap_or(""));
+        if value != "shoes" && !value.is_empty() {
+            log.lock().push(value.clone());
+        }
+        let body = if path.starts_with("/echo") {
+            format!("Results for {value}")
+        } else {
+            "Results".to_string()
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let probes = |path: &str| {
+        sent.lock().clear();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let check = ["active.server-side-template-injection"];
+        assert!(lab_scan(port, &check, "GET", path, req).is_empty());
+        sent.lock().len()
+    };
+    assert_eq!(probes("/quiet?q=shoes"), 1);
+    assert!(probes("/echo?q=shoes") > 10);
 }
 
 /// R-13 batch 3: the WebSocket-poisoning, denial-of-service and

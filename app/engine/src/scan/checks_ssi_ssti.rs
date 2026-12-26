@@ -77,24 +77,56 @@ fn printed(prefix: &str, products: &[u32], suffix: &str) -> Vec<String> {
         .collect()
 }
 
-/// WebProbe's probes for engines Burp's list has no form for: ERB, EJS and
-/// JSP, Razor, and Velocity, which needs a statement to do arithmetic.
+/// WebProbe's probe for the engine Burp's list has no form for: Razor.
 pub fn ssti_extra_probes(prefix: &str, suffix: &str) -> Vec<SstiProbe> {
     use rand::Rng;
     let mut g = rand::thread_rng();
     let (a, b): (u32, u32) = (g.gen_range(100..1000), g.gen_range(100..1000));
-    [
-        ("ERB/EJS/JSP <%= %>", format!("<%= {a}*{b} %>")),
-        ("Razor @()", format!("@({a}*{b})")),
-        ("Velocity #set", format!("#set($wp={a}*{b})${{wp}}")),
-    ]
-    .into_iter()
-    .map(|(engine, expr)| SstiProbe {
-        engine,
-        payload: format!("{prefix}{expr}{suffix}"),
+    vec![SstiProbe {
+        engine: "Razor @()",
+        payload: format!("{prefix}@({a}*{b}){suffix}"),
         expected: printed(prefix, &[a * b], suffix),
-    })
-    .collect()
+    }]
+}
+
+/// One request that tells whether the probes, one request each, can show
+/// anything at a point: the arithmetic forms together after marker letters.
+/// A template prints the text around an expression with its result, so a
+/// page that shows neither the marker nor the product will not show the
+/// result of a single probe. An engine that stops at a form of another
+/// language answers with an error, which is a reason to go on.
+pub struct SstiGate {
+    pub payload: String,
+    shown: Vec<String>,
+}
+
+impl SstiGate {
+    pub fn new() -> Self {
+        use rand::Rng;
+        let mut g = rand::thread_rng();
+        let marker: String = (0..8)
+            .map(|_| (b'a' + g.gen_range(0..26)) as char)
+            .collect();
+        let (a, b): (u32, u32) = (g.gen_range(100..1000), g.gen_range(100..1000));
+        let m = format!("{a}*{b}");
+        let mut shown = printed("", &[a * b], "");
+        shown.push(marker.clone());
+        SstiGate {
+            payload: format!("{marker}${{{m}}}{{{{{m}}}}}#{{{m}}}%{{{m}}}[[{m}]]<%= {m} %>@({m})"),
+            shown,
+        }
+    }
+
+    /// Whether the probes are worth sending after this answer.
+    pub fn opens(&self, base_status: u16, status: u16, body: &str) -> bool {
+        status != base_status || self.shown.iter().any(|s| body.contains(s))
+    }
+}
+
+impl Default for SstiGate {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// burp.Znq echo-based detectors (Zsl3, Zhuy, Zieh, Zgok, Zpk0, Zbrp, Ziyq,
@@ -149,6 +181,30 @@ pub fn ssti_probes(prefix: &str, suffix: &str) -> Vec<SstiProbe> {
                 printed(prefix, &[a * b, c * d], suffix),
             ]
             .concat(),
+        ),
+        p(
+            "ERB/EJS/JSP <%= %>",
+            format!("{prefix}<%= {a}*{b} %>{suffix}"),
+            printed(prefix, &[a * b], suffix),
+        ),
+        // Velocity needs a statement to do arithmetic.
+        p(
+            "Velocity #set",
+            format!("#set($wp={a}*{b}){prefix}${{wp}}{suffix}"),
+            printed(prefix, &[a * b], suffix),
+        ),
+        // Django has a filter for sums and no arithmetic.
+        p(
+            "Django {{|add}}",
+            format!("{prefix}{{{{{a}|add:{b}}}}}{suffix}"),
+            vec![format!("{prefix}{}{suffix}", a + b)],
+        ),
+        // Thymeleaf evaluates what is between double underscores first,
+        // also where it does not evaluate the expression itself.
+        p(
+            "Thymeleaf __${}__",
+            format!("{prefix}__${{{a}*{b}}}__{suffix}"),
+            printed(prefix, &[a * b], suffix),
         ),
         p(
             "EL ${''.class}",
@@ -373,12 +429,24 @@ mod ssti_tests {
     }
 
     #[test]
-    fn the_extra_forms_are_sent_only_when_asked_for() {
+    fn each_language_is_found_by_its_own_form() {
         let erb = |p: &str| render(p, "<%= ", " %>", |n| n.to_string());
-        assert_eq!(found(true, erb), Some("ERB/EJS/JSP <%= %>"));
-        assert_eq!(found(false, erb), None);
+        assert_eq!(found(false, erb), Some("ERB/EJS/JSP <%= %>"));
+        // Only when asked for.
         let razor = |p: &str| render(p, "@(", ")", |n| n.to_string());
         assert_eq!(found(true, razor), Some("Razor @()"));
+        assert_eq!(found(false, razor), None);
+        let django = |p: &str| {
+            regex::Regex::new(r"\{\{(\d+)\|add:(\d+)\}\}")
+                .unwrap()
+                .replace_all(p, |c: &regex::Captures| {
+                    (c[1].parse::<u32>().unwrap() + c[2].parse::<u32>().unwrap()).to_string()
+                })
+                .into_owned()
+        };
+        assert_eq!(found(false, django), Some("Django {{|add}}"));
+        let thymeleaf = |p: &str| render(p, "__${", "}__", |n| n.to_string());
+        assert_eq!(found(false, thymeleaf), Some("Thymeleaf __${}__"));
         let velocity = |p: &str| {
             let set = render(p, "#set($wp=", ")", |n| format!("={n}="));
             let Some((_, rest)) = set.split_once('=') else {
@@ -389,6 +457,24 @@ mod ssti_tests {
             };
             set.replace(&format!("={n}="), "").replace("${wp}", n)
         };
-        assert_eq!(found(true, velocity), Some("Velocity #set"));
+        assert_eq!(found(false, velocity), Some("Velocity #set"));
+    }
+
+    /// The probes follow only where an answer could show their result.
+    #[test]
+    fn the_gate_opens_where_a_result_can_show() {
+        let gate = SstiGate::new();
+        let opens = |status: u16, body: String| gate.opens(200, status, &body);
+        assert!(opens(200, format!("Hello {}", gate.payload)));
+        assert!(opens(
+            200,
+            render(&gate.payload, "{{", "}}", |n| n.to_string())
+        ));
+        // Only the results are shown, one language at a time.
+        let result = render(&gate.payload, "${", "}", |n| format!("<{n}>"));
+        let result = &result[result.find('<').unwrap()..=result.find('>').unwrap()];
+        assert!(opens(200, result.to_string()));
+        assert!(opens(500, "template error".into()));
+        assert!(!opens(200, "Hello".into()));
     }
 }

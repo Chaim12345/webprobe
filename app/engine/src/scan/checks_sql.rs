@@ -279,6 +279,63 @@ impl SqlBoolGen {
     }
 }
 
+/// The `or` pairs for a value that selects nothing, as what a crawl types
+/// into a search field often does. The tests above take the base response for
+/// the true side; here it is the false one, and `or` with a true comparison
+/// shows more. Burp does not test this.
+///
+/// A filter that refuses `'1'='1` answers the true side differently as well.
+/// So a true comparison that `and` makes false again must look like the base
+/// response.
+fn or_shows_more<F: FnMut(&str) -> Option<Vec<u8>>>(
+    value: &str,
+    baseline: &[u8],
+    accuracy: webprobe_variations::Accuracy,
+    numeric: bool,
+    sent: &std::cell::RefCell<&mut F>,
+) -> Option<SqlBoolHit> {
+    let quoted = [(SqlBoolShape::Or, "'"), (SqlBoolShape::OrComment, "'")];
+    let unquoted = numeric.then_some((SqlBoolShape::Or, ""));
+    for (shape, q) in unquoted.into_iter().chain(quoted) {
+        let r#gen = std::cell::RefCell::new(SqlBoolGen::new(shape, q));
+        let (t, f) = (
+            std::cell::RefCell::new(None::<String>),
+            std::cell::RefCell::new(None::<String>),
+        );
+        let attributes = webprobe_variations::differential(
+            Some(baseline),
+            accuracy,
+            || {
+                let p = format!("{value}{}", r#gen.borrow_mut().negative());
+                f.borrow_mut().get_or_insert_with(|| p.clone());
+                (sent.borrow_mut())(&p)
+            },
+            || {
+                let p = format!("{value}{}", r#gen.borrow_mut().positive());
+                t.borrow_mut().get_or_insert_with(|| p.clone());
+                (sent.borrow_mut())(&p)
+            },
+        );
+        let Some(attributes) = attributes else {
+            continue;
+        };
+        let undone = match shape {
+            SqlBoolShape::OrComment => format!("{value}{q} or 4127=4127 and 2000=2003-- "),
+            _ => format!("{value}{q} or {q}4127{q}={q}4127{q} and {q}2000{q}={q}2003"),
+        };
+        let base = webprobe_variations::fingerprint(baseline);
+        let control = webprobe_variations::fingerprint(&(sent.borrow_mut())(&undone)?);
+        if (attributes.iter()).all(|k| control.get(k) == base.get(k)) {
+            return Some(SqlBoolHit {
+                positive: t.into_inner().unwrap_or_default(),
+                negative: f.into_inner().unwrap_or_default(),
+                attributes,
+            });
+        }
+    }
+    None
+}
+
 pub struct SqlBoolHit {
     pub positive: String,
     pub negative: String,
@@ -338,6 +395,9 @@ pub fn run_sql_boolean_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                 });
             }
         }
+    }
+    if let Some(hit) = or_shows_more(value, baseline, accuracy, numeric, &sent) {
+        return Some(hit);
     }
     // burp.Zppj.Zh: numeric pairs replacing the value (Zht3 cycles the lists).
     if speed >= ScanSpeed::Normal {

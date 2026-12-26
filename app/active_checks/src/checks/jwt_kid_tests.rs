@@ -79,6 +79,7 @@ fn run(
         ip: &points[idx],
         sqli_reported: Default::default(),
         cmd_reported: Default::default(),
+        xpath_reported: Default::default(),
     };
     let _tool = crate::net::tool_scope("Scanner");
     probe(&cx, &mut st, &mut pt, &Schedule::OS_PING.with_unit(UNIT));

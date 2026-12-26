@@ -1,14 +1,20 @@
 //! `scanner.frequently_occurring_insertion_points` ("Handling frequent
 //! insertion points"): an insertion point that keeps coming back with the
-//! same value, and has raised no issue, gets a lightweight audit. When that
-//! shows server-side processing, the point gets its full audit after all.
+//! same value gets a lightweight audit once several full audits of it have
+//! raised no issue. When that shows server-side processing, the point gets
+//! its full audit after all.
+//!
+//! An issue on one page does not count against the others: a page that
+//! shows the User-Agent header says nothing about the next one, and that
+//! page is found by its own lightweight audit. Burp 2026.11.3 does the same
+//! (measured on 627 pages: 27 got a full audit of the User-Agent header).
 //!
 //! Burp does not publish how many times a point must occur, nor what its
 //! lightweight audit sends. WebProbe's choices: a point is frequent after
 //! [`FREQUENT_AFTER`] full audits in the same task that raised no issue
 //! ([`FREQUENT_PARAM_AFTER`] for a parameter's value),
-//! and the lightweight audit is one request with a marker appended to the
-//! value. Its response shows processing when the marker comes back, or the
+//! and the lightweight audit is one request with a marker and the characters
+//! that upset parsers and template engines appended to the value. Its response shows processing when the marker comes back, or the
 //! status or the body is not the base response's. When the bodies differ,
 //! the base request is sent once more: a page that changes by itself is
 //! judged by its length only.
@@ -23,6 +29,12 @@ pub const FREQUENT_AFTER: u32 = 3;
 /// to the page it is on, and three pages that ignore it say little about the
 /// fourth (#2183).
 pub const FREQUENT_PARAM_AFTER: u32 = 20;
+
+/// What the lightweight audit appends after its marker: the quotes of SQL,
+/// shells and JavaScript, markup, the openings of the common template
+/// languages and an escape. A server that reads the value as any of these
+/// tends to answer with an error.
+const UPSETTING: &str = "'\"`<${{%\\";
 
 /// The full audits after which `ip` counts as frequent. A value inside
 /// another goes by the point that carries it.
@@ -76,7 +88,7 @@ pub fn is_frequent(cx: &ScanCtx, ip: &InsertionPoint, key: &str) -> bool {
         .frequent_points
         .lock()
         .get(key)
-        .is_some_and(|(clean, issue)| !issue && *clean >= frequent_after(ip))
+        .is_some_and(|clean| *clean >= frequent_after(ip))
 }
 
 /// Whether an issue added at or after index `before` was found at this
@@ -98,15 +110,14 @@ pub fn raised_at_point(
         .any(|i| i.host == host && i.path == path && i.insertion_point == point)
 }
 
-/// A full audit of the point finished; `raised` when it reported an issue.
+/// A full audit of the point finished; `raised` when it reported an issue,
+/// and then it does not count.
 pub fn record_full_audit(cx: &ScanCtx, key: String, raised: bool) {
-    let dedup = cx.state();
-    let mut seen = dedup.frequent_points.lock();
-    let slot = seen.entry(key).or_insert((0, false));
-    if raised {
-        slot.1 = true;
-    } else {
-        slot.0 = slot.0.saturating_add(1);
+    if !raised {
+        let dedup = cx.state();
+        let mut seen = dedup.frequent_points.lock();
+        let clean = seen.entry(key).or_insert(0);
+        *clean = clean.saturating_add(1);
     }
 }
 
@@ -119,7 +130,11 @@ pub fn quick_scan_shows_processing(cx: &ScanCtx, idx: usize, ip: &InsertionPoint
     let marker = format!("wbfq{idx:03}z");
     // In a GraphQL document the value is written as GraphQL: placed as it
     // is, its quote ended the string and the server read nothing (#1752).
-    let req = inject_written(&cx.req, ip, &format!("{}{marker}'\"<", ip.raw_value()));
+    let req = inject_written(
+        &cx.req,
+        ip,
+        &format!("{}{marker}{UPSETTING}", ip.raw_value()),
+    );
     let Some(resp) = cx.send(req.as_bytes()) else {
         return false;
     };
@@ -203,6 +218,26 @@ mod tests {
         ));
         let agent = InsertionPoint::new(IpKind::Header, "User-Agent", "x");
         assert!(clean(&agent, super::FREQUENT_AFTER));
+    }
+
+    /// An issue on one page does not keep the point from becoming frequent
+    /// on the others; a point that raises one each time never does.
+    #[test]
+    fn an_issue_on_one_page_does_not_stop_the_shortcut() {
+        use webprobe_support::insertion::{InsertionPoint, IpKind};
+        let shared = crate::net::Shared::in_memory();
+        let cx = super::super::timing_gate_tests::ctx(&shared, 9);
+        let after = |name: &str, raised: &[bool]| {
+            let ip = InsertionPoint::new(IpKind::Header, name, "x");
+            let key = super::frequent_key(&cx, &ip);
+            for issue in raised {
+                super::record_full_audit(&cx, key.clone(), *issue);
+            }
+            super::is_frequent(&cx, &ip, &key)
+        };
+        assert!(after("User-Agent", &[false, true, false, false]));
+        assert!(!after("Referer", &[true; 6]));
+        assert!(!after("Origin", &[false, true, false]));
     }
 
     /// #2183: an answer of the same length can still be another answer. A
