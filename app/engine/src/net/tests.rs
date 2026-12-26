@@ -1507,20 +1507,28 @@ fn a_tool_can_send_lengths_that_differ() {
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let head = read_request_head(&mut s);
+            // Byte for byte: a reader that goes by the lengths would wait for
+            // what the request says and does not have.
+            let mut got = Vec::new();
+            let mut byte = [0u8; 1];
+            while !got.ends_with(b"\r\n\r\n0\r\n\r") {
+                match s.read(&mut byte) {
+                    Ok(1) => got.push(byte[0]),
+                    other => panic!("{other:?} after {:?}", String::from_utf8_lossy(&got)),
+                }
+            }
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .unwrap();
-            // Unread bytes would turn the close into a reset.
-            let _ = s.read(&mut [0u8; 64]);
-            String::from_utf8_lossy(&head).into_owned()
+            String::from_utf8_lossy(&got).into_owned()
         });
         let request = format!(
             "POST /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{lengths}\r\n\r\n0\r\n\r"
         );
         let shared = Shared::in_memory();
         let answer = send_raw(&shared, "127.0.0.1", port, request.as_bytes());
-        assert!(answer.resp.is_some(), "{lengths}: {:?}", answer.error);
         let sent = server.join().unwrap();
+        let answer = answer.resp.unwrap_or_default();
+        assert!(answer.ends_with(b"\r\n\r\nok"), "{lengths}");
         assert!(sent.contains(&format!("\r\n{lengths}\r\n")), "{sent}");
     }
 }
