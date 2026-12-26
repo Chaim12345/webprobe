@@ -2163,16 +2163,7 @@ fn audit_items(
                 "Scanner: the login session was lost during an item's audit; logging in again and auditing the item once more",
                 &[],
             );
-            {
-                // Audits side by side can all see the same loss: one signs in
-                // again, and the others find the session back.
-                let relogin = crate::crawl_login::relogin_lock(shared);
-                let _one = relogin.lock();
-                if crate::crawl_login::session_lost(shared, &again, &creds) {
-                    let origin = crate::crawl_login::origin_url(&again);
-                    let _ = crate::crawl_login::log_in(shared, &origin, &creds);
-                }
-            }
+            crate::crawl_login::sign_in_again(shared, &again, &creds);
             let mut retry = again;
             crate::crawl_login::refresh(shared, &mut retry);
             crate::tasks::ItemErrors::begin(shared);

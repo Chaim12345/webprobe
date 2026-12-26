@@ -50,8 +50,14 @@ crate::net::tool_slot!(
     Relogin(webprobe_support::sync::Mutex<()>)
 );
 
-pub(crate) fn relogin_lock(shared: &Shared) -> Relogin {
-    shared.tool_state.get_or_insert()
+/// Sign in again after `e`'s audit lost the session. Audits side by side can
+/// all see the same loss: one signs in, and the others find the session back.
+pub(crate) fn sign_in_again(shared: &Arc<Shared>, e: &net::HistEntry, creds: &LoginCredentials) {
+    let lock: Relogin = shared.tool_state.get_or_insert();
+    let _one = lock.lock();
+    if session_lost(shared, e, creds) {
+        let _ = log_in(shared, &origin_url(e), creds);
+    }
 }
 
 fn accounts(shared: &Shared) -> Accounts {
