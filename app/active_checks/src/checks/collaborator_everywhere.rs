@@ -364,13 +364,13 @@ pub fn run_point_checks_counted(
             let mut point_failed = false;
             // scanner.frequently_occurring_insertion_points: a frequent
             // point whose lightweight audit shows no processing is done.
-            let frequent = config
-                .frequent_points
-                .covers(ip)
-                .then(|| frequent_key(cx, ip));
-            let quick_only = frequent.as_deref().is_some_and(|k| {
-                is_frequent(cx, ip, k) && !quick_scan_shows_processing(cx, idx, ip)
-            });
+            let checks: Vec<_> = (POINT_CHECKS.iter())
+                .filter(|c| check_applies(**c, ip, &config) && cx.runs_check(c.id(), c.issue()))
+                .collect();
+            let frequent = (!checks.is_empty() && config.frequent_points.covers(ip))
+                .then(|| FrequentPoint::of(cx, idx, ip, checks.len()));
+            let quick_only = (frequent.as_ref())
+                .is_some_and(|point| point.is_frequent(cx) && !point.is_processed(cx, idx, ip));
             if quick_only {
                 cx.shared.event(
                     webprobe_support::diagnostics::Level::Info,
@@ -387,30 +387,23 @@ pub fn run_point_checks_counted(
                 point: ip.describe_short(false),
                 ..cx.clone()
             };
-            for check in POINT_CHECKS.iter().filter(|_| !quick_only) {
-                if check_applies(*check, ip, &config) && cx.runs_check(check.id(), check.issue()) {
-                    let before = crate::net::scanner_sends();
-                    let started = std::time::Instant::now();
-                    check.run(&point_cx, &mut st, &mut pt);
-                    let after = crate::net::scanner_sends();
-                    let (sent, bad) = (after.0 - before.0, after.1 - before.1);
-                    crate::net::check_stats::record(
-                        &cx.shared,
-                        check.id(),
-                        sent,
-                        started.elapsed(),
-                    );
-                    if sent > 0 {
-                        if bad * 2 > sent {
-                            failed_checks += 1;
-                        } else {
-                            failed_checks = 0;
-                        }
+            for check in checks.into_iter().filter(|_| !quick_only) {
+                let before = crate::net::scanner_sends();
+                let started = std::time::Instant::now();
+                check.run(&point_cx, &mut st, &mut pt);
+                let after = crate::net::scanner_sends();
+                let (sent, bad) = (after.0 - before.0, after.1 - before.1);
+                crate::net::check_stats::record(&cx.shared, check.id(), sent, started.elapsed());
+                if sent > 0 {
+                    if bad * 2 > sent {
+                        failed_checks += 1;
+                    } else {
+                        failed_checks = 0;
                     }
-                    if errors.skip_point_after > 0 && failed_checks >= errors.skip_point_after {
-                        point_failed = true;
-                        break;
-                    }
+                }
+                if errors.skip_point_after > 0 && failed_checks >= errors.skip_point_after {
+                    point_failed = true;
+                    break;
                 }
             }
             if point_failed {
@@ -430,7 +423,7 @@ pub fn run_point_checks_counted(
             } else {
                 failed_points.store(0, std::sync::atomic::Ordering::SeqCst);
             }
-            if let Some(key) = frequent.filter(|_| !quick_only && !point_failed) {
+            if let Some(point) = frequent.filter(|_| !quick_only && !point_failed) {
                 let raised = raised_at_point(
                     &cx.shared.issues.lock(),
                     issues_before,
@@ -438,7 +431,7 @@ pub fn run_point_checks_counted(
                     &cx.entry.path,
                     &ip.describe_short(false),
                 );
-                record_full_audit(cx, key, raised);
+                point.audited(cx, raised);
             }
             if !point_failed && !cx.stopped() {
                 on_scanned();

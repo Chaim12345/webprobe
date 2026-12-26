@@ -31,6 +31,9 @@ pub struct ScanDedup {
     /// base value: how many full audits of the point raised no issue
     /// (`scanner.frequently_occurring_insertion_points`).
     pub frequent_points: Mutex<std::collections::HashMap<String, u32>>,
+    /// What each host says to an address that cannot exist, by origin and
+    /// method: the status and the body.
+    pub missing_pages: Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>,
 }
 
 impl ScanDedup {

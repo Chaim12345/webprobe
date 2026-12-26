@@ -18,6 +18,13 @@
 //! status or the body is not the base response's. When the bodies differ,
 //! the base request is sent once more: a page that changes by itself is
 //! judged by its length only.
+//!
+//! A folder or a file name of the URL path is special (#2194): any other
+//! name is "not found", so an answer that differs from the base response
+//! says nothing. Its lightweight audit is compared with the answer to a
+//! harmless made-up name in the same place. When that answer is also the one
+//! for an address that cannot exist, the server only looks the name up, and
+//! the names in one folder count as one point.
 
 use super::*;
 
@@ -29,6 +36,15 @@ pub const FREQUENT_AFTER: u32 = 3;
 /// to the page it is on, and three pages that ignore it say little about the
 /// fourth (#2183).
 pub const FREQUENT_PARAM_AFTER: u32 = 20;
+
+/// The same for the names in one folder that only find a page. One full
+/// audit covers what serves the folder (a file server with a path traversal,
+/// say).
+const FREQUENT_NAME_AFTER: u32 = 1;
+
+/// The checks a path point must have before the server is asked for a
+/// made-up name: a few checks cost no more than the question.
+const WORTH_ASKING: usize = 4;
 
 /// What the lightweight audit appends after its marker: the quotes of SQL,
 /// shells and JavaScript, markup, the openings of the common template
@@ -82,13 +98,138 @@ pub fn frequent_key(cx: &ScanCtx, ip: &InsertionPoint) -> String {
     )
 }
 
-/// Whether the point is frequent and gets the lightweight audit.
-pub fn is_frequent(cx: &ScanCtx, ip: &InsertionPoint, key: &str) -> bool {
-    cx.state()
-        .frequent_points
-        .lock()
-        .get(key)
-        .is_some_and(|clean| *clean >= frequent_after(ip))
+/// What the server says to a made-up name in the place of a path point.
+pub struct MadeUpName {
+    req: String,
+    resp: Vec<u8>,
+    marker: String,
+    /// The same as for an address that cannot exist: the server only looks
+    /// the name up.
+    only_looked_up: bool,
+}
+
+impl MadeUpName {
+    /// Ask for one, when `ip` is a folder or the file name of the path.
+    pub fn ask(cx: &ScanCtx, idx: usize, ip: &InsertionPoint) -> Option<Self> {
+        if ip.parent.is_some()
+            || !matches!(ip.kind, IpKind::PathFolder(_) | IpKind::PathFilename(_))
+        {
+            return None;
+        }
+        let marker = format!("wbfn{idx:03}z");
+        let req = inject_written(&cx.req, ip, &format!("{}{marker}", ip.raw_value()));
+        let resp = cx.send(req.as_bytes()).filter(|r| !r.is_empty())?;
+        let only_looked_up = !names_a_record(&ip.value)
+            && no_such_address(cx).is_some_and(|nowhere| nowhere == without_path(&req, &resp));
+        Some(MadeUpName {
+            req,
+            resp,
+            marker,
+            only_looked_up,
+        })
+    }
+}
+
+/// A number, a hash or a code made mostly of digits (`/orders/17`): the
+/// server may look it up in a database, and say "not found" as it does for
+/// a page.
+fn names_a_record(name: &str) -> bool {
+    let digits = name.bytes().filter(u8::is_ascii_digit).count();
+    let hex = name.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    digits > 0 && (hex || digits * 2 > name.len())
+}
+
+/// The status and the body of an answer, without the path that was asked
+/// for: error pages like to repeat it.
+fn without_path(req: &str, resp: &[u8]) -> (String, Vec<u8>) {
+    let target = util::parse_http(req.as_bytes()).path;
+    let path = target.split('?').next().unwrap_or_default().as_bytes();
+    let parts = util::parse_http(resp);
+    let mut body = &resp[parts.head_len.min(resp.len())..];
+    let mut out = Vec::with_capacity(body.len());
+    while let Some(at) = (path.len() > 1)
+        .then(|| webprobe_support::util::find_sub(body, path))
+        .flatten()
+    {
+        out.extend_from_slice(&body[..at]);
+        body = &body[at + path.len()..];
+    }
+    out.extend_from_slice(body);
+    (parts.status, out)
+}
+
+/// What the host says to the item's method and an address that cannot
+/// exist, asked for once.
+fn no_such_address(cx: &ScanCtx) -> Option<(String, Vec<u8>)> {
+    let key = format!("{}:{}|{}", cx.host, cx.port, cx.parts.method);
+    let dedup = cx.state();
+    if let Some(known) = dedup.missing_pages.lock().get(&key) {
+        return Some(known.clone());
+    }
+    let query = (cx.parts.path.split_once('?')).map_or(String::new(), |(_, q)| format!("?{q}"));
+    let req = rebuild_with_path(&cx.req, &format!("/wbfqnone/wbfqnone{query}"));
+    let resp = cx.send(req.as_bytes()).filter(|r| !r.is_empty())?;
+    let answer = without_path(&req, &resp);
+    dedup.missing_pages.lock().insert(key, answer.clone());
+    Some(answer)
+}
+
+/// A point as the shortcut for frequent points sees it.
+pub struct FrequentPoint {
+    key: String,
+    after: u32,
+    made_up: Option<MadeUpName>,
+}
+
+impl FrequentPoint {
+    /// `checks`: how many checks a full audit of the point runs.
+    pub fn of(cx: &ScanCtx, idx: usize, ip: &InsertionPoint, checks: usize) -> Self {
+        let made_up = (checks >= WORTH_ASKING)
+            .then(|| MadeUpName::ask(cx, idx, ip))
+            .flatten();
+        let only_looked_up = made_up.as_ref().is_some_and(|m| m.only_looked_up);
+        let (key, after) = match ip.kind {
+            IpKind::PathFolder(at) | IpKind::PathFilename(at) if only_looked_up => {
+                let path = cx.parts.path.split('?').next().unwrap_or_default();
+                let folder: Vec<_> = path.trim_start_matches('/').split('/').take(at).collect();
+                let kind = ip.kind.point_type();
+                let key = format!(
+                    "{}|{}:{}|{kind:?} in /{}",
+                    cx.shared.scan.current_task(),
+                    cx.host,
+                    cx.port,
+                    folder.join("/")
+                );
+                (key, FREQUENT_NAME_AFTER)
+            }
+            _ => (frequent_key(cx, ip), frequent_after(ip)),
+        };
+        FrequentPoint {
+            key,
+            after,
+            made_up,
+        }
+    }
+
+    /// Whether the point is frequent and gets the lightweight audit.
+    pub fn is_frequent(&self, cx: &ScanCtx) -> bool {
+        cx.state()
+            .frequent_points
+            .lock()
+            .get(&self.key)
+            .is_some_and(|clean| *clean >= self.after)
+    }
+
+    /// The lightweight audit: true when the response shows the value is
+    /// processed server-side, and the point needs its full audit.
+    pub fn is_processed(&self, cx: &ScanCtx, idx: usize, ip: &InsertionPoint) -> bool {
+        quick_scan_shows_processing(cx, idx, ip, self.made_up.as_ref())
+    }
+
+    /// See [`record_full_audit`].
+    pub fn audited(self, cx: &ScanCtx, raised: bool) {
+        record_full_audit(cx, self.key, raised);
+    }
 }
 
 /// Whether an issue added at or after index `before` was found at this
@@ -121,11 +262,18 @@ pub fn record_full_audit(cx: &ScanCtx, key: String, raised: bool) {
     }
 }
 
-/// The lightweight audit: true when the response shows the value is
-/// processed server-side, and the point needs its full audit.
-pub fn quick_scan_shows_processing(cx: &ScanCtx, idx: usize, ip: &InsertionPoint) -> bool {
-    let Some(base) = cx.baseline.resp.as_deref() else {
-        return true;
+/// The lightweight audit of [`FrequentPoint::is_processed`].
+fn quick_scan_shows_processing(
+    cx: &ScanCtx,
+    idx: usize,
+    ip: &InsertionPoint,
+    made_up: Option<&MadeUpName>,
+) -> bool {
+    // What the answer is compared with, and the request that gives it.
+    let (usual_req, usual) = match (made_up, cx.baseline.resp.as_deref()) {
+        (Some(m), _) => (m.req.as_str(), m.resp.as_slice()),
+        (None, Some(base)) => (cx.req.as_str(), base),
+        (None, None) => return true,
     };
     let marker = format!("wbfq{idx:03}z");
     // In a GraphQL document the value is written as GraphQL: placed as it
@@ -141,33 +289,49 @@ pub fn quick_scan_shows_processing(cx: &ScanCtx, idx: usize, ip: &InsertionPoint
     if resp.is_empty() {
         return false;
     }
+    let (b, r) = (util::parse_http(usual), util::parse_http(&resp));
     if webprobe_support::util::find_sub(&resp, marker.as_bytes()).is_some() {
-        return true;
+        // A "not found" page that repeats the address does so for every
+        // address; the full audits of the folder have seen it.
+        let every_address = made_up.is_some_and(|m| {
+            m.only_looked_up
+                && webprobe_support::util::find_sub(&m.resp, m.marker.as_bytes()).is_some()
+        });
+        return !every_address || b.status != r.status;
     }
-    let (b, r) = (util::parse_http(base), util::parse_http(&resp));
     if b.status != r.status {
         return true;
     }
-    let base_body = &base[b.head_len.min(base.len())..];
+    let usual_body = &usual[b.head_len.min(usual.len())..];
     let body = &resp[r.head_len.min(resp.len())..];
-    if body == base_body {
+    if body == usual_body {
         return false;
     }
-    let (bl, rl) = (base_body.len(), body.len());
+    let (bl, rl) = (usual_body.len(), body.len());
     if bl.abs_diff(rl) > (bl / 10).max(64) {
         return true;
     }
     // Another body of about the same length: an encrypted or hashed value
     // looks like this (#2183), and so does a page with a clock on it.
-    cx.send(cx.req.as_bytes()).is_some_and(|again| {
+    cx.send(usual_req.as_bytes()).is_some_and(|again| {
         let a = util::parse_http(&again);
-        &again[a.head_len.min(again.len())..] == base_body
+        &again[a.head_len.min(again.len())..] == usual_body
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::raised_at_point;
+
+    fn is_frequent(
+        cx: &super::ScanCtx,
+        ip: &webprobe_support::insertion::InsertionPoint,
+        key: &str,
+    ) -> bool {
+        let clean = cx.state().frequent_points.lock().get(key).copied();
+        clean.is_some_and(|times| times >= super::frequent_after(ip))
+    }
+
     use webprobe_support::issues::ScanIssue;
 
     fn issue(host: &str, path: &str, point: &str) -> ScanIssue {
@@ -208,7 +372,7 @@ mod tests {
             for _ in 0..times {
                 super::record_full_audit(&cx, key.clone(), false);
             }
-            super::is_frequent(&cx, ip, &key)
+            is_frequent(&cx, ip, &key)
         };
         let id = InsertionPoint::new(IpKind::Query, "id", "1");
         assert!(!clean(&id, super::FREQUENT_AFTER));
@@ -233,7 +397,7 @@ mod tests {
             for issue in raised {
                 super::record_full_audit(&cx, key.clone(), *issue);
             }
-            super::is_frequent(&cx, &ip, &key)
+            is_frequent(&cx, &ip, &key)
         };
         assert!(after("User-Agent", &[false, true, false, false]));
         assert!(!after("Referer", &[true; 6]));
@@ -278,11 +442,95 @@ mod tests {
             });
             let points = crate::scan::insertion::insertion_points(&cx.req);
             let point = points.iter().find(|p| p.name == "data").unwrap();
-            super::quick_scan_shows_processing(&cx, 0, point)
+            super::quick_scan_shows_processing(&cx, 0, point, None)
         };
         assert!(processed("/sealed"));
         assert!(!processed("/clock"), "it changes by itself");
         assert!(!processed("/still"));
+    }
+
+    /// #2194: any other name in a path is "not found". The names the server
+    /// only looks up get one full audit a folder; a name that is read as data
+    /// keeps its audits.
+    #[test]
+    fn names_that_only_find_a_page_are_audited_once_a_folder() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use webprobe_support::insertion::IpKind;
+        let asked = std::sync::Arc::new(AtomicU64::new(0));
+        let counted = asked.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |_, path, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let (status, body) = if ["/shop/cart", "/shop/help", "/about"].contains(&path) {
+                ("200 OK", "a page".to_string())
+            } else if path.starts_with("/user/") {
+                if path.contains('\'') || path.contains("%27") {
+                    ("500 Internal Server Error", "database error".to_string())
+                } else {
+                    ("404 Not Found", "no such user".to_string())
+                }
+            } else {
+                ("404 Not Found", format!("Cannot find {path}"))
+            };
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        // Whether the file name of `path` gets the light audit only; a full
+        // one is recorded as clean.
+        let light = |path: &str| {
+            let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+            cx.req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+            cx.parts = webprobe_support::util::parse_http(cx.req.as_bytes());
+            let points = crate::scan::insertion::insertion_points(&cx.req);
+            let point = (points.iter())
+                .find(|p| matches!(p.kind, IpKind::PathFilename(_)))
+                .unwrap();
+            let seen = super::FrequentPoint::of(&cx, 0, point, super::WORTH_ASKING);
+            let light = seen.is_frequent(&cx) && !seen.is_processed(&cx, 0, point);
+            if !light {
+                seen.audited(&cx, false);
+            }
+            light
+        };
+        assert!(!light("/shop/cart"));
+        assert!(light("/shop/help"), "the folder has had its full audit");
+        assert!(!light("/about"), "another folder");
+        for _ in 0..5 {
+            assert!(!light("/user/alice"), "a quote upsets the database");
+        }
+        for _ in 0..super::FREQUENT_AFTER {
+            assert!(!light("/shop/17"), "it may be a record");
+        }
+        // Two requests a point and one for the address that cannot exist.
+        asked.store(0, Ordering::SeqCst);
+        assert!(light("/shop/help"));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_name_of_mostly_digits_is_taken_for_a_record() {
+        for record in [
+            "17",
+            "2024-12-26",
+            "INV-2024-17",
+            "9f3c2a",
+            "a1b2c3d4-0000-4a5b",
+        ] {
+            assert!(super::names_a_record(record), "{record}");
+        }
+        for name in [
+            "v1",
+            "cafe",
+            "jquery-3.7.1.js",
+            "s3-nokey",
+            "index.html",
+            "",
+        ] {
+            assert!(!super::names_a_record(name), "{name}");
+        }
     }
 
     /// RV-21: some point checks build their issues without a point name; an
