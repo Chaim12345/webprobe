@@ -2,16 +2,16 @@
 //! the crawl's browser, confined and scoped as the crawl is, filled in as a
 //! visitor would and sent with the site's own button.
 
-use super::{
-    Cdp, CrawlScope, Gate, SeenRequest, Tab, contexts_are_apart, eval_json, open_tab,
-    set_cookies_params,
-};
+use super::{Cdp, CrawlScope, Gate, SeenRequest, Tab, contexts_are_apart, eval_json, open_tab};
 use crate::crawl_browser::{Engine, Running, hold};
 use crate::crawl_login::BrowserStore;
 use crate::net::Shared;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+/// What `STORE` returns: local storage, session storage and the address.
+type Held = (Vec<(String, String)>, Vec<(String, String)>, String);
 
 /// The values the forms are filled with.
 pub(crate) struct Values<'a> {
@@ -268,7 +268,7 @@ fn in_page(
     }
     cdp.settle(1500, false);
     cdp.collect_bodies(origin);
-    let (local, session, url): (Vec<(String, String)>, Vec<(String, String)>, String) =
+    let (local, session, url): Held =
         eval_json(cdp, STORE).ok_or(NotMade::Refused("the browser gave no storage"))?;
     let cookies: Vec<(String, String, String)> = cdp
         .call(
