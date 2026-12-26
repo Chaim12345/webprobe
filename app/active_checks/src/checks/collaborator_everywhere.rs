@@ -356,6 +356,7 @@ pub fn run_point_checks_counted(
                 ip,
                 sqli_reported: false,
                 cmd_reported: false,
+                xpath_reported: false,
             };
             // Failed checks in a row on this point. A check failed when
             // more than half of its own requests got no response.

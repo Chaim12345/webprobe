@@ -80,6 +80,7 @@ fn points_reported(check: &dyn PointCheck, port: u16, req: &str) -> Vec<String> 
                 ip,
                 sqli_reported: false,
                 cmd_reported: false,
+                xpath_reported: false,
             };
             let before = cx.shared.issues.lock().len();
             check.run(&cx, &mut ScanState::default(), &mut run);

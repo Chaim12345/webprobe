@@ -28,9 +28,9 @@ pub struct ScanDedup {
     /// and policy path).
     pub crossdomain_hosts: Mutex<HashSet<String>>,
     /// Insertion points seen in this run, by task, origin, type, name and
-    /// base value: how many full audits of the point raised no issue, and
-    /// whether one did (`scanner.frequently_occurring_insertion_points`).
-    pub frequent_points: Mutex<std::collections::HashMap<String, (u32, bool)>>,
+    /// base value: how many full audits of the point raised no issue
+    /// (`scanner.frequently_occurring_insertion_points`).
+    pub frequent_points: Mutex<std::collections::HashMap<String, u32>>,
 }
 
 impl ScanDedup {

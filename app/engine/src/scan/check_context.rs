@@ -151,6 +151,7 @@ impl ScanCtx {
         // Its time is the target's own, without the wait for its turn: the
         // time-based checks compare every probe with it.
         let ctx = crate::net::SendContext::capture();
+        cx.wait_for_page(cx.req.as_bytes(), &ctx);
         let (up, took) = {
             let _shared = cx.take_gate(Turn::Ordinary);
             cx.exchange_ungated(cx.req.as_bytes(), &ctx)
@@ -327,6 +328,7 @@ impl ScanCtx {
             response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
             ..crate::net::SendContext::capture()
         };
+        self.wait_for_page(raw, &ctx);
         let gate = self.take_gate(turn);
         let held = std::time::Instant::now();
         if turn == Turn::TimedAlone && !self.let_it_catch_up(timeout) {
@@ -357,10 +359,18 @@ impl ScanCtx {
     /// [`ScanCtx::exchange`] under an explicit context (a probe that needs
     /// its own SNI).
     pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
+        self.wait_for_page(raw, ctx);
         // Shares the host with other ordinary requests; waits for a timed
         // probe in flight there.
         let _shared = self.take_gate(Turn::Ordinary);
         self.exchange_ungated(raw, ctx).0
+    }
+
+    /// A page with a request limit of its own waits before the host's gate is
+    /// taken: behind it, the wait would hold up the timed probes, and these
+    /// everything else.
+    fn wait_for_page(&self, raw: &[u8], ctx: &crate::net::SendContext) {
+        crate::resource_pool::wait_for_page(&self.shared, ctx, &self.host, self.port, raw);
     }
 
     /// The timing gate for this host, taken only while the task is not
@@ -544,6 +554,9 @@ pub struct PointRun<'a> {
     /// is not run (a shell rewrites its payloads, which reads as a
     /// difference).
     pub cmd_reported: bool,
+    /// The boolean test found a condition that XPath evaluates and SQL does
+    /// not, and reported the point as XPath injection.
+    pub xpath_reported: bool,
 }
 
 #[cfg(test)]

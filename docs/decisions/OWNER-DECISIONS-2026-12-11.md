@@ -97,8 +97,13 @@ RV-5 re-run (`qa/baseline-2026-12-12`, 2026-12-12): a new reflected XSS on
 `/safe/frag/img/inert`. The page reflects the parameter into
 `<template><img src=...>` in a `text/plain` response without
 `X-Content-Type-Options: nosniff`. Decision: keep it. Burp 2026.7.3 reported
-the same issue on that path on 2026-12-07, and #762 keeps a sniffable
-`text/plain` reflection at High; #1185 lowers only a nosniff one.
+the same issue on that path on 2026-12-07.
+
+Changed on 2026-12-26: reflected or stored markup in a response with a stated
+type that is no markup (`text/plain`, JSON) is Information, with or without
+`nosniff`. Browsers guess a type only when none is stated, and never turn
+`text/plain` into HTML. Burp rates these High; on the demo target
+that was 43 of its 55 reflected cross-site scripting findings.
 
 ## Project connection timeouts and the scan/crawl overrides
 
@@ -163,11 +168,12 @@ threshold and no description of the light audit, so WebProbe chose:
 - A point is frequent after 3 full audits in the task that raised no issue;
   the value of a query or body parameter after 20 (#2183: `id=1` belongs to
   its page, and three pages that ignore it hid a flaw on the fourth).
-  An issue during a point's audit marks it as never frequent. With points
-  audited side by side, an issue from another point can be credited to this
-  one; that only makes WebProbe audit more, never less.
-- The light audit is one request with a marker and `'"<` appended to the
-  value. A reflected marker, a different status, or a different body counts
+  A full audit that raised an issue does not count, and does not stop the
+  shortcut either: one flawed page used to switch it off for `User-Agent` on
+  every other page, a quarter of the requests of a large scan. The light
+  audit still finds a page that answers differently.
+- The light audit is one request with a marker and characters that upset SQL,
+  shell, template and markup parsers (`'"\`<${{%\`) appended to the value. A reflected marker, a different status, or a different body counts
   as processing, and the point gets its full audit. A page that changes by
   itself (the base request is sent again to see) counts only when its length
   moves by more than 10% and 64 bytes.
@@ -400,6 +406,16 @@ Inferred, not measured against Burp (no Burp run here):
   describe, so it was replaced.
 - **What waits:** a request held back by a delay or back-off does not hold
   a place in the pool while it waits.
+
+- **What is slowed** (2026-12-26): a page whose limit is its own waits
+  alone, one request a second, while fewer than one in five of the other
+  answers of its host in the last 30 seconds are throttled. From there on
+  the whole pool waits, as Burp describes. Four pages with a limit had held
+  a scan of the demo target at one request a second for 13 of its 30
+  minutes. After 10 throttled answers in a row the page's answers count as
+  failed requests, so `scanner.error_handling` leaves out the rest of the
+  item; one ordinary answer ends that. The wait for a page comes before the
+  host's timing gate, or the timed probes would wait for it too.
 
 Not modelled: named custom pools. A config's `custom_resource_pools` is
 kept and exported again unchanged, but every task uses the default pool,

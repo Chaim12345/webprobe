@@ -1802,6 +1802,16 @@ impl PointCheck for TemplateInjection {
             let rp = util::parse_http(&resp);
             Some(String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]).into_owned())
         };
+        let gate = crate::scan::SstiGate::new();
+        let first = inject_payload(&cx.req, ip, &format!("{}{}", ip.value, gate.payload));
+        if let Some(resp) = cx.send(first.as_bytes()) {
+            let (status, body) = status_body(&resp);
+            let base = status_body(&cx.baseline.raw).0;
+            if !gate.opens(base, status, &String::from_utf8_lossy(body)) {
+                cx.progress();
+                return;
+            }
+        }
         let extra = crate::scan_config::run_extra_checks(&cx.shared);
         if let Some(hit) = run_ssti_check(&ip.value, extra, send) {
             cx.report(vec![
@@ -1901,17 +1911,12 @@ impl PointCheck for ReflectedXss {
         } else {
             None
         };
-        // #1185: a text/plain (or other non-markup) response with nosniff
-        // is reported at Information whichever variant reflected the markup.
+        // #1185: a text/plain (or other non-markup) response is reported at
+        // Information whichever variant reflected the markup.
         let unrendered_note = |key: &str| {
             rec.last(key)
                 .and_then(|e| e.response)
-                .and_then(|r| unrendered_media_type(&r))
-                .map(|mt| {
-                    format!(
-                        " However, the response states the content type {mt} with X-Content-Type-Options: nosniff, so modern browsers are unlikely to render it as markup."
-                    )
-                })
+                .and_then(|r| unrendered_note(&r))
         };
         if let Some(h) = &nul_hit {
             let note = unrendered_note(&h.payload);
@@ -1956,14 +1961,9 @@ impl PointCheck for ReflectedXss {
             ]);
         }
         if let Some(hit) = hit {
-            // #1185: Burp 2026.7.3 reported the text/plain + nosniff upload
-            // preview at Information, not High.
             let (severity, note) = match unrendered_note(&hit.payload) {
                 Some(note) => ("info", note),
-                None => (
-                    reflected_xss_severity(&ip.kind),
-                    " A browser that renders the response as markup would run it; the response type may stop it from rendering.".to_string(),
-                ),
+                None => (reflected_xss_severity(&ip.kind), String::new()),
             };
             cx.report(vec![
                 mk_point(
@@ -2134,19 +2134,23 @@ impl StoredCheck for StoredXss {
                 })
                 .unwrap_or_default();
             let retrieval = pair.retrieval.req.lines().next().unwrap_or("").to_string();
+            let note = (ev.last())
+                .and_then(|e| e.response.as_ref())
+                .and_then(|r| unrendered_note(r));
             cx.report(vec![mk_point(
                 "Cross-site scripting (stored)",
-                "high",
+                if note.is_some() { "info" } else { "high" },
                 "Certain",
                 &pair.item.entry,
                 ip,
                 format!(
-                    "Payload {:?} submitted in the {} was stored and returned unencoded (context {}) in the response to the later request {retrieval:?} ({}).{}",
+                    "Payload {:?} submitted in the {} was stored and returned unencoded (context {}) in the response to the later request {retrieval:?} ({}).{}{}",
                     hit.payload,
                     ip.describe_short(false),
                     hit.context,
                     pair.retrieval.url(),
-                    if hit.other_case { OTHER_CASE } else { "" }
+                    if hit.other_case { OTHER_CASE } else { "" },
+                    note.as_deref().unwrap_or("")
                 ),
             )
             .with_evidence(ev)]);
@@ -2992,6 +2996,18 @@ impl PointCheck for SqlBooleanInjection {
             accuracy,
             send,
         ) {
+            pt.sqli_reported = true;
+            // `' or '1'='1` is XPath as well. `true()` is not SQL.
+            let pairs = xpath_follow_up_pairs(&ip.value);
+            let xpath = XPathInjection::boolean_issue(cx, ip, None, &pairs, "Firm");
+            if let Some(issue) = xpath {
+                pt.xpath_reported = true;
+                if cx.runs(XPathInjection.issue()) {
+                    cx.report(vec![issue]);
+                }
+                cx.progress();
+                return;
+            }
             cx.report(vec![mk_point(
                 "SQL injection",
                 "high",
@@ -3007,7 +3023,6 @@ impl PointCheck for SqlBooleanInjection {
                 ),
             )
             .with_evidence(evidence([rec.last(&hit.positive), rec.last(&hit.negative)]))]);
-            pt.sqli_reported = true;
         }
         cx.progress();
     }

@@ -113,6 +113,10 @@ fn exchange_one_inner(
     {
         return Default::default();
     }
+    if wait_for_pause {
+        // The others hold the host's timing gate and have waited before it.
+        crate::resource_pool::wait_for_page(shared, ctx, host, port, raw);
+    }
     crate::resource_pool::pooled_timed(shared, ctx, https, host, port, raw)
 }
 

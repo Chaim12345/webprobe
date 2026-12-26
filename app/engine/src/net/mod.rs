@@ -44,6 +44,15 @@ pub(crate) fn count_scanner_send(failed: bool) {
     });
 }
 
+/// The request this thread sent last got an answer that says nothing about
+/// it: it counts as failed.
+pub(crate) fn fail_last_scanner_send() {
+    SCANNER_SENDS.with(|c| {
+        let (sent, bad) = c.get();
+        c.set((sent, (bad + 1).min(sent)));
+    });
+}
+
 /// The calling thread's task timeouts (connect, normal; ms), None where
 /// the project's apply.
 pub fn task_timeouts() -> (Option<u64>, Option<u64>) {

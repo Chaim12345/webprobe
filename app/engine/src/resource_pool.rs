@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 
 /// The short delay Burp's automatic throttling adds after an answer with
 /// a throttling status. Burp documents it only as "a short delay between
-/// requests", with no growth or cap, so it is fixed: a page that answers
+/// requests", with no growth or cap, so it is fixed: a host that answers
 /// every request with 429 slows the pool to about one request a second,
-/// never less.
+/// never less. A page that does so alone waits alone ([`PageLimits`]).
 pub const THROTTLE_DELAY: Duration = Duration::from_secs(1);
 
 /// The name of the pool every task uses unless it is given another.
@@ -156,6 +156,97 @@ impl PoolClock {
         if options.backs_off_on(status) {
             self.backoff_until = Some(now + THROTTLE_DELAY);
         }
+    }
+}
+
+/// How many of the latest answers decide whether a page or its host sets a
+/// limit, and how old they may be.
+const LATEST_ANSWERS: usize = 256;
+const LATEST_FOR: Duration = Duration::from_secs(30);
+
+/// Throttled answers in a row after which a page counts as closed: its
+/// answers say nothing about the probes any more.
+const CLOSED_AFTER: u32 = 10;
+
+/// A page of a host: what a request limit is often set for (a login, a
+/// one-time code) while the rest of the site answers as usual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Page {
+    host: u64,
+    path: u64,
+}
+
+impl Page {
+    /// The page a raw request asks for: its path without the query string.
+    pub fn of(host: &str, port: u16, raw: &[u8]) -> Self {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let hash = BuildHasherDefault::<DefaultHasher>::default();
+        let target = raw
+            .split(|b| matches!(b, b' ' | b'\r' | b'\n'))
+            .nth(1)
+            .unwrap_or_default();
+        let path = target.split(|b| *b == b'?').next().unwrap_or_default();
+        Page {
+            host: hash.hash_one((host.to_ascii_lowercase(), port)),
+            path: hash.hash_one(path),
+        }
+    }
+}
+
+/// Which pages answer with a throttling status. Automatic throttling slows
+/// a page alone while the others of its host still answer, and the whole
+/// pool when they do not: one login page with a limit took 13 of the 30
+/// minutes of a scan when it slowed every request.
+#[derive(Default, Debug)]
+pub struct PageLimits {
+    latest: std::collections::VecDeque<(Instant, Page, bool)>,
+    /// The limited pages: when the next request may go, and the throttled
+    /// answers in a row.
+    limited: HashMap<Page, (Instant, u32)>,
+}
+
+impl PageLimits {
+    /// Record an answer; true when it has to slow the whole pool.
+    pub fn observe(&mut self, now: Instant, page: Page, throttled: bool) -> bool {
+        while self.latest.len() >= LATEST_ANSWERS
+            || (self.latest.front()).is_some_and(|(at, ..)| now.duration_since(*at) > LATEST_FOR)
+        {
+            self.latest.pop_front();
+        }
+        self.latest.push_back((now, page, throttled));
+        if !throttled {
+            self.limited.remove(&page);
+            return false;
+        }
+        let slot = self.limited.entry(page).or_insert((now, 0));
+        *slot = (now + THROTTLE_DELAY, slot.1.saturating_add(1));
+        let (mut others, mut held) = (0usize, 0usize);
+        for (_, p, throttled) in &self.latest {
+            if p.host == page.host && p.path != page.path {
+                others += 1;
+                held += usize::from(*throttled);
+            }
+        }
+        // Fewer than one in five of the other pages' answers: the page's
+        // own limit.
+        held * 5 >= others
+    }
+
+    /// How long a request for `page` must still wait; zero means it may
+    /// go, and the next one for a limited page then waits its turn.
+    pub fn take_turn(&mut self, now: Instant, page: Page) -> Duration {
+        let Some((next, _)) = self.limited.get_mut(&page) else {
+            return Duration::ZERO;
+        };
+        if *next > now {
+            return *next - now;
+        }
+        *next = now + THROTTLE_DELAY;
+        Duration::ZERO
+    }
+
+    pub fn closed(&self, page: Page) -> bool {
+        (self.limited.get(&page)).is_some_and(|(_, in_a_row)| *in_a_row >= CLOSED_AFTER)
     }
 }
 
@@ -392,6 +483,9 @@ fn apply_pool_keys(
 pub struct PoolState {
     options: std::sync::Mutex<PoolOptions>,
     clock: std::sync::Mutex<PoolClock>,
+    pages: std::sync::Mutex<PageLimits>,
+    /// Woken when a page with a limit gives an ordinary answer again.
+    page_answered: std::sync::Condvar,
     /// Woken when the settings change, to cut a start wait short.
     changed: std::sync::Condvar,
 }
@@ -673,6 +767,52 @@ impl PoolState {
             .observe(Instant::now(), status, &options);
     }
 
+    fn pages(&self) -> std::sync::MutexGuard<'_, PageLimits> {
+        self.pages.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`PoolState::observe`] for the answer to a request for `page`: a
+    /// limit that is the page's own slows only that page. True when the page
+    /// has stopped answering anything else.
+    pub fn observe_page(&self, page: Page, resp: &[u8]) -> bool {
+        let Some(status) = status_of(resp) else {
+            return false;
+        };
+        let throttled = self.options().backs_off_on(status);
+        let (whole_pool, closed) = {
+            let mut pages = self.pages();
+            (
+                pages.observe(Instant::now(), page, throttled),
+                pages.closed(page),
+            )
+        };
+        if !throttled {
+            self.page_answered.notify_all();
+        }
+        if whole_pool {
+            self.observe(resp);
+        }
+        closed
+    }
+
+    /// Wait until a request for `page` may go, or until `stopped` says so.
+    /// Asked before a place in the pool is taken: a limited page must not
+    /// keep the others from theirs.
+    pub fn wait_for_page(&self, page: Page, stopped: impl Fn() -> bool) {
+        let mut pages = self.pages();
+        while !stopped() {
+            let wait = pages.take_turn(Instant::now(), page);
+            if wait.is_zero() {
+                return;
+            }
+            pages = self
+                .page_answered
+                .wait_timeout(pages, wait.min(Duration::from_millis(100)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     /// Wait until the next request may start (the delay between requests
     /// and any back-off), or until `stopped` says so. The options are read
     /// afresh each round, so a delay set while this waits is kept (#1477).
@@ -770,10 +910,32 @@ pub(crate) fn pooled_with(
     port: u16,
     raw: &[u8],
 ) -> crate::net::Upstream {
+    wait_for_page(shared, ctx, host, port, raw);
     pooled_timed(shared, ctx, https, host, port, raw).0
 }
 
-/// [`pooled_with`], and how long the exchange took once it had its place: the
+/// Wait until the page `raw` asks for may get its next request. Not part of
+/// [`pooled_timed`]: a caller that holds the host's timing gate waits here
+/// before it takes the gate, or every other request to the host waits too.
+pub(crate) fn wait_for_page(
+    shared: &crate::net::Shared,
+    ctx: &crate::net::SendContext,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) {
+    if ctx.restores {
+        return;
+    }
+    let asked = Instant::now();
+    let run = shared.scan.run();
+    run_pool_state(shared).wait_for_page(Page::of(host, port, raw), || {
+        run.stop.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    crate::net::check_stats::waits(shared).add_pool(asked.elapsed());
+}
+
+/// [`pooled_with`] without the wait for the page, and how long the exchange took once it had its place: the
 /// wait for one, or for the pool's delay, says nothing of the target.
 pub(crate) fn pooled_timed(
     shared: &crate::net::Shared,
@@ -796,8 +958,14 @@ pub(crate) fn pooled_timed(
         crate::net::send_raw_with(shared, ctx, host, port, raw, None)
     };
     let took = started.elapsed();
-    if let Some(resp) = &up.resp {
-        run_pool_state(shared).observe(resp);
+    // A page that answers every request with "too many" tells a check
+    // nothing: such a request counts as failed for `scanner.error_handling`,
+    // which leaves out the rest of the item.
+    if let Some(resp) = &up.resp
+        && run_pool_state(shared).observe_page(Page::of(host, port, raw), resp)
+        && ctx.tool == Some("Scanner")
+    {
+        crate::net::fail_last_scanner_send();
     }
     (up, took)
 }
@@ -1033,6 +1201,50 @@ mod tests {
         };
         c.observe(t, 429, &off);
         assert_eq!(c.take_start(t, None), Duration::ZERO);
+    }
+
+    /// A login page with a limit of its own waits alone; a host that
+    /// throttles every page slows the pool.
+    #[test]
+    fn a_page_limit_does_not_slow_the_other_pages() {
+        let page = |path: &str| Page::of("lab", 80, format!("GET {path} HTTP/1.1\r\n").as_bytes());
+        let (login, shop) = (page("/login"), page("/shop"));
+        assert_eq!(login, page("/login?user=x"));
+        assert_ne!(login, Page::of("other", 80, b"GET /login HTTP/1.1\r\n"));
+        let t = Instant::now();
+        let mut limits = PageLimits::default();
+        // Nothing is known of the other pages yet.
+        assert!(limits.observe(t, login, true));
+        limits.observe(t, shop, false);
+        assert!(!limits.observe(t, login, true));
+        assert_eq!(limits.take_turn(t, shop), Duration::ZERO);
+        assert_eq!(limits.take_turn(t, login), THROTTLE_DELAY);
+        // One request a second, however many wait.
+        let later = t + THROTTLE_DELAY;
+        assert_eq!(limits.take_turn(later, login), Duration::ZERO);
+        assert_eq!(limits.take_turn(later, login), THROTTLE_DELAY);
+        // An ordinary answer ends it.
+        limits.observe(later, login, false);
+        assert_eq!(limits.take_turn(later, login), Duration::ZERO);
+
+        // The host begins to refuse whatever is asked.
+        let refused = (0..200)
+            .filter(|n| limits.observe(later, page(&format!("/p{n}")), true))
+            .count();
+        assert!(refused > 150, "{refused}");
+    }
+
+    #[test]
+    fn a_page_that_only_says_too_many_is_closed_until_it_answers() {
+        let page = Page::of("lab", 80, b"POST /otp HTTP/1.1\r\n");
+        let mut limits = PageLimits::default();
+        let t = Instant::now();
+        for n in 1..=CLOSED_AFTER {
+            limits.observe(t, page, true);
+            assert_eq!(limits.closed(page), n == CLOSED_AFTER);
+        }
+        limits.observe(t, page, false);
+        assert!(!limits.closed(page));
     }
 
     #[test]

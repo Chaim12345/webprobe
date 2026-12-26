@@ -6045,7 +6045,7 @@ fn a_late_collaborator_finding_belongs_to_the_scan_that_sent_the_payload() {
 /// whichever form it comes back, so an echo alone is no finding.
 #[test]
 fn url_encoded_echo_of_a_boolean_payload_is_not_xpath_injection() {
-    use crate::scan::checks::{strip_reflection, xpath_boolean_detection};
+    use crate::scan::checks::{strip_reflection, xpath_boolean_detection, xpath_boolean_pairs};
     let page = |echo: &str| {
         let body = format!("<html><body>hello /item?id={echo}</body></html>");
         format!(
@@ -6087,9 +6087,10 @@ fn url_encoded_echo_of_a_boolean_payload_is_not_xpath_injection() {
     // A server that only echoes the URL-encoded value is not injectable.
     let echo_server = |p: &str| Some(page(&encode_query_payload(p)));
     let found = xpath_boolean_detection(
-        &page("1"),
+        Some(&page("1")),
         webprobe_variations::Accuracy::from_u8(1),
         "1",
+        &xpath_boolean_pairs("1", false),
         echo_server,
     );
     assert!(found.is_none(), "an echo was reported as XPath injection");
@@ -6667,10 +6668,10 @@ fn a_scan_started_in_a_task_run_counts_on_that_run() {
     );
 }
 
-/// #1185: a response with nosniff and a non-markup type is not rendered;
-/// markup types, a missing type and a sniffable text/plain still are.
+/// #1185: a response with a non-markup type is not rendered, with or
+/// without nosniff; markup types and a missing or empty type may be.
 #[test]
-fn unrendered_media_type_needs_nosniff_and_a_non_markup_type() {
+fn a_stated_type_that_is_no_markup_is_not_rendered() {
     let r = |h: &str| format!("HTTP/1.1 200 OK\r\n{h}Content-Length: 0\r\n\r\n");
     assert_eq!(
         unrendered_media_type(
@@ -6687,12 +6688,15 @@ fn unrendered_media_type_needs_nosniff_and_a_non_markup_type() {
         .as_deref(),
         Some("application/json")
     );
-    // #762's case: text/plain without nosniff may still be sniffed.
     assert_eq!(
-        unrendered_media_type(r("Content-Type: text/plain\r\n").as_bytes()),
-        None
+        unrendered_media_type(r("Content-Type: text/plain\r\n").as_bytes()).as_deref(),
+        Some("text/plain")
     );
     for ct in [
+        "*/*",
+        "unknown/unknown",
+        "text",
+        "multipart/x-mixed-replace; boundary=b",
         "text/html",
         "application/xhtml+xml",
         "image/svg+xml",
@@ -6709,10 +6713,9 @@ fn unrendered_media_type_needs_nosniff_and_a_non_markup_type() {
 }
 
 /// #1185 end to end: the same raw reflection is High on an HTML page and
-/// Information on a text/plain + nosniff preview (Burp 2026.7.3 reported
-/// the BurpSy upload preview at Information/Certain).
+/// Information on a text/plain preview.
 #[test]
-fn reflected_xss_on_a_nosniff_plain_text_response_is_information() {
+fn reflected_xss_on_a_plain_text_response_is_information() {
     crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -6738,21 +6741,13 @@ fn reflected_xss_on_a_nosniff_plain_text_response_is_information() {
                 .find_map(|kv| kv.strip_prefix("q="))
                 .map(|v| String::from_utf8_lossy(&pct_decode(&v.replace('+', " "))).to_string())
                 .unwrap_or_default();
-            let (ct, extra, body) = if path == "/preview" {
-                (
-                    "text/plain; charset=utf-8",
-                    "X-Content-Type-Options: nosniff\r\n",
-                    q,
-                )
+            let (ct, body) = if path == "/preview" {
+                ("text/plain; charset=utf-8", q)
             } else {
-                (
-                    "text/html",
-                    "",
-                    format!("<html><body><p>{q}</p></body></html>"),
-                )
+                ("text/html", format!("<html><body><p>{q}</p></body></html>"))
             };
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = s.write_all(resp.as_bytes());
@@ -6789,13 +6784,10 @@ fn reflected_xss_on_a_nosniff_plain_text_response_is_information() {
         ("info", "Certain"),
         "{detail}"
     );
-    assert!(
-        detail.contains("text/plain") && detail.contains("nosniff"),
-        "{detail}"
-    );
+    assert!(detail.contains("text/plain"), "{detail}");
     let (sev, _, detail) = scan("/page");
     assert_eq!(sev, "high", "{detail}");
-    assert!(!detail.contains("nosniff"), "{detail}");
+    assert!(!detail.contains("However"), "{detail}");
 }
 
 /// F-05 (#1299) end to end on loopback, through the plain-audit path
