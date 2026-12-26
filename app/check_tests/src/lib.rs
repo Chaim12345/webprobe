@@ -26,6 +26,12 @@ mod api_definition_tests;
 #[cfg(test)]
 mod bcheck_library_tests;
 #[cfg(test)]
+mod crawl_form_buttons_tests;
+#[cfg(test)]
+mod crawl_lookalike_tests;
+#[cfg(test)]
+mod crawl_steps_tests;
+#[cfg(test)]
 mod discovered_pages_tests;
 #[cfg(test)]
 mod dom_route_tests;
@@ -41,5 +47,7 @@ mod self_register_tests;
 mod sign_scan_tests;
 #[cfg(test)]
 mod tasks_tests;
+#[cfg(test)]
+mod visitor_crawl_tests;
 #[cfg(test)]
 mod wsdl_tests;

@@ -24,8 +24,9 @@ use webprobe_support::util;
 
 // Phase 1 crate split: link, URL and form helpers live in webprobe-crawl.
 pub use webprobe_crawl::crawl::{
-    FormField, FormSpec, crawl_links, fill_and_submit_js, form_plan, link_targets, location_key,
-    normalise_request, origin_of, redirect_targets, robots_paths, same_origin, sitemap_locs,
+    FormField, FormSpec, SUBMITS_JS, crawl_links, destructive, fill_and_submit_js, form_plan,
+    further_buttons, link_targets, location_key, normalise_request, origin_of, redirect_targets,
+    robots_paths, same_origin, sitemap_locs,
 };
 
 /// Should an item be audited? Static images and fonts are crawled but not
@@ -2689,9 +2690,15 @@ const FORMS_JS: &str = r#"(() => {
       const type = (tag === 'input' ? (e.getAttribute('type') || 'text') : tag).toLowerCase();
       const opts = tag === 'select' ? Array.from(e.options).map(o => o.value) : [];
       const sel = tag === 'select' ? e.value : '';
-      fields.push({name: e.name, type, value: tag === 'select' ? sel : (e.value || ''), opts});
+      const limit = n => e.getAttribute(n) || '';
+      fields.push({name: e.name, type, value: tag === 'select' ? sel : (e.value || ''), opts,
+        min: limit('min'), max: limit('max'), minlength: limit('minlength'), maxlength: limit('maxlength'),
+        accept: limit('accept')});
     });
-    out.push({index: out.length, action: f.action || location.href, method: (f.getAttribute('method') || 'get').toUpperCase(), fields});
+    const buttons = Array.from(f.querySelectorAll('button, input[type=submit], input[type=image]'))
+      .filter(SUBMITS)
+      .map(b => [b.name, b.value, b.innerText, b.getAttribute('aria-label')].join(' ').slice(0, 200));
+    out.push({index: out.length, action: f.action || location.href, method: (f.getAttribute('method') || 'get').toUpperCase(), fields, buttons});
   });
   return JSON.stringify(out);
 })()"#;
@@ -2711,6 +2718,17 @@ const CLICKABLES_JS: &str = r#"(() => {
 })()"#;
 
 const MAX_CLICKS_PER_PAGE: usize = 12;
+/// Clicks on controls that other clicks revealed, per page, and how many
+/// clicks such a path may take (the usual link depth).
+const MAX_REVEALED_CLICKS_PER_PAGE: usize = 24;
+const MAX_CLICK_PATH: usize = 8;
+/// What the revealed clicks of one crawl may cost, and how many of a page's
+/// may ask the server nothing new, one after another, before it is left.
+const MAX_REVEALED_CLICKS: usize = 24;
+const BARREN_CLICKS: usize = 4;
+
+/// JavaScript: what the page shows, to tell whether a click changed the view.
+const VIEW_JS: &str = "JSON.stringify(document.body ? document.body.innerText.slice(0, 4000) : '')";
 
 /// JavaScript run before each page's own scripts with the extended crawl
 /// on: `setTimeout` waits at most 50 ms and `setInterval` repeats at most
@@ -2786,9 +2804,30 @@ struct ToLoad<'a> {
     max: usize,
     seen: BTreeSet<String>,
     waiting: VecDeque<Next>,
+    /// Views that repeat from one record to the next.
+    alike: crate::crawl_lookalike::LookAlikes,
+    /// Pages taken from each list so far.
+    entered: BTreeMap<String, usize>,
 }
 
 impl ToLoad<'_> {
+    /// The next page to load: the shallowest, from the list entered least,
+    /// found first. A page that would only repeat a view is dropped.
+    fn take(&mut self) -> Option<Next> {
+        let alike = &self.alike;
+        self.waiting.retain(|n| !alike.folds(&n.at));
+        let best = self.waiting.iter().enumerate().min_by_key(|(_, n)| {
+            let entered = self.entered.get(&crate::crawl_lookalike::list_of(&n.at));
+            (n.depth, entered.copied().unwrap_or(0))
+        });
+        let next = self.waiting.remove(best?.0)?;
+        *self
+            .entered
+            .entry(crate::crawl_lookalike::list_of(&next.at))
+            .or_default() += 1;
+        Some(next)
+    }
+
     /// `link` was found on `from`: load it, when it is of this crawl and new.
     fn offer(&mut self, link: &str, depth: usize, way: Way, from: &str) {
         let link = link.trim_end_matches('#');
@@ -3473,6 +3512,8 @@ fn crawl_in<P: CrawlPage>(
             max: limits.max_locations,
             seen: BTreeSet::new(),
             waiting: VecDeque::new(),
+            alike: Default::default(),
+            entered: BTreeMap::new(),
         };
         if scope.follows(start_url) {
             queue.seen.insert(start_url.to_string());
@@ -3486,6 +3527,9 @@ fn crawl_in<P: CrawlPage>(
         let mut pages = 0;
         let mut form_keys: BTreeSet<String> = BTreeSet::new();
         let mut clicked: BTreeSet<String> = BTreeSet::new();
+        // What was asked for so far, and the clicks spent going further.
+        let mut asked: BTreeSet<String> = BTreeSet::new();
+        let (mut asked_upto, mut revealed_total) = (0, 0);
         // How far into `cdp.seen` the extended crawl has read responses.
         let mut extracted_upto = 0usize;
         // The bodies the extended crawl has read, and the pages followed, by
@@ -3493,7 +3537,8 @@ fn crawl_in<P: CrawlPage>(
         let mut read: BTreeSet<u64> = BTreeSet::new();
         let mut followed: BTreeSet<(u64, String)> = BTreeSet::new();
         let mut repeats = 0u64;
-        while let Some(next) = queue.waiting.pop_front() {
+        let mut known = crate::crawl_identity::Pages::default();
+        while let Some(next) = queue.take() {
             let (url, depth) = (next.at.clone(), next.depth);
             if shared.scan.run().stop.load(Ordering::SeqCst)
                 || pages >= limits.max_locations
@@ -3543,6 +3588,14 @@ fn crawl_in<P: CrawlPage>(
                 counts,
             )
             .unwrap_or_else(|| url.clone());
+            // Which known page this is, told from what it offers.
+            let outline = eval_json::<serde_json::Value>(cdp, crate::crawl_lookalike::OUTLINE_JS);
+            if let Some(outline) = outline {
+                let offers: Vec<crate::crawl_identity::Action> =
+                    eval_json(cdp, crate::crawl_identity::ACTIONS_JS).unwrap_or_default();
+                let page = known.place(&offers, &outline.to_string());
+                queue.alike.arrived(&url, &page.to_string());
+            }
             if depth >= limits.max_depth {
                 continue;
             }
@@ -3639,7 +3692,7 @@ fn crawl_in<P: CrawlPage>(
             // action + method + field set.
             let r = cdp.call(
                 "Runtime.evaluate",
-                serde_json::json!({"expression": FORMS_JS, "returnByValue": true}),
+                serde_json::json!({"expression": FORMS_JS.replace("SUBMITS", SUBMITS_JS), "returnByValue": true}),
             );
             let specs: Vec<FormSpec> = r
                 .ok()
@@ -3672,7 +3725,9 @@ fn crawl_in<P: CrawlPage>(
                 }
                 // Burp's crawler fills and submits in the browser, twice
                 // (filled, then as-is), each on a fresh load of the page.
-                for filled in [true, false] {
+                // Each further button sends something of its own.
+                let further = further_buttons(&f).into_iter().map(|b| (true, b));
+                for (filled, button) in [(true, 0), (false, 0)].into_iter().chain(further) {
                     if cdp
                         .call("Page.navigate", serde_json::json!({"url": url}))
                         .is_err()
@@ -3681,11 +3736,14 @@ fn crawl_in<P: CrawlPage>(
                     }
                     cdp.settle(1500, true);
                     let first_request = cdp.seen.len();
-                    let js = fill_and_submit_js(f.index, &form_plan(&f, filled, &origin));
+                    let plan = form_plan(&f, filled, &origin);
+                    let js = fill_and_submit_js(f.index, &plan, button);
                     let _ = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js}));
                     cdp.settle(1500, false);
                     cdp.collect_bodies(&origin);
-                    let action = if filled {
+                    let action = if button > 0 {
+                        "Submitted a form with another button"
+                    } else if filled {
                         "Submitted a form, filled in"
                     } else {
                         "Submitted a form as it was"
@@ -3716,15 +3774,37 @@ fn crawl_in<P: CrawlPage>(
             // load of the page; the requests it triggers are captured, and the
             // route and links it reveals join the queue.
             let sigs: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
-            let mut done = 0;
-            for (idx, sig) in sigs.iter().enumerate() {
-                if done >= MAX_CLICKS_PER_PAGE || shared.scan.run().stop.load(Ordering::SeqCst) {
+            // Each path is the clicks that lead to a control from a fresh
+            // load of the page: what was there at load first, then what
+            // those clicks revealed.
+            let mut paths: VecDeque<(Vec<(usize, String)>, String)> = (sigs.iter().enumerate())
+                .map(|(at, sig)| (vec![(at, sig.clone())], sig.clone()))
+                .collect();
+            let (mut done, mut revealed_done, mut barren) = (0, 0, 0);
+            while let Some((path, key)) = paths.pop_front() {
+                if shared.scan.run().stop.load(Ordering::SeqCst) {
                     break;
                 }
-                if !clicked.insert(sig.clone()) {
+                let first = path.len() == 1;
+                if first && done >= MAX_CLICKS_PER_PAGE {
                     continue;
                 }
-                done += 1;
+                if !first
+                    && (revealed_done >= MAX_REVEALED_CLICKS_PER_PAGE
+                        || revealed_total >= MAX_REVEALED_CLICKS
+                        || barren >= BARREN_CLICKS)
+                {
+                    break;
+                }
+                if !clicked.insert(key) {
+                    continue;
+                }
+                if first {
+                    done += 1;
+                } else {
+                    revealed_done += 1;
+                    revealed_total += 1;
+                }
                 if cdp
                     .call("Page.navigate", serde_json::json!({"url": url}))
                     .is_err()
@@ -3732,18 +3812,42 @@ fn crawl_in<P: CrawlPage>(
                     continue;
                 }
                 cdp.settle(1500, true);
-                // Re-list on the fresh page and click the same position if it
-                // still carries the same signature.
-                let now: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
-                if now.get(idx) != Some(sig) {
+                let mut before = String::new();
+                let mut reached = true;
+                for (step, (at, sig)) in path.iter().enumerate() {
+                    // Re-list and click the same control, where it was or
+                    // wherever it now is.
+                    let now: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+                    let at = if now.get(*at) == Some(sig) {
+                        Some(*at)
+                    } else {
+                        now.iter().position(|s| s == sig)
+                    };
+                    let Some(at) = at else {
+                        reached = false;
+                        break;
+                    };
+                    before = eval_json(cdp, VIEW_JS).unwrap_or_default();
+                    let _ = cdp.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": format!("window.__wpClick[{at}].click()")}),
+                    );
+                    // A step on the way was waited for in full before.
+                    let wait = if step + 1 < path.len() { 600 } else { 1500 };
+                    cdp.settle(wait, false);
+                }
+                if !reached {
                     continue;
                 }
-                let _ = cdp.call(
-                    "Runtime.evaluate",
-                    serde_json::json!({"expression": format!("window.__wpClick[{idx}].click()")}),
-                );
-                cdp.settle(1500, false);
                 cdp.collect_bodies(&origin);
+                let mut new = false;
+                for r in &cdp.seen[asked_upto..] {
+                    new |= asked.insert(format!("{} {}", r.method, r.url));
+                }
+                asked_upto = cdp.seen.len();
+                if !first {
+                    barren = if new { 0 } else { barren + 1 };
+                }
                 live_update(
                     cdp,
                     shared,
@@ -3761,6 +3865,36 @@ fn crawl_in<P: CrawlPage>(
                             .and_then(|x| x.as_str())
                             .map(str::to_string)
                     });
+                // Still on this address with another view: what it now
+                // offers is reached by going on from here. An address of
+                // its own is visited for itself.
+                let stayed = led_to.as_deref() == Some(url.as_str());
+                // Going on from a destructive control would confirm what
+                // it asks about.
+                let harmless = |sig: &str| !destructive(sig.split_once('|').map_or(sig, |s| s.1));
+                if stayed && path.len() < MAX_CLICK_PATH && path.iter().all(|(_, s)| harmless(s)) {
+                    let view: String = eval_json(cdp, VIEW_JS).unwrap_or_default();
+                    if view != before {
+                        let offered: Vec<String> =
+                            eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+                        let pressed = &path[path.len() - 1].1;
+                        for (at, sig) in offered.into_iter().enumerate() {
+                            if !harmless(&sig) || sigs.contains(&sig) && sig != *pressed {
+                                continue;
+                            }
+                            // A menu on every page is walked once; only a button
+                            // that stayed is pressed again for the new view.
+                            let key = if sig == *pressed {
+                                format!("{sig}\u{0}{view}")
+                            } else {
+                                sig.clone()
+                            };
+                            let mut longer = path.clone();
+                            longer.push((at, sig));
+                            paths.push_back((longer, key));
+                        }
+                    }
+                }
                 let revealed: Vec<String> = eval_json(cdp, LINKS_JS).unwrap_or_default();
                 for l in led_to.into_iter().chain(revealed) {
                     queue.offer(&l, depth + 1, Way::Click, &here);
@@ -3954,7 +4088,7 @@ mod browser_resp_tests {
             name: name.into(),
             kind: kind.into(),
             value: value.into(),
-            opts: vec![],
+            ..Default::default()
         }
     }
 
@@ -3979,6 +4113,7 @@ mod browser_resp_tests {
                 field("size", "radio", "l"),
                 field("email", "text", ""),
             ],
+            buttons: vec![],
         };
         let p = form_plan(&f, true, o);
         let get = |i: usize| p.iter().find(|x| x.0 == i).cloned();
@@ -3992,7 +4127,7 @@ mod browser_resp_tests {
         // SPA inputs typed "text" but named email get an address.
         assert!(get(9).unwrap().1.ends_with("@example.com"));
         assert!(form_plan(&f, false, o).is_empty());
-        let js = fill_and_submit_js(2, &p);
+        let js = fill_and_submit_js(2, &p, 0);
         assert!(js.contains("})(2, [[0,"));
     }
 

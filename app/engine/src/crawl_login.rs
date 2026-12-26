@@ -285,7 +285,9 @@ pub struct LoginForm {
     pub fields: Vec<(String, String)>,
 }
 
-/// The first form with a password field, filled in: the password field gets
+/// The page's login form, filled in: of its forms with a password field the
+/// one asking for the fewest passwords and then the fewest fields, so that a
+/// sign-up or change-password form beside it is passed over. the password field gets
 /// the password; the username goes to the field whose name says it holds
 /// one (user, login, email, name, account), else to the last other field
 /// before the password that has no value of its own. Every other field
@@ -294,7 +296,8 @@ pub fn login_form(page: &str, creds: &LoginCredentials) -> Option<LoginForm> {
     let low = page.to_ascii_lowercase();
     let form = webprobe_support::html_forms::forms(page, &low)
         .into_iter()
-        .find(|f| !f.passwords.is_empty())?;
+        .filter(|f| !f.passwords.is_empty())
+        .min_by_key(|f| (f.passwords.len(), f.fields.len()))?;
     let first_password = form
         .fields
         .iter()
@@ -707,6 +710,15 @@ mod tests {
             form_encode(&f.fields),
             "csrf=tok1&email=alice&pw=opensesame%26x&go=1"
         );
+    }
+
+    #[test]
+    fn a_sign_up_form_beside_the_login_form_is_passed_over() {
+        let page = r#"<form action="/register" method="post"><input name="user">
+            <input type="password" name="new"><input type="password" name="again"></form>
+            <form action="/login" method="post"><input name="user">
+            <input type="password" name="pw"></form>"#;
+        assert_eq!(login_form(page, &creds()).unwrap().action, "/login");
     }
 
     #[test]

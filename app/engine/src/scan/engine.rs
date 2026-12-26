@@ -1470,6 +1470,10 @@ fn crawl_run(
             );
             continue;
         }
+        // Signed out first: some pages are only served to a visitor.
+        let signs_in = login.is_some() || crate::crawl_login::has_session(shared);
+        let visitor = (signs_in && !audit_only && !covered && next <= start_urls.len())
+            .then(|| visitor_crawl(shared, url));
         if let Some(creds) = &login
             && logged_in.insert(crate::crawl::origin_key(url))
             && let Some(landing) = crate::crawl_login::log_in(shared, url, creds)
@@ -1564,48 +1568,14 @@ fn crawl_run(
                 .remove(url.as_str())
                 .unwrap_or_else(|| crate::crawl::browser_crawl(shared, url));
             match crawled {
-                Ok(mut seen) => {
+                Ok(seen) => {
                     shared.event(
                         Level::Info,
                         "crawl.browser.finished",
                         "Browser crawl finished",
                         &[Field::Count("requests", seen.len() as u64)],
                     );
-                    // Per location, prefer an exchange whose response the
-                    // browser itself received (what Burp audits passively): a
-                    // replay of a stateful request, such as a socket.io poll
-                    // with a stale sid, gets a different answer.
-                    seen.sort_by_key(|r| r.resp_head.is_none() || r.resp_body.is_none());
-                    let mut keys: std::collections::BTreeSet<String> = items
-                        .iter()
-                        .map(|e| format!("{} {}", e.method, crate::crawl::location_key(&e.path)))
-                        .collect();
-                    // Only the start origin is crawled and audited, whatever
-                    // the browser was led to request.
-                    let start = crate::crawl::origin_of(url).unwrap_or_default();
-                    let scope = crate::crawl::CrawlScope::of(shared, url);
-                    for r in seen.into_iter().filter(|r| {
-                        crate::crawl::same_origin(&r.url, &start) && scope.follows(&r.url)
-                    }) {
-                        let path = r
-                            .url
-                            .split_once("://")
-                            .and_then(|(_, x)| x.find('/').map(|i| x[i..].to_string()))
-                            .unwrap_or_else(|| "/".into());
-                        let path = path.split('#').next().unwrap_or("/").to_string();
-                        if r.method == "GET"
-                            && let Some(id) = seed_location(&r.url)
-                        {
-                            opened.insert(id);
-                        }
-                        if keys.insert(format!(
-                            "{} {}",
-                            r.method,
-                            crate::crawl::location_key(&path)
-                        )) {
-                            items.push(crate::crawl::replay_seen(shared, &r));
-                        }
-                    }
+                    add_seen(shared, url, seen, &mut items, &mut opened);
                 }
                 Err(why) => {
                     shared.event(
@@ -1632,6 +1602,9 @@ fn crawl_run(
                 &audited,
                 &mut memory,
             ));
+        }
+        if let Some(visitor) = visitor {
+            items = with_visitor(visitor, items);
         }
         // What the site showed before the sign-up comes first: signed in,
         // the same addresses may only redirect.
@@ -1874,6 +1847,110 @@ fn first_seen_items(
             ))
         })
         .collect()
+}
+
+/// Put what a browser crawl of `url` requested among its `items`, and the
+/// pages it opened in `opened`.
+fn add_seen(
+    shared: &Arc<Shared>,
+    url: &str,
+    mut seen: Vec<crate::crawl::SeenRequest>,
+    items: &mut Vec<HistEntry>,
+    opened: &mut std::collections::BTreeSet<String>,
+) {
+    // Per location, prefer an exchange whose response the browser itself
+    // received (what gets audited passively): a replay of a stateful request,
+    // such as a socket.io poll with a stale sid, gets a different answer.
+    seen.sort_by_key(|r| r.resp_head.is_none() || r.resp_body.is_none());
+    let mut keys: std::collections::BTreeSet<String> = items
+        .iter()
+        .map(|e| format!("{} {}", e.method, crate::crawl::location_key(&e.path)))
+        .collect();
+    // Only the start origin is crawled and audited, whatever the browser was
+    // led to request.
+    let start = crate::crawl::origin_of(url).unwrap_or_default();
+    let scope = crate::crawl::CrawlScope::of(shared, url);
+    for r in seen
+        .into_iter()
+        .filter(|r| crate::crawl::same_origin(&r.url, &start) && scope.follows(&r.url))
+    {
+        let path = r
+            .url
+            .split_once("://")
+            .and_then(|(_, x)| x.find('/').map(|i| x[i..].to_string()))
+            .unwrap_or_else(|| "/".into());
+        let path = path.split('#').next().unwrap_or("/").to_string();
+        if r.method == "GET"
+            && let Some(id) = seed_location(&r.url)
+        {
+            opened.insert(id);
+        }
+        if keys.insert(format!(
+            "{} {}",
+            r.method,
+            crate::crawl::location_key(&path)
+        )) {
+            items.push(crate::crawl::replay_seen(shared, &r));
+        }
+    }
+}
+
+/// What a visitor with no session is shown from `url`. A signed-in crawl is
+/// sent away from pages such as the one to join, so this is crawled too, with
+/// the scan's session set aside.
+fn visitor_crawl(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
+    let (engine, fastest) = {
+        let config = crate::scan_config::run_config(shared);
+        let config = config.lock();
+        (config.crawl.engine.clone(), config.crawl.fastest())
+    };
+    let session = crate::crawl_login::snapshot(shared);
+    crate::crawl_login::restore(shared, None);
+    let mut memory = crate::crawl::CrawlMemory::default();
+    let (mut items, _) = crate::crawl::crawl_expanding_in(shared, url, false, &mut memory);
+    let mut opened = std::collections::BTreeSet::new();
+    if !fastest && devtools_engine(&engine) {
+        match crate::crawl::browser_crawl(shared, url) {
+            Ok(seen) => add_seen(shared, url, seen, &mut items, &mut opened),
+            Err(why) => shared.log(&format!("Browser crawl of {url} as a visitor: {why}")),
+        }
+    }
+    let crawled = items.len();
+    crate::crawl_forms::go_on(
+        shared,
+        url,
+        &mut items,
+        crawled,
+        &opened,
+        &Default::default(),
+        &mut memory,
+    );
+    crate::crawl_login::restore(shared, session);
+    shared.event(
+        Level::Info,
+        "crawl.visitor.finished",
+        "Crawled without a session first",
+        &[Field::Count("items", items.len() as u64)],
+    );
+    items
+}
+
+/// The two crawls of a start URL as one list. Of two answers at a location the
+/// first is audited: the signed-in one, unless signed in the address only
+/// redirected or refused.
+fn with_visitor(visitor: Vec<HistEntry>, signed_in: Vec<HistEntry>) -> Vec<HistEntry> {
+    let at =
+        |e: &HistEntry| crate::crawl::location_id(&e.method, e.https, &e.host, e.port, &e.path);
+    let shown: std::collections::BTreeSet<String> = signed_in
+        .iter()
+        .filter(|e| e.status.starts_with('2'))
+        .map(at)
+        .collect();
+    let (rest, mut out): (Vec<_>, Vec<_>) =
+        visitor.into_iter().partition(|e| shown.contains(&at(e)));
+    out.extend(signed_in);
+    out.extend(rest);
+    out
 }
 
 /// What a run's crawls were answered. A location leaves out the parameter

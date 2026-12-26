@@ -2,12 +2,13 @@
 //! an API definition named, those content discovery found, those the crawl
 //! without a browser reached further on, and all of them when there is no
 //! browser. Their forms are submitted
-//! once, filled in, and the links not followed yet join the crawl.
+//! filled in, once with each submit button, and the links not followed yet join the crawl.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use webprobe_crawl::crawl::further_buttons;
 use webprobe_crawl::page_forms::{PageForm, page_forms};
 use webprobe_support::diagnostics::{Field, Level};
 use webprobe_support::util;
@@ -91,14 +92,31 @@ pub(crate) fn go_on(
                 if audited.contains(&id) || !have.insert(id) {
                     continue;
                 }
-                let answer = if starts_session(&form) && for_visitors(shared, &items[i], &form) {
-                    crate::crawl::fetch_signed_out(shared, https, &raw)
-                } else {
-                    crate::crawl::fetch_operation(shared, https, &raw)
+                let signed_out = starts_session(&form) && for_visitors(shared, &items[i], &form);
+                let send = |raw: &[u8]| {
+                    if signed_out {
+                        crate::crawl::fetch_signed_out(shared, https, raw)
+                    } else {
+                        crate::crawl::fetch_operation(shared, https, raw)
+                    }
                 };
+                let answer = send(&raw);
                 if let Ok(answer) = answer {
                     submitted += 1;
                     items.push(answer);
+                }
+                for button in further_buttons(&form.spec) {
+                    if ends(items.len()) {
+                        break;
+                    }
+                    let Some((target, raw)) = form.request_with(&origin, &at, button) else {
+                        continue;
+                    };
+                    have.insert(location_id(&form.spec.method, https, &host, port, &target));
+                    if let Ok(answer) = send(&raw) {
+                        submitted += 1;
+                        items.push(answer);
+                    }
                 }
             }
         }
