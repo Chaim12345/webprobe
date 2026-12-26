@@ -263,3 +263,96 @@ pub fn log_tool_exchange(
         response: up.resp.as_deref().map(keep),
     });
 }
+
+/// Restores the thread's previous SNI override when dropped.
+pub struct SniScope(Option<String>);
+
+impl Drop for SniScope {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        TLS_SNI.with(|s| *s.borrow_mut() = prev);
+    }
+}
+
+/// Send TLS requests on this thread with `sni` as the ClientHello server
+/// name instead of the connect host, until the scope ends (burp.Zs31.ZG,
+/// set by Ze2j.issueRequest for the Collaborator-everywhere SNI probe).
+/// Such connections never come from or go back to the pool: a pooled
+/// connection was negotiated under another name.
+pub fn sni_scope(sni: &str) -> SniScope {
+    SniScope(TLS_SNI.with(|s| s.borrow_mut().replace(sni.to_string())))
+}
+
+fn sni_override() -> Option<String> {
+    TLS_SNI.with(|s| s.borrow().clone())
+}
+
+/// burp.Ze89.Zg: a name Burp puts in the SNI extension: only
+/// `[a-zA-Z0-9_.-]`, not starting or ending with `.` or `-`. Burp leaves
+/// the socket's default (the connect host) otherwise (Ze89.ZV).
+pub(crate) fn sni_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        && !name.starts_with(['.', '-'])
+        && !name.ends_with(['.', '-'])
+}
+
+/// The TLS server name for a connection to `host`: the thread's SNI
+/// override when Burp would use it, else the host.
+fn upstream_server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, NetError> {
+    if let Some(sni) = sni_override().filter(|s| sni_name_ok(s)) {
+        if let Ok(name) = rustls::pki_types::ServerName::try_from(sni) {
+            return Ok(name);
+        }
+    }
+    rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|source| {
+        NetError::InvalidTlsName {
+            host: host.to_string(),
+            source,
+        }
+    })
+}
+
+/// What a TLS lab connection saw: its index, the ClientHello server name
+/// and each request's head.
+#[cfg(test)]
+pub(crate) type SniLog = Arc<Mutex<Vec<(usize, Option<String>, String)>>>;
+
+/// A loopback HTTPS lab for tests: every connection (served on its own
+/// thread, keep-alive) records the SNI it received and each request head,
+/// and answers `200 ok`.
+#[cfg(test)]
+pub(crate) fn tls_sni_lab(shared: &Shared) -> (u16, SniLog) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let config = shared.mitm.server_config("localhost").unwrap();
+    let log: SniLog = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for (idx, s) in l.incoming().flatten().enumerate() {
+            let (config, seen) = (config.clone(), seen.clone());
+            std::thread::spawn(move || {
+                s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+                let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), s);
+                loop {
+                    let Ok(head) = read_request(&mut tls) else { return };
+                    if head.is_empty() {
+                        return;
+                    }
+                    let head = String::from_utf8_lossy(&head).into_owned();
+                    let sni = tls.conn.server_name().map(str::to_string);
+                    let close = head.to_ascii_lowercase().contains("connection: close");
+                    seen.lock().unwrap().push((idx, sni, head));
+                    let _ = tls.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n{}\r\nok", if close { "Connection: close\r\n" } else { "" }).as_bytes());
+                    let _ = tls.flush();
+                    if close {
+                        tls.conn.send_close_notify();
+                        let _ = tls.flush();
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, log)
+}

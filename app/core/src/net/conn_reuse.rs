@@ -314,8 +314,11 @@ pub fn send_tls_inner(
     let key = (host.to_string(), port);
     let choice = H2_CHOICE.with(|c| c.get());
     let want_h2 = choice.and_then(|c| c.want_h2);
+    // A custom SNI needs its own connection, and that connection is not
+    // pooled under the host's key afterwards.
+    let custom_sni = sni_override().is_some();
     // Pooled connections are HTTP/1.x: HTTP/2 asked for needs a fresh one.
-    let mut pooled = if want_h2 == Some(true) {
+    let mut pooled = if want_h2 == Some(true) || custom_sni {
         None
     } else {
         shared.tls_pool.lock().unwrap().remove(&key)
@@ -333,9 +336,10 @@ pub fn send_tls_inner(
             let tcp = crate::upstream::connect_tls_target(&config, host, port)?;
             tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
                 .ok();
-            let name = rustls::pki_types::ServerName::try_from(host.to_string())
-                .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
-            let conn = rustls::ClientConnection::new(tls_client_config(shared, host), name)
+            let conn = rustls::ClientConnection::new(
+                tls_client_config(shared, host),
+                upstream_server_name(host)?,
+            )
                 .map_err(|e| format!("configure upstream TLS: {e}"))?;
             UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
         }
@@ -410,7 +414,7 @@ pub fn send_tls_inner(
         }
     }?;
     let (result, reusable, stream) = result;
-    if keep_alive && reusable && response_allows_reuse(&result) {
+    if keep_alive && reusable && !custom_sni && response_allows_reuse(&result) {
         shared.tls_pool.lock().unwrap().insert(key, stream);
         if reused {
             shared.pool_hits.fetch_add(1, Ordering::SeqCst);
@@ -429,14 +433,11 @@ pub fn new_tls_conn(
         crate::upstream::connect_tls_target(config, host, port).map_err(NetError::Upstream)?;
     tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
         .ok();
-    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|source| {
-        NetError::InvalidTlsName {
-            host: host.to_string(),
-            source,
-        }
-    })?;
-    let conn = rustls::ClientConnection::new(tls_client_config(shared, host), name)
-        .map_err(|source| NetError::TlsConfig { source })?;
+    let conn = rustls::ClientConnection::new(
+        tls_client_config(shared, host),
+        upstream_server_name(host)?,
+    )
+    .map_err(|source| NetError::TlsConfig { source })?;
     Ok(UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(
         conn, tcp,
     ))))

@@ -53,6 +53,9 @@ mod streaming_tests;
 pub mod tasks;
 pub mod upstream;
 mod util_tests;
+pub(crate) mod h2_group;
+pub mod send_group;
+pub(crate) mod url_payloads;
 pub mod ws_history;
 pub mod ws_repeater;
 #[cfg(test)]
