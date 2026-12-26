@@ -1730,8 +1730,18 @@ fn discovered_content_items(
             {
                 continue;
             }
-            let (items, pages) = crate::crawl::crawl_expanding_in(shared, &url, false, memory);
+            let (mut items, pages) = crate::crawl::crawl_expanding_in(shared, &url, false, memory);
             expanded.extend(pages);
+            let crawled = items.len();
+            expanded.extend(crate::crawl_forms::go_on(
+                shared,
+                &url,
+                &mut items,
+                crawled,
+                &Default::default(),
+                audited,
+                memory,
+            ));
             out.extend(first_seen_items(audited, items));
         }
     }

@@ -1105,3 +1105,18 @@ fn active_jwt_a_token_signed_with_an_empty_key_is_tried() {
         [""; 0]
     );
 }
+
+/// Words people type where a random secret belongs, and names of the site.
+#[test]
+fn passive_weak_secret_tries_words_and_the_names_of_the_host() {
+    use webprobe_core::jwt::{host_secrets, secrets};
+    let list = secrets();
+    for made in ["random", "Example123", "api_key", "mysecretkey"] {
+        assert!(list.iter().any(|s| s == made), "{made}");
+    }
+    let unique: std::collections::HashSet<_> = list.iter().collect();
+    assert_eq!(unique.len(), list.len());
+    let named = host_secrets("shop.example.com");
+    assert!(named.iter().any(|s| s == "shop-secret"), "{named:?}");
+    assert!(host_secrets("127.0.0.1").is_empty());
+}

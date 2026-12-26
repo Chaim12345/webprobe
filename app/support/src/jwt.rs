@@ -359,7 +359,8 @@ pub fn tokens_in_request(req: &crate::util::HttpParts, raw: &[u8]) -> Vec<Jwt> {
     found
 }
 
-/// Burp's secret list (the user's install, `paths::jwt_secrets`), read once.
+/// The secrets tried on every token, read and made once: Burp's list (the
+/// user's install, `paths::jwt_secrets`) and WebProbe's own.
 pub fn secrets() -> &'static [String] {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
@@ -370,14 +371,148 @@ pub fn secrets() -> &'static [String] {
             })
             .map(|t| t.lines().map(str::to_string).collect())
             .unwrap_or_default();
-        for s in BUILT_IN_SECRETS {
-            if !list.iter().any(|x| x == s) {
-                list.push((*s).to_string());
-            }
-        }
+        let own = BUILT_IN_SECRETS.iter().map(|s| (*s).to_string());
+        let made = SECRET_WORDS.iter().flat_map(|word| spellings(word));
+        let mut seen: std::collections::HashSet<String> = list.iter().cloned().collect();
+        list.extend(own.chain(made).filter(|s| seen.insert(s.clone())));
         list
     })
 }
+
+/// Secrets made of the names in `host`: `shop-secret` for shop.example.com.
+pub fn host_secrets(host: &str) -> Vec<String> {
+    (host.split(['.', '-', '_']))
+        .filter(|name| name.len() >= 3 && name.chars().any(|c| c.is_ascii_alphabetic()))
+        .flat_map(spellings)
+        .collect()
+}
+
+/// How people make a secret of a word.
+fn spellings(word: &str) -> impl Iterator<Item = String> + use<> {
+    const BEFORE: [&str; 3] = ["", "my", "secret"];
+    const AFTER: [&str; 19] = [
+        "",
+        "1",
+        "12",
+        "123",
+        "1234",
+        "12345",
+        "123456",
+        "!",
+        "123!",
+        "@123",
+        "key",
+        "_key",
+        "-key",
+        "secret",
+        "_secret",
+        "-secret",
+        "secretkey",
+        "_secret_key",
+        "jwt",
+    ];
+    let lower = word.to_ascii_lowercase();
+    let mut capital = lower.clone();
+    if let Some(first) = capital.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let upper = lower.to_ascii_uppercase();
+    [lower, capital, upper].into_iter().flat_map(|word| {
+        BEFORE.into_iter().flat_map(move |before| {
+            let word = word.clone();
+            AFTER.map(|after| format!("{before}{word}{after}"))
+        })
+    })
+}
+
+/// Words a developer types where a random secret belongs.
+const SECRET_WORDS: [&str; 85] = [
+    "secret",
+    "random",
+    "token",
+    "auth",
+    "authentication",
+    "api",
+    "app",
+    "application",
+    "backend",
+    "server",
+    "service",
+    "web",
+    "website",
+    "user",
+    "users",
+    "login",
+    "session",
+    "signature",
+    "sign",
+    "jwt",
+    "access",
+    "refresh",
+    "dev",
+    "develop",
+    "development",
+    "prod",
+    "production",
+    "staging",
+    "local",
+    "localhost",
+    "example",
+    "sample",
+    "demo",
+    "foo",
+    "bar",
+    "foobar",
+    "hello",
+    "helloworld",
+    "hello world",
+    "world",
+    "abc",
+    "abcd",
+    "abcdef",
+    "welcome",
+    "letmein",
+    "monkey",
+    "dragon",
+    "master",
+    "root",
+    "pass",
+    "password",
+    "admin",
+    "test",
+    "flask",
+    "django",
+    "express",
+    "node",
+    "nodejs",
+    "spring",
+    "springboot",
+    "laravel",
+    "rails",
+    "react",
+    "angular",
+    "fastapi",
+    "golang",
+    "company",
+    "project",
+    "hidden",
+    "private",
+    "public",
+    "security",
+    "string",
+    "value",
+    "unknown",
+    "none",
+    "null",
+    "undefined",
+    "temp",
+    "todo",
+    "replaceme",
+    "replace_me",
+    "placeholder",
+    "thisisasecret",
+    "this is a secret",
+];
 
 /// Well-known HMAC secrets WebProbe always tries, on top of Burp's list
 /// when that is installed: framework and tutorial defaults and the

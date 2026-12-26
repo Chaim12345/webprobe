@@ -53,6 +53,11 @@ pub fn with_session(shared: &Shared, raw: Vec<u8>, host: &str, https: bool) -> V
     }
 }
 
+/// Whether the scan has a session of its own.
+pub fn has_session(shared: &Shared) -> bool {
+    jar(shared).lock().contains_key(&shared.scan.current_task())
+}
+
 /// The session a browser crawl of `host` starts with: the project's cookie
 /// jar when the Scanner uses it, then the scan's own login session, whose
 /// cookies win. Empty when the crawl is signed out.

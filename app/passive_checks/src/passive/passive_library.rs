@@ -3,29 +3,6 @@
 
 use super::*;
 
-/// The first three entries are the SQL probes used by the light active scan;
-/// the rest are passive stack-trace / error-message signatures.
-pub const ERROR_SIGNATURES: [(&str, &str); 12] = [
-    ("SQL syntax", "SQL error message in response"),
-    ("SQLite3::", "SQLite error message in response"),
-    ("ORA-", "Oracle database error message in response"),
-    ("PHP Warning", "PHP runtime warning in response"),
-    ("System.Exception", "Server exception message in response"),
-    ("Stack Trace", "Stack trace disclosed in response"),
-    ("Warning: mysql_", "MySQL warning in response"),
-    (
-        "Traceback (most recent call last)",
-        "Python stack trace disclosed in response",
-    ),
-    ("at java.", "Java stack trace disclosed in response"),
-    (
-        "goroutine 1 [running]:",
-        "Go stack trace disclosed in response",
-    ),
-    ("Fatal error:", "PHP fatal error disclosed in response"),
-    ("Notice: Undefined", "PHP notice disclosed in response"),
-];
-
 pub const SECRET_KEYWORDS: [(&str, &str); 6] = [
     ("password", "Possible credential reference in HTML comment"),
     ("passwd", "Possible credential reference in HTML comment"),

@@ -503,8 +503,13 @@ impl PointCheck for JwtAttacks {
                 ]);
             } else if control_refused
                 && ok_status(&cx.baseline.raw)
-                && let Some(secret) =
-                    jw::weak_secret(&token, jw::secrets().iter().map(String::as_str))
+                && let Some(secret) = jw::weak_secret(
+                    &token,
+                    jw::secrets()
+                        .iter()
+                        .chain(&jw::host_secrets(&cx.host))
+                        .map(String::as_str),
+                )
                 && let Some(mut claims) = token.claims()
             {
                 claims.insert("exp".into(), (now - 3600).into());

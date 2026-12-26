@@ -281,6 +281,8 @@ fn a_found_definition_is_placed_at_its_own_url() {
     let at = "http://api.test:8080/docs/openapi.json";
     for (servers, want) in [
         (json!([]), "http://api.test:8080/pets"),
+        // What Connexion writes for an API at the root of the site.
+        (json!([{"url": ""}]), "http://api.test:8080/pets"),
         (json!([{"url": "/v1"}]), "http://api.test:8080/v1/pets"),
         (json!([{"url": "../v2/"}]), "http://api.test:8080/v2/pets"),
         (

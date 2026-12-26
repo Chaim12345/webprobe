@@ -34,6 +34,9 @@ pub struct ScanDedup {
     /// What each host says to an address that cannot exist, by origin and
     /// method: the status and the body.
     pub missing_pages: Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>,
+    /// The pages reported because an answer to the scan's own request was an
+    /// error page, by origin and kind of error.
+    pub error_pages: Mutex<std::collections::HashMap<String, HashSet<String>>>,
 }
 
 impl ScanDedup {

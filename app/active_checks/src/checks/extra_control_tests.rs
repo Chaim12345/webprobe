@@ -254,3 +254,90 @@ fn a_socket_that_depends_on_the_cookies_is_hijackable() {
         signed_in.then(|| util::rnd_id(20))
     }));
 }
+
+/// Whether usernames are reported on a login that crawled as "alice", whom
+/// the application does not have, by a server that answers with `answer`.
+fn usernames_told_apart(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> bool {
+    let body = LOGIN.split("\r\n\r\n").nth(1).unwrap();
+    let req = LOGIN.replace(
+        "Content-Length: 34",
+        &format!("Content-Length: {}", body.len()),
+    );
+    let cx = context(serve(answer), &req);
+    UsernameEnumeration.run(&cx);
+    let issues = cx.shared.issues.lock();
+    issues.iter().any(|i| i.name == UsernameEnumeration.issue())
+}
+
+#[test]
+fn a_login_that_knows_admin_tells_which_accounts_exist() {
+    assert!(usernames_told_apart(|req| {
+        let known = req.contains("\"admin\"");
+        page(
+            "200 OK",
+            if known {
+                "Invalid password"
+            } else {
+                "Invalid username"
+            },
+        )
+    }));
+}
+
+#[test]
+fn a_login_that_treats_every_name_alike_is_not_reported() {
+    assert!(!usernames_told_apart(|_| page("200 OK", "Invalid login")));
+    // Locks everybody out after five tries.
+    let tries = AtomicUsize::new(0);
+    assert!(!usernames_told_apart(move |_| {
+        if tries.fetch_add(1, Ordering::SeqCst) < 5 {
+            page("200 OK", "Invalid login")
+        } else {
+            page("200 OK", "Too many attempts")
+        }
+    }));
+    // Wants names of six letters or more.
+    assert!(!usernames_told_apart(|req| {
+        let name = req.split("\"username\":\"").nth(1).unwrap_or_default();
+        let letters = name.split('"').next().unwrap_or_default().len();
+        page(
+            "200 OK",
+            if letters < 6 {
+                "Name too short"
+            } else {
+                "Invalid login"
+            },
+        )
+    }));
+}
+
+#[test]
+fn an_error_page_in_the_answer_to_a_probe_is_reported_once_per_page() {
+    const TRACE: &str = "java.lang.NullPointerException\n\tat com.shop.Cart.add(Cart.java:12)";
+    let port = serve(|req| {
+        let failed = req.contains("page=%27");
+        let body = if failed { TRACE } else { HOME };
+        let mut answer = page("200 OK", body);
+        let head = b"HTTP/1.1 200 OK\r\n".len();
+        answer.splice(head..head, *b"Content-Type: text/html\r\n");
+        answer
+    });
+    let mut cx = context(port, ABOUT);
+    let usual = cx.send(cx.req.as_bytes()).unwrap();
+    cx.baseline = Arc::new(Baseline {
+        resp: Some(usual.clone()),
+        raw: usual,
+        body: String::new(),
+        elapsed_ms: 0,
+    });
+    for value in ["%27", "%27%27"] {
+        cx.send(
+            cx.req
+                .replace("page=about", &format!("page={value}"))
+                .as_bytes(),
+        );
+    }
+    let issues = cx.shared.issues.lock();
+    let names: Vec<&str> = issues.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Java stack trace disclosed in response"]);
+}

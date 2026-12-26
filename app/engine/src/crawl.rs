@@ -137,6 +137,16 @@ pub fn fetch_operation(
     fetch_as(shared, &ctx, https, raw, true)
 }
 
+/// [`fetch_operation`] without the session the scan has.
+pub(crate) fn fetch_signed_out(
+    shared: &Arc<Shared>,
+    https: bool,
+    raw: &[u8],
+) -> Result<HistEntry, BadRequestFile> {
+    let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
+    fetch_as(shared, &ctx, https, raw, false)
+}
+
 fn fetch_as(
     shared: &Arc<Shared>,
     ctx: &net::SendContext,

@@ -227,6 +227,9 @@ const USER_FIELDS: &[&str] = &[
     "userid",
     "account",
 ];
+/// Accounts most applications have. The name a crawl types into a login is
+/// mostly one that does not exist.
+const COMMON_ACCOUNTS: [&str; 4] = ["admin", "administrator", "test", "user"];
 const PASSWORD_FIELDS: &[&str] = &["password", "pass", "pwd", "passwd"];
 
 /// The top-level string fields of a form or JSON object body, in order.
@@ -315,10 +318,11 @@ fn login_answer(resp: &[u8], sent: &[&str]) -> (u16, String, String) {
 
 /// Username enumeration (WebProbe extra): a login (username and password
 /// fields) or account-recovery request (a username or email field on a
-/// reset/forgot path) is sent with its own username and with one that
-/// cannot exist, a wrong password in both, twice each. When each answer
-/// repeats but the two differ (status, redirect or message), the
-/// application tells an attacker which accounts exist.
+/// reset/forgot path) is sent with names that cannot exist, then with its own
+/// and the [`COMMON_ACCOUNTS`], always with a wrong password. When one of these
+/// is answered differently (status, redirect or message), twice, and a made-up
+/// name of the same length is not, the application tells an attacker which
+/// accounts exist.
 pub struct UsernameEnumeration;
 
 impl RequestCheck for UsernameEnumeration {
@@ -369,27 +373,50 @@ impl RequestCheck for UsernameEnumeration {
             };
             base = r;
         }
-        let Some(known_req) = with_body_field(&base, json, &ufield, &known) else {
-            return;
+        let domain = known.split_once('@').map(|(_, domain)| domain);
+        let named = |account: &str| match domain {
+            Some(domain) => format!("{account}@{domain}"),
+            None => account.to_string(),
         };
-        let Some(unknown_req) = with_body_field(&base, json, &ufield, &unknown) else {
-            return;
-        };
-        let sent = [known.as_str(), unknown.as_str(), bad_pw.as_str()];
-        let mut answers = Vec::new();
-        for req in [&known_req, &unknown_req, &known_req, &unknown_req] {
+        // What a name is answered with, and the exchange.
+        let ask = |name: &str| {
             if cx.stopped() {
-                return;
+                return None;
             }
-            let Some(r) = cx.send(req.as_bytes()) else {
+            let req = with_body_field(&base, json, &ufield, name)?;
+            let resp = cx.send(req.as_bytes())?;
+            let says = login_answer(&resp, &[name, &bad_pw]);
+            (says.0 != 429).then_some((says, req, resp))
+        };
+        let (Some(nobody), Some(nobody_else)) = (ask(&unknown), ask(&named(&rnd_letters(5))))
+        else {
+            return;
+        };
+        if nobody.0 != nobody_else.0 {
+            return;
+        }
+        let mut found = None;
+        let others = COMMON_ACCOUNTS.iter().map(|account| named(account));
+        for name in std::iter::once(known.clone()).chain(others.filter(|n| *n != known)) {
+            let Some(first) = ask(&name) else { return };
+            if first.0 == nobody.0 {
+                continue;
+            }
+            let letters = name.split('@').next().unwrap_or_default().chars().count();
+            let (Some(again), Some(control)) =
+                (ask(&name), ask(&named(&rnd_letters(letters.max(3)))))
+            else {
                 return;
             };
-            answers.push((login_answer(&r, &sent), r));
+            if again.0 == first.0 && control.0 == nobody.0 {
+                found = Some((name, first));
+                break;
+            }
         }
-        let (k1, u1, k2, u2) = (&answers[0].0, &answers[1].0, &answers[2].0, &answers[3].0);
-        if k1 != k2 || u1 != u2 || k1 == u1 || k1.0 == 429 || u1.0 == 429 {
+        let Some((known, first)) = found else {
             return;
-        }
+        };
+        let (k1, u1) = (&first.0, &nobody.0);
         let what = if k1.0 != u1.0 {
             format!(
                 "status {} for the existing account and {} for one that cannot exist",
@@ -415,7 +442,7 @@ impl RequestCheck for UsernameEnumeration {
             self.issue(),
             &cx.entry,
             format!(
-                "The {kind} was sent with the username <b>{}</b> and with <b>{}</b>{}, twice each. Each answer repeated, but the two differ: {what}. An attacker can tell which accounts exist.",
+                "The {kind} was sent with the username <b>{}</b> and with <b>{}</b>{}. The two answers differ: {what}. The first was given again for the same name, the second for other made-up names. An attacker can tell which accounts exist.",
                 util::html_encode(&known),
                 util::html_encode(&unknown),
                 if pw.is_some() {
@@ -427,8 +454,8 @@ impl RequestCheck for UsernameEnumeration {
         );
         i.confidence = "Firm".into();
         cx.report(vec![i.with_evidence(vec![
-            ScanEvidence::new(known_req.as_bytes(), Some(&answers[0].1)),
-            ScanEvidence::new(unknown_req.as_bytes(), Some(&answers[1].1)),
+            ScanEvidence::new(first.1.as_bytes(), Some(&first.2)),
+            ScanEvidence::new(nobody.1.as_bytes(), Some(&nobody.2)),
         ])]);
     }
 }

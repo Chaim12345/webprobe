@@ -244,6 +244,9 @@ fn place_servers(holder: &mut Value, from: &HttpService, target: &str) {
         if url.contains("://") || url.starts_with('{') {
             continue;
         }
+        // Read by the letter, an empty one is the definition's own address.
+        // Connexion writes it for an API at the root of the site.
+        let url = if url.trim().is_empty() { "/" } else { url };
         if let Some((at, path)) = webprobe_support::redirect::resolve(from, target, url) {
             server["url"] = json!(format!("{}{path}", at.origin()));
         }

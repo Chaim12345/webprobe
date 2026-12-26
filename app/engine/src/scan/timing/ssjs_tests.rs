@@ -171,6 +171,18 @@ fn one_attack_then_two_and_twenty_two_second_pairs_with_a_new_canary_each() {
 }
 
 #[test]
+fn a_canary_can_be_the_name_of_a_variable() {
+    for _ in 0..500 {
+        let canary = random_canary();
+        assert_eq!(canary.len(), 5);
+        assert!(
+            canary.starts_with(|c: char| c.is_ascii_lowercase()),
+            "{canary}"
+        );
+    }
+}
+
+#[test]
 fn a_lost_pair_moves_on_to_the_next_payload() {
     let list = payloads("{\"q\":1}", ScanSpeed::Normal, kind("{\"q\":1}"));
     // The Mongo payload delays only on its first try; the JSON break always.

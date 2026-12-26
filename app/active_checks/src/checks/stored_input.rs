@@ -185,17 +185,14 @@ impl StoredCheck for SqlInjectionSecondOrder {
         if let Some(hit) = run_sql_error_check(&ip.value, &baseline, speed, send) {
             let general = hit.database == "General";
             let text = format!(
-                "The {} appears to be vulnerable to second-order SQL injection attacks. A single quote was submitted in the {} in a previous request, and a {} error message was returned in the response to the later request {:?} ({}).{} You should review the contents of the error message, and the application's handling of other input, to confirm whether a vulnerability is present.",
+                "The {} appears to be vulnerable to second-order SQL injection attacks. {} submitted in the {} in a previous request, and a {} error message was returned in the response to the later request {:?} ({}).{} You should review the contents of the error message, and the application's handling of other input, to confirm whether a vulnerability is present.",
                 ip.describe_short(true),
+                hit.said[0],
                 ip.describe_short(false),
                 if general { "general" } else { "database" },
                 pair.retrieval.req.lines().next().unwrap_or(""),
                 pair.retrieval.url(),
-                if hit.confirmed {
-                    " Two single quotes were then submitted and the error message disappeared."
-                } else {
-                    ""
-                }
+                hit.gone(),
             );
             let confidence = if general {
                 "Tentative"

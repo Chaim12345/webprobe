@@ -624,7 +624,7 @@ impl RequestCheck for BrokenAccessControl {
             .nth(1)
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        if !(200..300).contains(&status) {
+        if !(200..300).contains(&status) || is_public(&cx.baseline.raw, &base) {
             return;
         }
         let mut pair = None;
@@ -663,6 +663,17 @@ impl RequestCheck for BrokenAccessControl {
         i.confidence = "Tentative".into();
         cx.report(vec![i]);
     }
+}
+
+/// Whether an answer is meant for everybody: a file the pages load, or a page
+/// that asks for a password.
+pub(super) fn is_public(raw: &[u8], parts: &util::HttpParts) -> bool {
+    let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    let body = String::from_utf8_lossy(&raw[parts.head_len.min(raw.len())..]).to_ascii_lowercase();
+    !crate::scan::is_content(&ct)
+        || ["type=\"password\"", "type='password'", "type=password"]
+            .iter()
+            .any(|field| body.contains(field))
 }
 
 /// Whether a request carries session material: an Authorization header or
@@ -2887,16 +2898,12 @@ impl PointCheck for SqlErrorInjection {
             // The point as Burp names it (burp.Zsg0.Zj): "<b>q</b> parameter",
             // "<b>sid</b> cookie", "request body", ...
             let text = format!(
-                "The {} appears to be vulnerable to SQL injection attacks. A single quote was submitted in the {}, and a {} error message was returned.{} You should review the contents of the error message, and the application's handling of other input, to confirm whether a vulnerability is present.",
+                "The {} appears to be vulnerable to SQL injection attacks. {} submitted in the {}, and a {} error message was returned.{} You should review the contents of the error message, and the application's handling of other input, to confirm whether a vulnerability is present.",
                 ip.describe_short(true),
+                hit.said[0],
                 ip.describe_short(false),
                 if general { "general" } else { "database" },
-                // Only a confirmed hit saw the balanced probe come back clean.
-                if hit.confirmed {
-                    " Two single quotes were then submitted and the error message disappeared."
-                } else {
-                    ""
-                }
+                hit.gone(),
             );
             let mut i = mk("high", "SQL injection", &cx.entry, text);
             i.confidence = if general {
