@@ -1000,6 +1000,7 @@ pub(crate) fn pooled_timed(
     port: u16,
     raw: &[u8],
 ) -> (crate::net::Upstream, Duration) {
+    let ctx = &crate::net::scan_reuse::for_scan(shared, ctx, raw);
     let asked = Instant::now();
     let place = place(shared, ctx);
     let started = Instant::now();
