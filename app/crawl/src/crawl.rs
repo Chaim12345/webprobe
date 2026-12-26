@@ -213,7 +213,7 @@ pub const SUBMITS_JS: &str = r#"b => !b.disabled && ['submit', 'image'].includes
 const FURTHER_BUTTONS: usize = 4;
 
 /// Whether a button reads as one that destroys something or ends the session.
-fn destructive(label: &str) -> bool {
+pub fn destructive(label: &str) -> bool {
     let label = label.to_ascii_lowercase();
     let words: Vec<&str> = label.split(|c: char| !c.is_ascii_alphanumeric()).collect();
     words.iter().any(|w| {

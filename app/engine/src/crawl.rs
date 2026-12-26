@@ -24,9 +24,9 @@ use webprobe_support::util;
 
 // Phase 1 crate split: link, URL and form helpers live in webprobe-crawl.
 pub use webprobe_crawl::crawl::{
-    FormField, FormSpec, SUBMITS_JS, crawl_links, fill_and_submit_js, form_plan, further_buttons,
-    link_targets, location_key, normalise_request, origin_of, redirect_targets, robots_paths,
-    same_origin, sitemap_locs,
+    FormField, FormSpec, SUBMITS_JS, crawl_links, destructive, fill_and_submit_js, form_plan,
+    further_buttons, link_targets, location_key, normalise_request, origin_of, redirect_targets,
+    robots_paths, same_origin, sitemap_locs,
 };
 
 /// Should an item be audited? Static images and fonts are crawled but not
@@ -2718,6 +2718,13 @@ const CLICKABLES_JS: &str = r#"(() => {
 })()"#;
 
 const MAX_CLICKS_PER_PAGE: usize = 12;
+/// Clicks on controls that other clicks revealed, per page, and how many
+/// clicks such a path may take (Burp's default link depth).
+const MAX_REVEALED_CLICKS_PER_PAGE: usize = 24;
+const MAX_CLICK_PATH: usize = 8;
+
+/// JavaScript: what the page shows, to tell whether a click changed the view.
+const VIEW_JS: &str = "JSON.stringify(document.body ? document.body.innerText.slice(0, 4000) : '')";
 
 /// JavaScript run before each page's own scripts with the extended crawl
 /// on: `setTimeout` waits at most 50 ms and `setInterval` repeats at most
@@ -3760,15 +3767,32 @@ fn crawl_in<P: CrawlPage>(
             // load of the page; the requests it triggers are captured, and the
             // route and links it reveals join the queue.
             let sigs: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
-            let mut done = 0;
-            for (idx, sig) in sigs.iter().enumerate() {
-                if done >= MAX_CLICKS_PER_PAGE || shared.scan.run().stop.load(Ordering::SeqCst) {
+            // Each path is the clicks that lead to a control from a fresh
+            // load of the page: what was there at load first, then what
+            // those clicks revealed.
+            let mut paths: VecDeque<(Vec<(usize, String)>, String)> = (sigs.iter().enumerate())
+                .map(|(at, sig)| (vec![(at, sig.clone())], sig.clone()))
+                .collect();
+            let (mut done, mut revealed_done) = (0, 0);
+            while let Some((path, key)) = paths.pop_front() {
+                if shared.scan.run().stop.load(Ordering::SeqCst) {
                     break;
                 }
-                if !clicked.insert(sig.clone()) {
+                let first = path.len() == 1;
+                if first && done >= MAX_CLICKS_PER_PAGE {
                     continue;
                 }
-                done += 1;
+                if !first && revealed_done >= MAX_REVEALED_CLICKS_PER_PAGE {
+                    break;
+                }
+                if !clicked.insert(key) {
+                    continue;
+                }
+                if first {
+                    done += 1;
+                } else {
+                    revealed_done += 1;
+                }
                 if cdp
                     .call("Page.navigate", serde_json::json!({"url": url}))
                     .is_err()
@@ -3776,17 +3800,31 @@ fn crawl_in<P: CrawlPage>(
                     continue;
                 }
                 cdp.settle(1500, true);
-                // Re-list on the fresh page and click the same position if it
-                // still carries the same signature.
-                let now: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
-                if now.get(idx) != Some(sig) {
+                let mut before = String::new();
+                let mut reached = true;
+                for (at, sig) in &path {
+                    // Re-list and click the same control, where it was or
+                    // wherever it now is.
+                    let now: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+                    let at = if now.get(*at) == Some(sig) {
+                        Some(*at)
+                    } else {
+                        now.iter().position(|s| s == sig)
+                    };
+                    let Some(at) = at else {
+                        reached = false;
+                        break;
+                    };
+                    before = eval_json(cdp, VIEW_JS).unwrap_or_default();
+                    let _ = cdp.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": format!("window.__wpClick[{at}].click()")}),
+                    );
+                    cdp.settle(1500, false);
+                }
+                if !reached {
                     continue;
                 }
-                let _ = cdp.call(
-                    "Runtime.evaluate",
-                    serde_json::json!({"expression": format!("window.__wpClick[{idx}].click()")}),
-                );
-                cdp.settle(1500, false);
                 cdp.collect_bodies(&origin);
                 live_update(
                     cdp,
@@ -3805,6 +3843,30 @@ fn crawl_in<P: CrawlPage>(
                             .and_then(|x| x.as_str())
                             .map(str::to_string)
                     });
+                // Still on this address with another view: what it now
+                // offers is reached by going on from here. An address of
+                // its own is visited for itself.
+                let stayed = led_to.as_deref() == Some(url.as_str());
+                // Going on from a destructive control would confirm what
+                // it asks about.
+                let harmless = |sig: &str| !destructive(sig.split_once('|').map_or(sig, |s| s.1));
+                if stayed && path.len() < MAX_CLICK_PATH && path.iter().all(|(_, s)| harmless(s)) {
+                    let view: String = eval_json(cdp, VIEW_JS).unwrap_or_default();
+                    if view != before {
+                        let offered: Vec<String> =
+                            eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+                        let pressed = &path[path.len() - 1].1;
+                        for (at, sig) in offered.into_iter().enumerate() {
+                            if !harmless(&sig) || sigs.contains(&sig) && sig != *pressed {
+                                continue;
+                            }
+                            let key = format!("{sig}\u{0}{view}");
+                            let mut longer = path.clone();
+                            longer.push((at, sig));
+                            paths.push_back((longer, key));
+                        }
+                    }
+                }
                 let revealed: Vec<String> = eval_json(cdp, LINKS_JS).unwrap_or_default();
                 for l in led_to.into_iter().chain(revealed) {
                     queue.offer(&l, depth + 1, Way::Click, &here);
