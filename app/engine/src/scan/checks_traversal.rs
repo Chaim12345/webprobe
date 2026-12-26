@@ -264,10 +264,23 @@ pub fn traversal_control(payload: &str) -> String {
 /// printable ASCII are Burp's ISO-8859-1 bytes, sent percent-encoded, as are
 /// the delimiters that would otherwise split the request line or the query.
 /// A character that has no such byte (above U+00FF) goes as its UTF-8 bytes.
+/// A `%` that begins an escape stays: some payloads are encoded already. Any
+/// other is data (`%{7*7}`, `<%= 7*7 %>`), and strict servers drop a
+/// parameter with a broken escape, or refuse the request.
 pub fn encode_query_payload(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+    let escape = |rest: &[u8]| match rest {
+        // `%uXXXX` of old IIS, and `%%35c`, which decodes twice.
+        [b'u' | b'U' | b'%', ..] => true,
+        [a, b, ..] => a.is_ascii_hexdigit() && b.is_ascii_hexdigit(),
+        _ => false,
+    };
+    for (at, c) in s.char_indices() {
         let b = c as u32;
+        if c == '%' && !escape(&s.as_bytes()[at + 1..]) {
+            out.push_str("%25");
+            continue;
+        }
         if b > 0xff {
             for b in c.encode_utf8(&mut [0; 4]).bytes() {
                 out.push_str(&format!("%{b:02X}"));
