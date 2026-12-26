@@ -8,5 +8,6 @@ nothing about the others (#2209).
 The reported path also covers a location that is found later: an entry for
 `/shop` becomes one for `/` when `/account` has the same problem.
 
-To list each location as a finding of its own, turn off "Consolidate passive
-issues" in the audit optimization settings.
+To list each location as a finding of its own, set
+`scanner.audit_optimization.consolidate_passive_issues` to `false` in the scan
+configuration.
