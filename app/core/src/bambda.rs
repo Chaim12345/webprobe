@@ -21,13 +21,250 @@ const MAX_SOURCE: usize = 128 * 1024;
 /// Maximum aggregate raw bytes passed to one JVM batch.
 pub const MAX_RAW_BATCH_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Filter,
     Column,
 }
 
-#[derive(Clone, Debug, Serialize)]
+impl Kind {
+    /// The script's return type, shown beside the method reference
+    /// (`burp.Zxhs`: "boolean" for VIEW_FILTER, "Object" for CUSTOM_COLUMN).
+    pub fn return_type(self) -> &'static str {
+        match self {
+            Self::Filter => "boolean",
+            Self::Column => "Object",
+        }
+    }
+
+    /// The source a new script starts with (`burp.Zxhs`: `return true;`
+    /// for a view filter, `return "";` for a custom column).
+    pub fn default_source(self) -> &'static str {
+        match self {
+            Self::Filter => "return true;",
+            Self::Column => "return \"\";",
+        }
+    }
+
+    fn method(self) -> &'static str {
+        match self {
+            Self::Filter => "matches",
+            Self::Column => "cellValue",
+        }
+    }
+}
+
+/// Where a Bambda runs: the table whose rows it reads (`burp.Zenr`
+/// PROXY_HTTP_HISTORY, PROXY_WEBSOCKET, LOGGER; the library's `location`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Location {
+    #[serde(rename = "PROXY_HTTP_HISTORY")]
+    ProxyHttpHistory,
+    #[serde(rename = "PROXY_WEBSOCKET")]
+    ProxyWebSocket,
+    #[serde(rename = "LOGGER")]
+    Logger,
+}
+
+impl Location {
+    /// `burp.Zenr.toString`: "HTTP history", "WebSockets history", "Logger".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ProxyHttpHistory => "HTTP history",
+            Self::ProxyWebSocket => "WebSockets history",
+            Self::Logger => "Logger",
+        }
+    }
+
+    fn parameter(self) -> (&'static str, &'static str) {
+        match self {
+            Self::ProxyHttpHistory => ("ProxyHttpRequestResponse", "requestResponse"),
+            Self::ProxyWebSocket => ("ProxyWebSocketMessage", "message"),
+            Self::Logger => ("LoggerHttpRequestResponse", "requestResponse"),
+        }
+    }
+
+    /// The Montoya packages Burp's template imports for this location and
+    /// function (`burp.Zxhs.Ze` / `ZI` / `Zi`, in Burp's order).
+    fn montoya_imports(self, kind: Kind) -> &'static [&'static str] {
+        const HTTP: [&str; 7] = [
+            "core.*",
+            "http.*",
+            "http.message.*",
+            "http.message.params.*",
+            "http.message.requests.*",
+            "http.message.responses.*",
+            "http.message.responses.analysis.*",
+        ];
+        const PROXY_HTTP: [&str; 13] = [
+            HTTP[0], HTTP[1], HTTP[2], HTTP[3], HTTP[4], HTTP[5], HTTP[6],
+            "proxy.*",
+            "proxy.http.*",
+            "utilities.*",
+            "utilities.json.*",
+            "utilities.RandomUtils.*",
+            "logging.*",
+        ];
+        const PROXY_WS_COLUMN: [&str; 14] = [
+            HTTP[0], HTTP[1], HTTP[2], HTTP[3], HTTP[4], HTTP[5], HTTP[6],
+            "proxy.*",
+            "proxy.http.*",
+            "utilities.*",
+            "utilities.json.*",
+            "utilities.RandomUtils.*",
+            "logging.*",
+            "websocket.*",
+        ];
+        const PROXY_WS_FILTER: [&str; 8] = [
+            "core.*",
+            "websocket.*",
+            "proxy.*",
+            "proxy.websocket.*",
+            "utilities.*",
+            "utilities.json.*",
+            "utilities.RandomUtils.*",
+            "logging.*",
+        ];
+        const LOGGER: [&str; 12] = [
+            HTTP[0], HTTP[1], HTTP[2], HTTP[3], HTTP[4], HTTP[5], HTTP[6],
+            "logger.*",
+            "utilities.*",
+            "utilities.json.*",
+            "utilities.RandomUtils.*",
+            "logging.*",
+        ];
+        match (self, kind) {
+            (Self::ProxyHttpHistory, _) => &PROXY_HTTP,
+            (Self::ProxyWebSocket, Kind::Filter) => &PROXY_WS_FILTER,
+            (Self::ProxyWebSocket, Kind::Column) => &PROXY_WS_COLUMN,
+            (Self::Logger, _) => &LOGGER,
+        }
+    }
+}
+
+/// The method reference Burp's script pane shows above the editor
+/// (`burp.Zxhs`, the third `Zw4i` argument), e.g.
+/// `matches(ProxyHttpRequestResponse requestResponse, Utilities utilities)`.
+pub fn method_reference(location: Location, kind: Kind) -> String {
+    let (ty, name) = location.parameter();
+    format!("{}({ty} {name}, Utilities utilities)", kind.method())
+}
+
+/// The Java compilation unit for a script body: Burp's `burp.Script`
+/// template for the location and function (`burp.Zxhs`, the body replaces
+/// the `§` marker). Returns the source and the 1-based line the body
+/// starts on, so diagnostics can be given in the editor's lines.
+pub fn script_source(location: Location, kind: Kind, body: &str) -> (String, usize) {
+    let (ty, name) = location.parameter();
+    let mut code = String::from("package burp;\n\n");
+    for package in [
+        "java.math.*",
+        "java.io.*",
+        "java.time.*",
+        "java.time.chrono.*",
+        "java.time.format.*",
+        "java.time.temporal.*",
+        "java.time.zone.*",
+        "java.util.*",
+        "java.util.random.*",
+        "java.util.regex.*",
+        "java.util.stream.*",
+        "java.util.function.*",
+    ] {
+        code.push_str(&format!("import {package};\n"));
+    }
+    code.push('\n');
+    for package in location.montoya_imports(kind) {
+        code.push_str(&format!("import burp.api.montoya.{package};\n"));
+    }
+    code.push_str(&format!(
+        "\n/**\n* This script.\n*/\npublic class Script\n{{\n    private final Utilities utilities;\n    private final Logging logging;\n\n    public Script(Utilities utilities, Logging logging)\n    {{\n       this.utilities = utilities;\n       this.logging = logging;\n    }}\n\n    public {} {}({ty} {name}) throws Exception\n    {{\n",
+        kind.return_type(),
+        kind.method()
+    ));
+    let first_line = code.matches('\n').count() + 1;
+    code.push_str(body);
+    code.push_str("\n    }\n\n    public Utilities utilities()\n    {\n        return utilities;\n    }\n\n    public Logging logging()\n    {\n        return logging;\n    }\n}\n");
+    (code, first_line)
+}
+
+/// One compiler problem, as Burp lists it under "Compilation errors (%d)".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// Line within the script body (1 = the editor's first line).
+    pub line: i64,
+    pub column: i64,
+    pub message: String,
+}
+
+/// `burp.Zpvs.formatCompilationErrors`: each problem is `line:column`, a
+/// newline and its description (`<No error description available>` when
+/// blank), joined by a blank line.
+pub fn format_diagnostics(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(|d| {
+            let message = if d.message.trim().is_empty() {
+                "<No error description available>"
+            } else {
+                d.message.as_str()
+            };
+            format!("{}:{}\n{message}", d.line, d.column)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// javac's report for Script.java as diagnostics in the body's lines. A
+/// problem javac reports as `Script.java:N: error: text`, then the source
+/// line and a caret line, then indented detail lines (`symbol: ...`).
+fn parse_javac(stderr: &str, first_line: usize) -> Vec<Diagnostic> {
+    let mut out: Vec<Diagnostic> = Vec::new();
+    let mut lines = stderr.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(at) = line.find("Script.java:") else {
+            continue;
+        };
+        let rest = &line[at + "Script.java:".len()..];
+        let Some((number, text)) = rest.split_once(": error: ") else {
+            continue;
+        };
+        let Ok(number) = number.trim().parse::<i64>() else {
+            continue;
+        };
+        let mut message = text.to_string();
+        let mut column = 0;
+        // The quoted source line, then the caret under the column.
+        if lines.peek().is_some_and(|l| !l.contains("Script.java:")) {
+            lines.next();
+            if let Some(caret) = lines.peek().filter(|l| l.trim() == "^") {
+                column = caret.find('^').map_or(0, |i| i as i64 + 1);
+                lines.next();
+            }
+        }
+        while let Some(detail) = lines.peek() {
+            if detail.starts_with(' ') && !detail.contains("Script.java:") {
+                message.push('\n');
+                message.push_str(detail);
+                lines.next();
+            } else {
+                break;
+            }
+        }
+        out.push(Diagnostic {
+            line: number - first_line as i64 + 1,
+            column,
+            message,
+        });
+    }
+    out
+}
+
+/// One table row as the script sees it. For Proxy HTTP history and Logger
+/// rows `request` / `response` are the messages; for a WebSockets history
+/// row they are the upgrade request (empty when unknown) and `web_socket`
+/// holds the message.
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Exchange {
     #[serde(serialize_with = "serialize_id")]
     pub id: u64,
@@ -36,6 +273,58 @@ pub struct Exchange {
     pub secure: bool,
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
+    /// `annotations().notes()`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// `annotations().highlightColor()`: a `HighlightColor` constant name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    /// `edited()`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    /// `time()`, Unix seconds.
+    pub time: u64,
+    /// `listenerPort()`.
+    pub listener_port: u16,
+    /// `request().isInScope()` (or `upgradeRequest().isInScope()`),
+    /// decided by WebProbe's scope before the batch is sent.
+    pub in_scope: bool,
+    /// `mimeType()`: a `MimeType` constant name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// Logger `pageTitle()`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// Logger `toolSource().toolType()`: a `ToolType` constant name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The message of a WebSockets history row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_socket: Option<WebSocketFields>,
+}
+
+/// `ProxyWebSocketMessage` fields of a WebSockets history row.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct WebSocketFields {
+    /// `webSocketId()`.
+    pub socket: u64,
+    /// `direction()`: "CLIENT_TO_SERVER" or "SERVER_TO_CLIENT".
+    pub direction: String,
+    /// `payload()`.
+    pub payload: Vec<u8>,
+}
+
+impl Exchange {
+    /// The raw bytes this row puts into a batch (the 1 MiB batch cap).
+    pub fn raw_size(&self) -> usize {
+        self.request
+            .len()
+            .saturating_add(self.response.as_ref().map_or(0, Vec::len))
+            .saturating_add(self.host.len())
+            .saturating_add(self.notes.len())
+            .saturating_add(self.title.len())
+            .saturating_add(self.web_socket.as_ref().map_or(0, |w| w.payload.len()))
+    }
 }
 
 fn serialize_id<S: serde::Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
@@ -60,8 +349,10 @@ fn present_value<'de, D: serde::Deserializer<'de>>(
 pub enum Error {
     #[error("Bambda I/O: {0}")]
     Io(#[from] std::io::Error),
-    #[error("Bambda compilation failed: {0}")]
-    Compile(String),
+    #[error("Bambda compilation failed:\n{}", format_diagnostics(.0))]
+    Compile(Vec<Diagnostic>),
+    #[error("Java runtime unavailable: {0}")]
+    Unavailable(String),
     #[error("Bambda execution failed: {0}")]
     Execution(String),
     #[error("Bambda deadline exceeded")]
@@ -151,6 +442,30 @@ impl Program {
         deadline: Duration,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Self, Error> {
+        Self::compile_at(
+            java,
+            api,
+            Location::ProxyHttpHistory,
+            kind,
+            source,
+            deadline,
+            cancelled,
+        )
+    }
+
+    /// Compile a script body for a table: Burp's `burp.Script` template for
+    /// the location and function (`burp.Zxhs`), compiled as Script.java
+    /// (`burp.Zx2a.ZBG`). javac's errors come back as [`Error::Compile`]
+    /// in the body's own lines.
+    pub fn compile_at(
+        java: &Path,
+        api: &Path,
+        location: Location,
+        kind: Kind,
+        source: &str,
+        deadline: Duration,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Self, Error> {
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
@@ -162,14 +477,8 @@ impl Program {
         let classes = Scratch::new()?;
         let classpath = std::env::join_paths([api.as_path(), classes.0.as_path()])
             .map_err(|e| Error::Compile(e.to_string()))?;
-        let ty = match kind {
-            Kind::Filter => "boolean",
-            Kind::Column => "Object",
-        };
-        let code = format!(
-            "import burp.api.montoya.proxy.ProxyHttpRequestResponse;\nimport burp.api.montoya.utilities.Utilities;\nimport burp.api.montoya.http.message.StatusCodeClass;\nimport burp.api.montoya.http.message.params.HttpParameterType;\npublic final class WebProbeUserBambda {{\npublic static {ty} evaluate(ProxyHttpRequestResponse requestResponse, Utilities utilities) throws Exception {{\n{source}\n}}\n}}\n"
-        );
-        let source_path = classes.0.join("WebProbeUserBambda.java");
+        let (code, first_line) = script_source(location, kind, source);
+        let source_path = classes.0.join("Script.java");
         std::fs::write(&source_path, code)?;
         let mut sources = Vec::new();
         for (name, source) in crate::paths::MONTOYA_BRIDGE_SOURCES {
@@ -197,9 +506,16 @@ impl Program {
         .args(sources);
         let (status, _, stderr) = run(cmd, deadline, &cancelled)?;
         if !status.success() {
-            return Err(Error::Compile(
-                String::from_utf8_lossy(&stderr).into_owned(),
-            ));
+            let text = String::from_utf8_lossy(&stderr);
+            let mut diagnostics = parse_javac(&text, first_line);
+            if diagnostics.is_empty() {
+                diagnostics.push(Diagnostic {
+                    line: 0,
+                    column: 0,
+                    message: text.trim().to_string(),
+                });
+            }
+            return Err(Error::Compile(diagnostics));
         }
         Ok(Self {
             java,
@@ -227,11 +543,7 @@ impl Program {
         let mut batch = Vec::new();
         let mut raw_bytes = 0;
         for row in rows {
-            let size = row
-                .request
-                .len()
-                .saturating_add(row.response.as_ref().map_or(0, Vec::len))
-                .saturating_add(row.host.len());
+            let size = row.raw_size();
             if size > MAX_RAW_BATCH_BYTES {
                 result.skipped_ids.push(row.id);
                 continue;
@@ -261,12 +573,7 @@ impl Program {
         // Check the raw size before serde can allocate an oversized JSON buffer.
         let raw: usize = rows
             .iter()
-            .map(|r| {
-                r.request
-                    .len()
-                    .saturating_add(r.response.as_ref().map_or(0, Vec::len))
-                    .saturating_add(r.host.len())
-            })
+            .map(Exchange::raw_size)
             .try_fold(0usize, |a, b| a.checked_add(b))
             .ok_or(Error::Limit("input size overflow"))?;
         if raw > MAX_RAW_BATCH_BYTES {
@@ -386,4 +693,47 @@ fn run(
     let _ = child.kill();
     let _ = child.wait();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_follows_burps_script_class_per_location() {
+        let (code, first) = script_source(Location::ProxyWebSocket, Kind::Filter, "return true;");
+        assert!(code.starts_with("package burp;\n"));
+        assert!(code.contains("import burp.api.montoya.proxy.websocket.*;"));
+        assert!(!code.contains("import burp.api.montoya.http.*;"));
+        assert!(code.contains("public boolean matches(ProxyWebSocketMessage message) throws Exception"));
+        assert_eq!(code.lines().nth(first - 1), Some("return true;"));
+        let (code, first) = script_source(Location::Logger, Kind::Column, "return 1;\nreturn 2;");
+        assert!(code.contains("public Object cellValue(LoggerHttpRequestResponse requestResponse)"));
+        assert!(code.contains("import burp.api.montoya.logger.*;"));
+        assert_eq!(code.lines().nth(first), Some("return 2;"));
+        assert_eq!(
+            method_reference(Location::ProxyHttpHistory, Kind::Filter),
+            "matches(ProxyHttpRequestResponse requestResponse, Utilities utilities)"
+        );
+        assert_eq!(Kind::Column.default_source(), "return \"\";");
+    }
+
+    #[test]
+    fn javac_errors_are_given_in_the_editor_lines_with_columns_and_details() {
+        let stderr = "/tmp/x/Script.java:41: error: cannot find symbol\nreturn missing_symbol;\n       ^\n  symbol:   variable missing_symbol\n  location: class Script\n/tmp/x/Script.java:42: error: incompatible types: int cannot be converted to boolean\nreturn 1;\n       ^\n2 errors\n";
+        let d = parse_javac(stderr, 40);
+        assert_eq!(d.len(), 2);
+        assert_eq!((d[0].line, d[0].column), (2, 8));
+        assert_eq!(
+            d[0].message,
+            "cannot find symbol\n  symbol:   variable missing_symbol\n  location: class Script"
+        );
+        assert_eq!((d[1].line, d[1].column), (3, 8));
+        assert_eq!(
+            format_diagnostics(&d[1..]),
+            "3:8\nincompatible types: int cannot be converted to boolean"
+        );
+        let blank = [Diagnostic { line: 1, column: 1, message: " ".into() }];
+        assert_eq!(format_diagnostics(&blank), "1:1\n<No error description available>");
+    }
 }
