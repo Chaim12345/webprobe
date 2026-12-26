@@ -1678,6 +1678,56 @@ fn a_blind_condition_is_named_after_its_language() {
     assert!(names(&both[1..], "/sql?name=alice").is_empty());
 }
 
+/// Three items are audited at once with Burp's pool of ten. Three pages that
+/// hang on their first request leave that pool half empty, so the fourth must not
+/// wait for them.
+#[test]
+fn slow_pages_do_not_hold_up_the_others() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    crate::test_checks();
+    let last_audited =
+        std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let late = std::sync::Arc::new(AtomicUsize::new(0));
+    let timed_out = late.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(listener, move |_, path, _| {
+        let (audited, changed) = &*last_audited;
+        if path.starts_with("/last") && !path.ends_with("q=base") {
+            *audited.lock().unwrap() = true;
+            changed.notify_all();
+        }
+        if path.starts_with("/slow") {
+            let wait = std::time::Duration::from_secs(20);
+            let guard = audited.lock().unwrap();
+            let (_guard, waited) = changed
+                .wait_timeout_while(guard, wait, |done| !*done)
+                .unwrap();
+            timed_out.fetch_add(usize::from(waited.timed_out()), Ordering::SeqCst);
+        }
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+    });
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.sql-injection-error" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let items = ["/slow1", "/slow2", "/slow3", "/last"].map(|path| crate::net::HistEntry {
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: format!("{path}?q=base"),
+        req_raw: format!("GET {path}?q=base HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            .into_bytes()
+            .into(),
+        ..Default::default()
+    });
+    crate::scan::audit_requests(&shared, items.to_vec());
+    assert_eq!(late.load(Ordering::SeqCst), 0);
+}
+
 /// The template probes are one request at a point whose value the page does
 /// not show, and all of them where it does.
 #[test]

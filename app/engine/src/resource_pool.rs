@@ -168,6 +168,9 @@ const LATEST_FOR: Duration = Duration::from_secs(30);
 /// answers say nothing about the probes any more.
 const CLOSED_AFTER: u32 = 10;
 
+/// How long the pool must have room before another item is started.
+const ROOM_FOR: Duration = Duration::from_millis(500);
+
 /// A page of a host: what a request limit is often set for (a login, a
 /// one-time code) while the rest of the site answers as usual.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -981,6 +984,8 @@ pub(crate) fn pooled_timed(
 pub struct ScanPermits {
     places: std::sync::Mutex<Places>,
     freed: std::sync::Condvar,
+    /// Who waits for room looks now and then; nothing wakes it.
+    look: std::sync::Condvar,
 }
 
 #[derive(Default)]
@@ -1058,6 +1063,34 @@ impl ScanPermitsSlot {
             .unwrap_or_else(|| self.enter());
         state.wait_for_start(stopped);
         permit
+    }
+
+    /// Wait until at most half of the places of `shared`'s pool have been
+    /// taken for [`ROOM_FOR`]: what runs now cannot fill it. False when
+    /// `gave_up` says so first.
+    pub fn wait_for_room(&self, shared: &crate::net::Shared, gave_up: impl Fn() -> bool) -> bool {
+        let mut since = Instant::now();
+        let mut places = self.places();
+        loop {
+            // A paused task leaves the pool empty as well.
+            let busy = places.in_flight * 2 > run_concurrency(shared)
+                || !places.waiting.is_empty()
+                || shared.scan.held();
+            if busy {
+                since = Instant::now();
+            }
+            if gave_up() {
+                return false;
+            }
+            if since.elapsed() >= ROOM_FOR {
+                return true;
+            }
+            places = self
+                .look
+                .wait_timeout(places, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Wait for a place under `limit` (asked again on every look), behind

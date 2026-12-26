@@ -796,6 +796,12 @@ fn traversal_control_and_encoding_follow_burp() {
     assert_eq!(encode_query_payload("\u{c0}\u{ae}x"), "%C0%AEx");
     assert_eq!(encode_query_payload("a\u{0}b"), "a%00b");
     assert_eq!(encode_query_payload("../%2e"), "../%2e");
+    // Escapes stay, any other percent sign is data.
+    assert_eq!(encode_query_payload("%u2215%%35c"), "%u2215%%35c");
+    assert_eq!(
+        encode_query_payload("%{7*7}<%= 7 %>100%"),
+        "%25{7*7}<%25=%207%20%25>100%25"
+    );
 }
 
 #[test]

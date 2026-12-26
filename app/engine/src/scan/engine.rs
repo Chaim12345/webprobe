@@ -1963,6 +1963,11 @@ fn parallel_items(shared: &Shared, items: usize) -> usize {
         .min(items.max(1))
 }
 
+/// The most items a batch audits at once when those in progress leave the
+/// request pool half empty, as pages that are slow or limit requests do:
+/// three login pages held up a whole scan for four minutes.
+const MOST_ITEMS: usize = 16;
+
 /// The crawl and audit time limit is up: logged once per check that stops.
 fn out_of_time(shared: &Shared) -> bool {
     let up = crate::scan_config::run_config(shared)
@@ -2132,15 +2137,33 @@ fn audit_items(
         // shows items done out of items, so its task card still moves.
         let items = queue.lock().len();
         parent.set_progress(Counting::Items, 0, items);
+        let permits = crate::resource_pool::scan_permits(shared);
+        // One at a time asks for room, so each sees what the last one added.
+        let asking = webprobe_support::sync::Mutex::new(());
+        let over = || {
+            parent.stop.load(Ordering::SeqCst)
+                || cut_short.load(Ordering::SeqCst)
+                || queue.lock().is_empty()
+        };
+        let next = |spare: bool| {
+            let _asking = spare.then(|| asking.lock());
+            if spare && !permits.wait_for_room(shared, over) {
+                return None;
+            }
+            queue.lock().pop_front()
+        };
         std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| {
+            for worker in 0..MOST_ITEMS.min(items) {
+                let next = &next;
+                let (parent, context, audit_one, cut_short) =
+                    (&parent, &context, &audit_one, &cut_short);
+                scope.spawn(move || {
                     let _worker = webprobe_support::util::enter_worker("scan-items");
                     let _context = context.install();
                     let child = parent.child();
                     let _run = crate::net::enter_task_run(Arc::clone(&child));
                     loop {
-                        let Some(e) = queue.lock().pop_front() else {
+                        let Some(e) = next(worker >= workers) else {
                             break;
                         };
                         let ok = audit_one(e);
