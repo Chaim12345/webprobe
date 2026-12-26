@@ -320,8 +320,23 @@ file. A save after another process wrote the file, or over a database this
 process did not open, rewrites its history rows; bodies the file already
 holds are not written again. For this WebProbe remembers 16 bytes for each
 history item. Which bodies a deleted item leaves behind is read from the
-file, so a save after a delete, or after a message was replaced, goes through
-all history rows once (without their messages).
+index in the file, which names the messages of every item. A block of the index
+that is missing or damaged is not trusted: the save then goes through all history
+rows once (without their messages), as it did before.
+
+## Backups
+
+An automatic backup of a database project is a copy of its file, made with
+SQLite's backup call, with what is not saved yet written to the copy. The
+project's file is only read, and the backup has the format of that file. When
+the file is not as this session last saved or opened it, the backup is written
+from the start.
+
+A backup of in-scope items only is always written from the start: what is
+deleted from an SQLite file can still be read in the pages it was in, so a copy
+would hold the traffic that was to be left out. For the same reason the project
+file itself, and a backup of everything, can still hold the bytes of items that
+were deleted from the project. "Save as" to a new file leaves them behind.
 
 ## The recovery log
 
