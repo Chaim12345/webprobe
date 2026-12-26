@@ -10,6 +10,14 @@ on:
           - aarch64
           - x86_64
         default: aarch64
+      profile:
+        description: "Build profile (release: optimised; dist: as shipped, slowest)"
+        type: choice
+        options:
+          - debug
+          - release
+          - dist
+        default: debug
       run_tests:
         description: "Run the workspace test suite after building"
         type: boolean
@@ -30,7 +38,7 @@ defaults:
 
 jobs:
   build:
-    name: build (${{ inputs.arch }})
+    name: build (${{ inputs.arch }}, ${{ inputs.profile }})
     runs-on: ${{ inputs.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
@@ -48,16 +56,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
-          shared-key: manual-build-${{ inputs.arch }}
+          shared-key: manual-build-${{ inputs.arch }}-${{ inputs.profile }}
+          # Other branches restore the default branch's cache and add none:
+          # the repository's cache is limited, and CI needs it.
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Build desktop and headless binaries
-        run: cargo build --locked --bin webprobe --bin webprobe-headless
+        env:
+          PROFILE: ${{ inputs.profile == 'debug' && 'dev' || inputs.profile }}
+        run: cargo build --locked --profile "$PROFILE" --bin webprobe --bin webprobe-headless
       - name: Upload built binaries
         uses: actions/upload-artifact@v4
         with:
-          name: webprobe-linux-${{ inputs.arch }}
+          name: webprobe-linux-${{ inputs.arch }}-${{ inputs.profile }}
           path: |
-            app/target/debug/webprobe
-            app/target/debug/webprobe-headless
+            app/target/${{ inputs.profile }}/webprobe
+            app/target/${{ inputs.profile }}/webprobe-headless
           if-no-files-found: error
       - name: Run workspace tests
         if: ${{ inputs.run_tests }}
