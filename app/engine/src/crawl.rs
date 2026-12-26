@@ -2811,6 +2811,36 @@ const PAGE_JS: &str = r#"(() => {
   return JSON.stringify([location.href, whole(document.title || ''), whole(html.slice(0, LIMIT)), html.length]);
 })()"#;
 
+/// What the rendered page offers the crawl, as written in it: a relative link
+/// reads the same wherever the page is shown.
+const SHAPE_JS: &str = r#"(() => {
+  const all = (s, f) => Array.from(document.querySelectorAll(s), f);
+  const links = all('a[href], area[href], [routerlink], [ng-reflect-router-link]', e =>
+    e.getAttribute('href') || e.getAttribute('routerlink') || e.getAttribute('ng-reflect-router-link') || '');
+  const forms = all('form', f => [f.getAttribute('method'), f.getAttribute('action'),
+    Array.from(f.elements, e => e.getAttribute('name'))]);
+  const controls = all('button, input, select, textarea, [role=button], [role=menuitem], [role=tab], [onclick]', e =>
+    [e.tagName, e.getAttribute('name'), e.getAttribute('aria-label') || e.innerText || '']);
+  return JSON.stringify([document.title, location.hash, links, forms, controls]);
+})()"#;
+
+/// The body the server sent for the document at `url`.
+fn document_body<'a>(seen: &'a [SeenRequest], url: &str) -> Option<&'a [u8]> {
+    let address = |u: &'a str| u.split('#').next();
+    let url = url.split('#').next();
+    seen.iter()
+        .rev()
+        .filter(|r| r.method == "GET" && address(&r.url) == url)
+        .find_map(|r| r.resp_body.as_deref())
+}
+
+fn fingerprint(body: impl AsRef<[u8]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.as_ref().hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The browser has loaded `next`, by `action`: tell the live view, and keep
 /// the page for the site map (#2099) with the requests since number `first` of
 /// `cdp.seen`. Returns the page's own address, when it is one of the crawl's.
@@ -3440,6 +3470,11 @@ fn crawl_in<P: CrawlPage>(
         let mut clicked: BTreeSet<String> = BTreeSet::new();
         // How far into `cdp.seen` the extended crawl has read responses.
         let mut extracted_upto = 0usize;
+        // The bodies the extended crawl has read, and the pages followed, by
+        // what was sent and how it rendered.
+        let mut read: BTreeSet<u64> = BTreeSet::new();
+        let mut followed: BTreeSet<(u64, String)> = BTreeSet::new();
+        let mut repeats = 0u64;
         while let Some(next) = queue.waiting.pop_front() {
             let (url, depth) = (next.at.clone(), next.depth);
             if shared.scan.run().stop.load(Ordering::SeqCst)
@@ -3493,6 +3528,20 @@ fn crawl_in<P: CrawlPage>(
             if depth >= limits.max_depth {
                 continue;
             }
+            // An application that answers any path with one page would be
+            // crawled without end, each copy leading to made-up paths below
+            // it (#2220): a page sent and rendered as one already followed
+            // stays in the site map and is not followed again.
+            let sent = document_body(&cdp.seen, &url)
+                .or_else(|| document_body(&cdp.seen, &here))
+                .map(fingerprint);
+            if let Some(sent) = sent
+                && let Some(shape) = eval_json::<serde_json::Value>(cdp, SHAPE_JS)
+                && !followed.insert((sent, shape.to_string()))
+            {
+                repeats += 1;
+                continue;
+            }
             let r = cdp.call(
                 "Runtime.evaluate",
                 serde_json::json!({"expression": LINKS_JS, "returnByValue": true}),
@@ -3520,6 +3569,11 @@ fn crawl_in<P: CrawlPage>(
                     let (Some(head), Some(body)) = (&r.resp_head, &r.resp_body) else {
                         continue;
                     };
+                    // The same bytes at another address name no new place,
+                    // only relative ones below that address.
+                    if !read.insert(fingerprint(body)) {
+                        continue;
+                    }
                     let mut resp = head.clone().into_bytes();
                     resp.extend_from_slice(body);
                     let req_path = r
@@ -3694,6 +3748,16 @@ fn crawl_in<P: CrawlPage>(
                     queue.offer(&l, depth + 1, Way::Click, &here);
                 }
             }
+        }
+        if repeats > 0 {
+            shared.event(
+                webprobe_support::diagnostics::Level::Info,
+                "crawl.browser.repeats",
+                "Browser crawl: pages that repeated one already followed were not followed again",
+                &[webprobe_support::diagnostics::Field::Count(
+                    "pages", repeats,
+                )],
+            );
         }
         if cdp.dialogs > 0 {
             shared.event(

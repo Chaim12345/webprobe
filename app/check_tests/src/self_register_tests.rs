@@ -30,11 +30,12 @@ fn value<'a>(body: &'a str, name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-/// The requests of a crawl, "METHOD path", the member's with " +".
+/// The requests of a crawl, "METHOD path", the member's with " +", and the
+/// sign-up events of the scan.
 fn crawl(
     answer: Answer,
     set: impl FnOnce(&crate::net::Shared, &mut crate::scan_config::ScanConfig),
-) -> Vec<String> {
+) -> (Vec<String>, Vec<&'static str>) {
     crate::test_checks();
     webprobe_core::register_runtime();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -107,43 +108,47 @@ fn crawl(
     set(&shared, &mut cfg);
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    let events = shared.events.lock();
+    let sign_up = ["submitted", "failed", "skipped"]
+        .into_iter()
+        .filter(|what| {
+            let code = format!("crawl.register.{what}");
+            events.iter().any(|e| e.contains(&code))
+        })
+        .collect();
     let seen = seen.lock();
-    seen.clone()
-}
-
-fn count(seen: &[String], request: &str) -> usize {
-    seen.iter().filter(|r| *r == request).count()
+    (seen.clone(), sign_up)
 }
 
 #[test]
 fn a_scan_with_no_login_signs_up_and_crawls_signed_in() {
     for answer in [Answer::Redirect, Answer::Page] {
-        let seen = crawl(answer, |_, _| {});
-        assert_eq!(count(&seen, "POST /signup"), 1, "{seen:?}");
+        let (seen, events) = crawl(answer, |_, _| {});
+        assert_eq!(events, ["submitted"], "{seen:?}");
         assert!(seen.iter().any(|r| r == "GET /private +"), "{seen:?}");
     }
 }
 
 #[test]
 fn a_refused_sign_up_leaves_the_scan_signed_out() {
-    let seen = crawl(Answer::Refuse, |_, _| {});
-    assert!(seen.iter().any(|r| r == "POST /signup"), "{seen:?}");
+    let (seen, events) = crawl(Answer::Refuse, |_, _| {});
+    assert_eq!(events, ["failed"], "{seen:?}");
     assert!(seen.iter().all(|r| !r.ends_with('+')), "{seen:?}");
 }
 
 #[test]
 fn no_account_is_made_when_it_is_off_or_there_is_a_session() {
-    let off = crawl(Answer::Redirect, |_, cfg| cfg.crawl.self_register = false);
-    let given = crawl(Answer::Redirect, |_, cfg| {
+    let (seen, events) = crawl(Answer::Redirect, |_, cfg| cfg.crawl.self_register = false);
+    assert!(events.is_empty(), "{seen:?}");
+    let (seen, events) = crawl(Answer::Redirect, |_, cfg| {
         let cookies = webprobe_core::crawl_login::SessionCookies("sid=mine".into());
         cfg.crawl.session_cookies = Some(cookies);
     });
-    let browsed = crawl(Answer::Redirect, |shared, _| {
+    assert!(events.is_empty(), "{seen:?}");
+    let (seen, events) = crawl(Answer::Redirect, |shared, _| {
         let mut jar = shared.session.cookie_jar.lock();
         jar.apply_to.push("Scanner".into());
         assert!(jar.set_cookie("127.0.0.1", "/", "sid=mine; Path=/", 1_800_000_000));
     });
-    for seen in [off, given, browsed] {
-        assert_eq!(count(&seen, "POST /signup"), 0, "{seen:?}");
-    }
+    assert_eq!(events, ["skipped"], "{seen:?}");
 }
