@@ -168,6 +168,11 @@ const LATEST_FOR: Duration = Duration::from_secs(30);
 /// answers say nothing about the probes any more.
 const CLOSED_AFTER: u32 = 10;
 
+/// Requests in a row that repeating did not help, after which a page's refused
+/// requests are not repeated for a while.
+const IN_VAIN_AT_MOST: u32 = 4;
+const IN_VAIN_FOR: Duration = Duration::from_secs(60);
+
 /// How long the pool must have room before another item is started.
 const ROOM_FOR: Duration = Duration::from_millis(500);
 
@@ -206,6 +211,9 @@ pub struct PageLimits {
     /// The limited pages: when the next request may go, and the throttled
     /// answers in a row.
     limited: HashMap<Page, (Instant, u32)>,
+    /// The requests in a row for a page that were refused however often they
+    /// were repeated, and when the last one was.
+    in_vain: HashMap<Page, (Instant, u32)>,
 }
 
 impl PageLimits {
@@ -246,6 +254,26 @@ impl PageLimits {
         }
         *next = now + THROTTLE_DELAY;
         Duration::ZERO
+    }
+
+    /// Record how repeating one refused request ended. A limit on attempts
+    /// per user name refuses the same request for good, while one on
+    /// requests per second takes it a little later.
+    pub fn repeated(&mut self, now: Instant, page: Page, answered: bool) {
+        if answered {
+            self.in_vain.remove(&page);
+        } else {
+            let slot = self.in_vain.entry(page).or_insert((now, 0));
+            *slot = (now, slot.1.saturating_add(1));
+        }
+    }
+
+    /// Whether sending a refused request for `page` again may help.
+    pub fn repeats_help(&self, now: Instant, page: Page) -> bool {
+        !self.closed(page)
+            && (self.in_vain.get(&page)).is_none_or(|(at, times)| {
+                *times < IN_VAIN_AT_MOST || now.duration_since(*at) > IN_VAIN_FOR
+            })
     }
 
     pub fn closed(&self, page: Page) -> bool {
@@ -938,16 +966,28 @@ pub(crate) fn wait_for_page(
     crate::net::check_stats::waits(shared).add_pool(asked.elapsed());
 }
 
-/// Whether the page `raw` asks for, which has just answered 429, waits for
-/// its turns and still answers something else at times.
-pub(crate) fn page_has_turns(
+/// Whether `raw`, which its page has just refused with 429, may be answered
+/// when it is sent again on the page's next turn.
+pub(crate) fn repeats_help(shared: &crate::net::Shared, host: &str, port: u16, raw: &[u8]) -> bool {
+    let pool = run_pool_state(shared);
+    pool.options().backs_off_on(429)
+        && pool
+            .pages()
+            .repeats_help(Instant::now(), Page::of(host, port, raw))
+}
+
+/// Record whether `raw`, refused with 429 and repeated, was answered at last.
+pub(crate) fn repeated(
     shared: &crate::net::Shared,
     host: &str,
     port: u16,
     raw: &[u8],
-) -> bool {
-    let pool = run_pool_state(shared);
-    pool.options().backs_off_on(429) && !pool.pages().closed(Page::of(host, port, raw))
+    answered: bool,
+) {
+    let page = Page::of(host, port, raw);
+    run_pool_state(shared)
+        .pages()
+        .repeated(Instant::now(), page, answered);
 }
 
 /// [`pooled_with`] without the wait for the page, and how long the exchange took once it had its place: the
@@ -1290,6 +1330,30 @@ mod tests {
         }
         limits.observe(t, page, false);
         assert!(!limits.closed(page));
+    }
+
+    /// A limit on attempts per user name: other requests are answered, the
+    /// refused ones never are.
+    #[test]
+    fn a_page_where_repeating_never_helps_gets_no_more_repeats() {
+        let page = Page::of("lab", 80, b"POST /login HTTP/1.1\r\n");
+        let other = Page::of("lab", 80, b"POST /otp HTTP/1.1\r\n");
+        let mut limits = PageLimits::default();
+        let t = Instant::now();
+        for _ in 0..IN_VAIN_AT_MOST {
+            assert!(limits.repeats_help(t, page));
+            limits.repeated(t, page, false);
+        }
+        assert!(!limits.repeats_help(t, page));
+        assert!(limits.repeats_help(t, other));
+        // One request tries again a little later, and one that is answered
+        // gives the page its repeats back.
+        let later = t + IN_VAIN_FOR + Duration::from_millis(1);
+        assert!(limits.repeats_help(later, page));
+        limits.repeated(later, page, false);
+        assert!(!limits.repeats_help(later, page));
+        limits.repeated(later, page, true);
+        assert!(limits.repeats_help(later, page));
     }
 
     #[test]

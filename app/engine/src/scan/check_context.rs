@@ -97,6 +97,10 @@ pub struct ScanCtx {
 /// How often a request that was answered with 429 is sent again.
 const REPEATS_AFTER_429: usize = 3;
 
+fn is_429(up: &crate::net::Upstream) -> bool {
+    (up.resp.as_deref()).and_then(crate::resource_pool::status_of) == Some(429)
+}
+
 impl ScanCtx {
     /// Fetch the baseline and assemble the context. Runs on the scan thread.
     #[expect(
@@ -159,13 +163,7 @@ impl ScanCtx {
             let _shared = cx.take_gate(Turn::Ordinary);
             cx.exchange_ungated(cx.req.as_bytes(), &ctx)
         };
-        let (mut up, mut took) = fetch();
-        for _ in 0..REPEATS_AFTER_429 {
-            if !cx.refused_for_now(cx.req.as_bytes(), &up) {
-                break;
-            }
-            (up, took) = fetch();
-        }
+        let (up, took) = cx.repeat_if_refused(cx.req.as_bytes(), fetch, |(up, _)| up);
         let (resp, elapsed_ms) = (up.resp, took.as_millis() as u64);
         let raw = resp.clone().unwrap_or_default();
         let body = resp
@@ -212,20 +210,39 @@ impl ScanCtx {
     /// the page's turn comes, a few times at most (#2190). A check that looks
     /// for the 429 itself uses [`ScanCtx::exchange_once`].
     pub fn exchange(&self, raw: &[u8]) -> crate::net::Upstream {
-        for _ in 0..REPEATS_AFTER_429 {
-            let up = self.exchange_once(raw);
-            if !self.refused_for_now(raw, &up) {
-                return up;
-            }
-        }
-        self.exchange_once(raw)
+        self.repeat_if_refused(raw, || self.exchange_once(raw), |up| up)
     }
 
-    /// The page answered 429 and may take the request later.
+    /// Do `send`, and again while its answer to `raw` is a 429 that may not be
+    /// the last word (#2193).
+    fn repeat_if_refused<T>(
+        &self,
+        raw: &[u8],
+        send: impl Fn() -> T,
+        up: impl Fn(&T) -> &crate::net::Upstream,
+    ) -> T {
+        let mut answer = send();
+        let mut repeats = 0;
+        while repeats < REPEATS_AFTER_429 && self.refused_for_now(raw, up(&answer)) {
+            answer = send();
+            repeats += 1;
+        }
+        if repeats > 0 && !self.stopped() {
+            let answered = !is_429(up(&answer));
+            crate::resource_pool::repeated(&self.shared, &self.host, self.port, raw, answered);
+        }
+        answer
+    }
+
+    /// The page answered 429 and may take the request a little later.
     fn refused_for_now(&self, raw: &[u8], up: &crate::net::Upstream) -> bool {
-        (up.resp.as_deref()).and_then(crate::resource_pool::status_of) == Some(429)
+        let too_long = crate::resource_pool::THROTTLE_DELAY * REPEATS_AFTER_429 as u32;
+        is_429(up)
             && !self.stopped()
-            && crate::resource_pool::page_has_turns(&self.shared, &self.host, self.port, raw)
+            && (up.resp.as_deref())
+                .and_then(crate::steady::retry_after)
+                .is_none_or(|wait| wait <= too_long)
+            && crate::resource_pool::repeats_help(&self.shared, &self.host, self.port, raw)
     }
 
     /// [`ScanCtx::exchange`], taking a 429 for an answer.
