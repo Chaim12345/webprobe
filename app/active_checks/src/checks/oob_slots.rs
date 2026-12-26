@@ -74,6 +74,7 @@ pub(super) fn extra_slots(req_raw: &[u8], config: &crate::scan_config::ScanConfi
     // WebProbe extras: ids only when they are going to run, and last, so a
     // short pool starves them before any other check.
     let mut out = jwt_kid::slots(req_raw, config);
+    out.extend(super::upload_checks::slots(req_raw, config));
     if config.check_enabled(LOG4SHELL_ID) && config.issue_allowed(LOG4SHELL_ISSUE, true) {
         out.extend(log4shell_slots(req_raw));
     }
