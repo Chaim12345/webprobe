@@ -1501,6 +1501,7 @@ mod tests {
             parallel_timing: true,
             desync_checks: true,
             write_methods: true,
+            reuse_connections: false,
             static_js: true,
             static_js_seconds: 7,
             disabled_insertion: ["cookie".to_string()].into(),
