@@ -96,7 +96,27 @@ fn fetch(
     let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), host, https);
     // The crawl's own requests are listed in HTTP history as the Crawler's.
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
-    fetch_raw(shared, &ctx, https, host, port, "GET", path, raw, id)
+    let e = fetch_raw(shared, &ctx, https, host, port, "GET", path, raw, id);
+    keep_cookies(shared, &e);
+    e
+}
+
+/// #1154: a logged-in crawl keeps the cookies the site sets.
+fn keep_cookies(shared: &Shared, e: &HistEntry) {
+    if let Some(r) = &e.resp_raw {
+        crate::crawl_login::remember(shared, &e.host, &e.path, r);
+    }
+}
+
+/// What a request read from text does with the scan's session.
+#[derive(Clone, Copy)]
+enum SessionUse {
+    /// Sent as written; cookies the answer sets are kept.
+    AsWritten,
+    /// Sent in the session, which keeps what the answer sets.
+    Within,
+    /// Neither: the session does not learn of this exchange.
+    Apart,
 }
 
 /// Why a request file cannot be sent.
@@ -123,7 +143,8 @@ pub fn fetch_request(
     https: bool,
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
-    fetch_as(shared, &net::SendContext::capture(), https, raw, false)
+    let ctx = net::SendContext::capture();
+    fetch_as(shared, &ctx, https, raw, SessionUse::AsWritten)
 }
 
 /// An operation of an API definition the crawl found, sent as the crawl's own
@@ -134,7 +155,7 @@ pub fn fetch_operation(
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
-    fetch_as(shared, &ctx, https, raw, true)
+    fetch_as(shared, &ctx, https, raw, SessionUse::Within)
 }
 
 /// [`fetch_operation`] without the session the scan has.
@@ -144,7 +165,7 @@ pub(crate) fn fetch_signed_out(
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
-    fetch_as(shared, &ctx, https, raw, false)
+    fetch_as(shared, &ctx, https, raw, SessionUse::Apart)
 }
 
 fn fetch_as(
@@ -152,7 +173,7 @@ fn fetch_as(
     ctx: &net::SendContext,
     https: bool,
     raw: &[u8],
-    in_session: bool,
+    session: SessionUse,
 ) -> Result<HistEntry, BadRequestFile> {
     let raw = normalise_request(raw);
     let p = util::parse_http(&raw);
@@ -164,15 +185,16 @@ fn fetch_as(
     let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
     // An absolute-form target ("GET http://host/path") keeps only its path.
     let (method, path) = (method.to_string(), util::target_path(target).into_owned());
-    let raw = if in_session {
-        crate::crawl_login::with_session(shared, raw, &host, https)
-    } else {
-        raw
+    let raw = match session {
+        SessionUse::Within => crate::crawl_login::with_session(shared, raw, &host, https),
+        SessionUse::AsWritten | SessionUse::Apart => raw,
     };
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
-    Ok(fetch_raw(
-        shared, ctx, https, &host, port, &method, &path, raw, id,
-    ))
+    let e = fetch_raw(shared, ctx, https, &host, port, &method, &path, raw, id);
+    if !matches!(session, SessionUse::Apart) {
+        keep_cookies(shared, &e);
+    }
+    Ok(e)
 }
 
 #[expect(
@@ -192,10 +214,6 @@ fn fetch_raw(
 ) -> HistEntry {
     let mut up = crate::resource_pool::pooled_with(shared, ctx, https, host, port, &raw);
     up.resp = up.resp.map(webprobe_codec::codec::readable_response);
-    // #1154: a logged-in crawl keeps the cookies the site sets.
-    if let Some(r) = &up.resp {
-        crate::crawl_login::remember(shared, host, path, r);
-    }
     let status = up
         .resp
         .as_ref()
