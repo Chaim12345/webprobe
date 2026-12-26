@@ -306,6 +306,283 @@ impl Program {
     }
 }
 
+// ---------------------------------------------------------------- scan checks
+
+/// The kinds of Bambda scan check (WebProbe's "custom scan checks" written
+/// in Java, task S-03), with the strings the scan configuration names them
+/// by.
+///
+/// Ported from the reference build: the bambda functions
+/// `burp.Zrwn.SCAN_CHECK_ACTIVE_PER_INSERTION_POINT` .. `SCAN_CHECK_PASSIVE_PER_HOST`
+/// (location SCANNER), which `burp.Zx4_` turns into the checks
+/// `burp.Zmko` (`Zim_.APIP`), `Zmk_` (`Zim_.APR`), `Zmk0` (`Zim_.APH`),
+/// `Zm1_` (`Zsu3.PPR`) and `Zm1o` (`Zsu3.PPH`). The serialized names are
+/// the `Zim_` / `Zsu3` strings `burp.Zgfu.Zf` writes as `scan_check_type`.
+/// The reference build also has `Zim_.APU` and `Zim_.APP` (per URL, per
+/// path), but `Zx4_` builds no Bambda check for them, so they are left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScanCheckKind {
+    #[serde(rename = "ACTIVE_PER_INSERTION_POINT")]
+    ActivePerInsertionPoint,
+    #[serde(rename = "ACTIVE_PER_REQUEST")]
+    ActivePerRequest,
+    #[serde(rename = "ACTIVE_PER_HOST")]
+    ActivePerHost,
+    #[serde(rename = "PASSIVE_PER_REQUEST")]
+    PassivePerRequest,
+    #[serde(rename = "PASSIVE_PER_HOST")]
+    PassivePerHost,
+}
+
+impl ScanCheckKind {
+    pub const ALL: [Self; 5] = [
+        Self::ActivePerInsertionPoint,
+        Self::ActivePerRequest,
+        Self::ActivePerHost,
+        Self::PassivePerRequest,
+        Self::PassivePerHost,
+    ];
+
+    /// The `scan_check_type` string of the scan configuration
+    /// (`burp.Zim_` / `burp.Zsu3` constructor arguments).
+    pub fn scan_check_type(self) -> &'static str {
+        match self {
+            Self::ActivePerInsertionPoint => "ACTIVE_PER_INSERTION_POINT",
+            Self::ActivePerRequest => "ACTIVE_PER_REQUEST",
+            Self::ActivePerHost => "ACTIVE_PER_HOST",
+            Self::PassivePerRequest => "PASSIVE_PER_REQUEST",
+            Self::PassivePerHost => "PASSIVE_PER_HOST",
+        }
+    }
+
+    /// The bambda function's display name (`burp.Zrwn` constructor
+    /// arguments).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ActivePerInsertionPoint => "Custom scan check - Active per insertion point",
+            Self::ActivePerRequest => "Custom scan check - Active per request",
+            Self::ActivePerHost => "Custom scan check - Active per host",
+            Self::PassivePerRequest => "Custom scan check - Passive per request",
+            Self::PassivePerHost => "Custom scan check - Passive per host",
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::ActivePerInsertionPoint | Self::ActivePerRequest | Self::ActivePerHost
+        )
+    }
+
+    /// The parameters the script's method declares (`burp.Zg3f` static
+    /// initialiser: the strings formatted into `doCheck(%s)`). Their order
+    /// is the order the checks pass the arguments in (`burp.Zwru.Ze` in
+    /// `Zmko.ZQ`, `Zmk_.ZQ`, `Zmk0.ZQ` and `Zm10.ZT`).
+    pub fn parameters(self) -> &'static str {
+        match self {
+            Self::ActivePerInsertionPoint => {
+                "HttpRequestResponse requestResponse, AuditInsertionPoint insertionPoint, Http http, CollaboratorClient collaboratorClient"
+            }
+            Self::ActivePerRequest | Self::ActivePerHost => {
+                "HttpRequestResponse requestResponse, Http http, CollaboratorClient collaboratorClient"
+            }
+            Self::PassivePerRequest | Self::PassivePerHost => "HttpRequestResponse requestResponse",
+        }
+    }
+
+    /// The method the editor shows above the script (`burp.Zgqy.Z_`): the
+    /// reference build leaves the Collaborator client out of the title
+    /// unless the check polls Collaborator (it is still passed).
+    pub fn method(self) -> String {
+        format!("doCheck({})", self.parameters())
+    }
+}
+
+/// The body a new scan check starts with (`burp.Zxhs.Zb`).
+pub const SCAN_CHECK_DEFAULT_BODY: &str = "return AuditResult.auditResult();";
+
+/// The class a scan check's body is compiled into, verbatim from the
+/// reference build (`burp.Zg3f` static initialiser, string 5): the method
+/// signature replaces `%s` and the user's body replaces `§`.
+const SCAN_CHECK_TEMPLATE: &str = r#"package burp;
+
+import java.math.*;
+import java.io.*;
+import java.time.*;
+import java.time.chrono.*;
+import java.time.format.*;
+import java.time.temporal.*;
+import java.time.zone.*;
+import java.util.*;
+import java.util.random.*;
+import java.util.regex.*;
+import java.util.stream.*;
+import java.util.function.*;
+import java.net.*;
+
+import burp.api.montoya.*;
+import burp.api.montoya.ai.*;
+import burp.api.montoya.ai.chat.*;
+import burp.api.montoya.bambda.*;
+import burp.api.montoya.burpsuite.*;
+import burp.api.montoya.collaborator.*;
+import burp.api.montoya.comparer.*;
+import burp.api.montoya.core.*;
+import burp.api.montoya.decoder.*;
+import burp.api.montoya.extension.*;
+import burp.api.montoya.http.*;
+import burp.api.montoya.http.handler.*;
+import burp.api.montoya.http.message.*;
+import burp.api.montoya.http.message.params.*;
+import burp.api.montoya.http.message.requests.*;
+import burp.api.montoya.http.message.responses.*;
+import burp.api.montoya.http.message.responses.analysis.*;
+import burp.api.montoya.http.sessions.*;
+import burp.api.montoya.internal.*;
+import burp.api.montoya.intruder.*;
+import burp.api.montoya.logger.*;
+import burp.api.montoya.logging.*;
+import burp.api.montoya.organizer.*;
+import burp.api.montoya.persistence.*;
+import burp.api.montoya.project.*;
+import burp.api.montoya.proxy.*;
+import burp.api.montoya.proxy.http.*;
+import burp.api.montoya.proxy.websocket.*;
+import burp.api.montoya.repeater.*;
+import burp.api.montoya.scope.*;
+import burp.api.montoya.sitemap.*;
+import burp.api.montoya.utilities.*;
+import burp.api.montoya.utilities.json.*;
+import burp.api.montoya.utilities.RandomUtils.*;
+import burp.api.montoya.websocket.*;
+import burp.api.montoya.websocket.extension.*;
+
+import burp.api.montoya.scanner.*;
+import burp.api.montoya.scanner.audit.*;
+import burp.api.montoya.scanner.audit.insertionpoint.*;
+import burp.api.montoya.scanner.audit.issues.*;
+import burp.api.montoya.scanner.bchecks.*;
+
+/**
+ * This script.
+ */
+public class Script
+{
+    private final MontoyaApi api;
+    private final Utilities utilities;
+    private final Logging logging;
+
+    public Script(MontoyaApi api)
+    {
+        this.api = api;
+        this.utilities = api.utilities();
+        this.logging = api.logging();
+    }
+
+    public AuditResult %s throws Exception
+    {
+        §
+    }
+
+    public Utilities utilities()
+    {
+        return utilities;
+    }
+
+    public Logging logging()
+    {
+       return logging;
+    }
+
+    public MontoyaApi api()
+    {
+        return api;
+    }
+}"#;
+
+/// The Java source of a scan check: the reference build's template with
+/// the kind's method and the user's body.
+pub fn scan_check_source(kind: ScanCheckKind, body: &str) -> String {
+    SCAN_CHECK_TEMPLATE
+        .replacen("%s", &kind.method(), 1)
+        .replacen('§', body, 1)
+}
+
+/// One scan check selected in a scan configuration: the reference build's
+/// `scanner.issues_reported.selected_bambda_scan_checks` entries
+/// (`burp.Zgfu.Zf`: id, name, source, scan_check_type). The scan runs the
+/// copy held here, not the library file (`burp.Zx4_.Za` reads the
+/// configuration's list).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SelectedScanCheck {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub scan_check_type: ScanCheckKind,
+}
+
+/// A compiled scan check: `burp/Script.class` (and any classes it
+/// declares) under [`ScanCheckClasses::dir`], removed on drop. Every
+/// check is the same class name, so each has its own directory and is
+/// loaded by its own class loader.
+#[derive(Debug)]
+pub struct ScanCheckClasses {
+    dir: Scratch,
+}
+
+impl ScanCheckClasses {
+    /// The class path entry holding `burp/Script.class`.
+    pub fn dir(&self) -> PathBuf {
+        self.dir.0.join("classes")
+    }
+}
+
+/// Compile a scan check against the Montoya API jar (`burp.Zml4.ZS`
+/// compiles each check once and caches it; callers keep the result).
+/// Compilation errors carry javac's diagnostics; line numbers count the
+/// template's lines before the body.
+pub fn compile_scan_check(
+    java: &Path,
+    api: &Path,
+    kind: ScanCheckKind,
+    body: &str,
+    deadline: Duration,
+) -> Result<ScanCheckClasses, Error> {
+    let cancelled = AtomicBool::new(false);
+    if body.len() > MAX_SOURCE {
+        return Err(Error::Limit("source exceeds 128 KiB"));
+    }
+    let java = std::fs::canonicalize(java)?;
+    let api = std::fs::canonicalize(api)?;
+    let dir = Scratch::new()?;
+    let source = dir.0.join("Script.java");
+    std::fs::write(&source, scan_check_source(kind, body))?;
+    let classes = dir.0.join("classes");
+    std::fs::create_dir(&classes)?;
+    let mut cmd = Command::new(&java);
+    cmd.args([
+        "-Xmx256m",
+        "-m",
+        "jdk.compiler/com.sun.tools.javac.Main",
+        "-proc:none",
+        "-nowarn",
+        "-encoding",
+        "UTF-8",
+        "-cp",
+    ])
+    .arg(&api)
+    .arg("-d")
+    .arg(&classes)
+    .arg(&source);
+    let (status, _, stderr) = run(cmd, deadline, &cancelled)?;
+    if !status.success() {
+        return Err(Error::Compile(
+            String::from_utf8_lossy(&stderr).into_owned(),
+        ));
+    }
+    Ok(ScanCheckClasses { dir })
+}
+
 fn run(
     mut cmd: Command,
     deadline: Duration,
