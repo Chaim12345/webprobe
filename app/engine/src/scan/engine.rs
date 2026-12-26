@@ -1470,7 +1470,7 @@ fn crawl_run(
             );
             continue;
         }
-        // Burp crawls signed out before it signs in.
+        // Signed out first: some pages are only served to a visitor.
         let signs_in = login.is_some() || crate::crawl_login::has_session(shared);
         let visitor = (signs_in && !audit_only && !covered && next <= start_urls.len())
             .then(|| visitor_crawl(shared, url));
@@ -1859,7 +1859,7 @@ fn add_seen(
     opened: &mut std::collections::BTreeSet<String>,
 ) {
     // Per location, prefer an exchange whose response the browser itself
-    // received (what Burp audits passively): a replay of a stateful request,
+    // received (what gets audited passively): a replay of a stateful request,
     // such as a socket.io poll with a stale sid, gets a different answer.
     seen.sort_by_key(|r| r.resp_head.is_none() || r.resp_body.is_none());
     let mut keys: std::collections::BTreeSet<String> = items

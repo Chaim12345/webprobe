@@ -2719,7 +2719,7 @@ const CLICKABLES_JS: &str = r#"(() => {
 
 const MAX_CLICKS_PER_PAGE: usize = 12;
 /// Clicks on controls that other clicks revealed, per page, and how many
-/// clicks such a path may take (Burp's default link depth).
+/// clicks such a path may take (the usual link depth).
 const MAX_REVEALED_CLICKS_PER_PAGE: usize = 24;
 const MAX_CLICK_PATH: usize = 8;
 /// What the revealed clicks of one crawl may cost, and how many of a page's
