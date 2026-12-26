@@ -26,6 +26,15 @@ use std::time::{Duration, Instant};
 /// never less. A page that does so alone waits alone ([`PageLimits`]).
 pub const THROTTLE_DELAY: Duration = Duration::from_secs(1);
 
+/// The delay between requests learned each time a refused request is taken
+/// once repeated: the target has a rate. It is at most [`THROTTLE_DELAY`].
+const PACE_STEP: Duration = Duration::from_millis(10);
+/// What the learned delay gives back after every [`PACE_EVERY`] requests with
+/// no refusal; after [`PACE_FORGET`] of them it is dropped.
+const PACE_BACK: Duration = Duration::from_millis(2);
+const PACE_EVERY: u64 = 100;
+const PACE_FORGET: u64 = 2000;
+
 /// The name of the pool every task uses unless it is given another.
 pub const DEFAULT_POOL_NAME: &str = "Default resource pool";
 
@@ -133,6 +142,14 @@ pub struct PoolClock {
     /// Requests started since the delay settings last changed: how many
     /// increments the next delay has.
     pub started: u64,
+    /// The delay between requests learned from refusals that a repeat got
+    /// past.
+    pace: Duration,
+    /// Requests started since the last refusal.
+    clean: u64,
+    /// The holds so far, and the one the delay was last learned from.
+    holds: u64,
+    learned: u64,
 }
 
 impl PoolClock {
@@ -146,15 +163,35 @@ impl PoolClock {
         if let Some(at) = ready.filter(|at| *at > now) {
             return at - now;
         }
-        self.next_start = interval.map(|d| now + d);
+        let gap = interval.unwrap_or_default() + self.pace;
+        self.next_start = (!gap.is_zero()).then(|| now + gap);
         self.started = self.started.saturating_add(1);
+        self.clean = self.clean.saturating_add(1);
+        if self.clean >= PACE_FORGET {
+            self.pace = Duration::ZERO;
+        } else if self.clean.is_multiple_of(PACE_EVERY) && !self.pace.is_zero() {
+            self.pace = self.pace.saturating_sub(PACE_BACK).max(PACE_STEP);
+        }
         Duration::ZERO
     }
 
     /// Record an answer's status.
     pub fn observe(&mut self, now: Instant, status: u16, options: &PoolOptions) {
         if options.backs_off_on(status) {
+            if self.backoff_until.is_none_or(|until| until <= now) {
+                self.holds += 1;
+            }
+            self.clean = 0;
             self.backoff_until = Some(now + THROTTLE_DELAY);
+        }
+    }
+
+    /// A refused request was answered once repeated: waiting helps, so the
+    /// requests are paced. Once for each hold.
+    pub fn cured(&mut self) {
+        if self.holds > self.learned {
+            self.learned = self.holds;
+            self.pace = (self.pace + PACE_STEP).min(THROTTLE_DELAY);
         }
     }
 }
@@ -1099,6 +1136,13 @@ pub(crate) fn repeated(
     answered: bool,
 ) {
     let page = Page::of(host, port, raw);
+    if answered {
+        run_pool_state(shared)
+            .clock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cured();
+    }
     run_pool_state(shared)
         .pages()
         .repeated(Instant::now(), page, answered);
@@ -1401,6 +1445,36 @@ mod tests {
         };
         c.observe(t, 429, &off);
         assert_eq!(c.take_start(t, None), Duration::ZERO);
+    }
+
+    /// A refused request that a repeat gets past means the target has a rate;
+    /// one that stays refused (a filter) does not.
+    #[test]
+    fn a_rate_that_a_repeat_gets_past_is_paced() {
+        let opts = PoolOptions::default();
+        let mut t = Instant::now();
+        let mut c = PoolClock::default();
+        for pace in [10, 20] {
+            c.observe(t, 429, &opts);
+            t += THROTTLE_DELAY;
+            c.cured();
+            c.cured();
+            assert_eq!(c.take_start(t, None), Duration::ZERO);
+            assert_eq!(c.take_start(t, None), Duration::from_millis(pace));
+            t += Duration::from_millis(pace);
+        }
+        // Two milliseconds back after a hundred requests without a refusal.
+        for _ in 0..100 {
+            t += Duration::from_millis(20);
+            assert_eq!(c.take_start(t, None), Duration::ZERO);
+        }
+        t += Duration::from_millis(20);
+        assert_eq!(c.take_start(t, None), Duration::ZERO);
+        assert_eq!(c.take_start(t, None), Duration::from_millis(18));
+        // A configured delay comes on top.
+        t += Duration::from_millis(18);
+        assert_eq!(c.take_start(t, Some(THROTTLE_DELAY)), Duration::ZERO);
+        assert_eq!(c.take_start(t, None), Duration::from_millis(1018));
     }
 
     /// A login page with a limit of its own waits alone; a host that
