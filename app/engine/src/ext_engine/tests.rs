@@ -349,8 +349,11 @@ fn a_source_is_asked_for_one_request_when_a_worker_is_free() {
         rig.lines.recv_timeout(Duration::from_millis(300)).is_err(),
         "a paused run asks for nothing"
     );
-    rig.control(1, "resume");
-    rig.expect("engine.next");
+    // The run may ask before the call has its answer.
+    let told = rig.control(1, "resume");
+    if !told.iter().any(|line| line["type"] == "engine.next") {
+        rig.expect("engine.next");
+    }
     let nothing = json!({"run": 1, "items": []});
     rig.engines.frame("engine.item", &nothing);
     let done = rig.expect("engine.done");

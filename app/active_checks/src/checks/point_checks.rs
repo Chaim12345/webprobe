@@ -1044,22 +1044,21 @@ pub fn xpath_boolean_detection(
             &mut positive_send,
             &mut negative_send,
         ) {
-            // A true condition worded another way must answer like the
-            // first on every attribute that told true from false. An
-            // endpoint that hashes or transforms its input answers any
-            // two different values differently, and fails here.
-            let alternate = positive.replacen("true()", "not(false())", 1);
-            let Some(first) = positive_send() else {
-                continue;
+            // Each condition worded another way must answer like the first
+            // on every attribute that told true from false. An endpoint that
+            // hashes its input answers any two values differently, and one
+            // that stores what it is sent knows only the values it has seen.
+            let reworded = |response: Option<Vec<u8>>, other: String| {
+                let first = webprobe_variations::fingerprint(&response?);
+                let second = strip_reflection(&send(&other)?, &other);
+                let second = webprobe_variations::fingerprint(&second);
+                Some(attributes.iter().all(|k| first.get(k) == second.get(k)))
             };
-            let Some(second) = send(&alternate).map(|r| strip_reflection(&r, &alternate)) else {
-                continue;
-            };
-            let (a, b) = (
-                webprobe_variations::fingerprint(&first),
-                webprobe_variations::fingerprint(&second),
-            );
-            if attributes.iter().all(|k| a.get(k) == b.get(k)) {
+            let truth = positive.replacen("true()", "not(false())", 1);
+            let lie = negative.replacen("false()", "not(true())", 1);
+            if reworded(positive_send(), truth) == Some(true)
+                && reworded(negative_send(), lie) == Some(true)
+            {
                 return Some((positive.clone(), negative.clone(), attributes));
             }
         }

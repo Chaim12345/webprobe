@@ -938,6 +938,18 @@ pub(crate) fn wait_for_page(
     crate::net::check_stats::waits(shared).add_pool(asked.elapsed());
 }
 
+/// Whether the page `raw` asks for, which has just answered 429, waits for
+/// its turns and still answers something else at times.
+pub(crate) fn page_has_turns(
+    shared: &crate::net::Shared,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> bool {
+    let pool = run_pool_state(shared);
+    pool.options().backs_off_on(429) && !pool.pages().closed(Page::of(host, port, raw))
+}
+
 /// [`pooled_with`] without the wait for the page, and how long the exchange took once it had its place: the
 /// wait for one, or for the pool's delay, says nothing of the target.
 pub(crate) fn pooled_timed(
