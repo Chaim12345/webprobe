@@ -56,7 +56,7 @@ fn the_forms_of_discovered_pages_are_submitted() {
     let seen = crawl();
     let posts: Vec<&String> = seen.iter().filter(|r| r.starts_with("POST")).collect();
     for form in ["POST /login", "POST /join", "POST /settings +"] {
-        assert!(posts.iter().any(|r| *r == form), "{form}: {posts:?}");
+        assert!(posts.iter().any(|r| *r == form), "{form}: {seen:?}");
     }
     assert_eq!(posts.len(), 3, "{posts:?}");
 }

@@ -426,7 +426,8 @@ fn spellings(word: &str) -> impl Iterator<Item = String> + use<> {
 }
 
 /// Words a developer types where a random secret belongs.
-const SECRET_WORDS: [&str; 84] = [
+const SECRET_WORDS: [&str; 85] = [
+    "secret",
     "random",
     "token",
     "auth",

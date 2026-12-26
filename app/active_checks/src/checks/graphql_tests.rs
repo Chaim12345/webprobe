@@ -257,7 +257,10 @@ fn user_agent_variant_follows_burps_mobile_token_list() {
 fn what_everybody_may_see_is_no_broken_access_control() {
     let public = |kind: &str, body: &str| {
         let raw = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\r\n{body}");
-        is_public(raw.as_bytes(), &crate::util::parse_http(raw.as_bytes()))
+        is_public(
+            raw.as_bytes(),
+            &webprobe_support::util::parse_http(raw.as_bytes()),
+        )
     };
     assert!(public("application/javascript", "var a;"));
     assert!(public("image/png", "PNG"));

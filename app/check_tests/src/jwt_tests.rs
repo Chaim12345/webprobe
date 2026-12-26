@@ -1111,7 +1111,7 @@ fn active_jwt_a_token_signed_with_an_empty_key_is_tried() {
 fn passive_weak_secret_tries_words_and_the_names_of_the_host() {
     use webprobe_core::jwt::{host_secrets, secrets};
     let list = secrets();
-    for made in ["random", "Example123", "api_key", "SECRETKEY"] {
+    for made in ["random", "Example123", "api_key", "mysecretkey"] {
         assert!(list.iter().any(|s| s == made), "{made}");
     }
     let unique: std::collections::HashSet<_> = list.iter().collect();
