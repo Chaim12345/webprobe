@@ -2786,9 +2786,30 @@ struct ToLoad<'a> {
     max: usize,
     seen: BTreeSet<String>,
     waiting: VecDeque<Next>,
+    /// Views that repeat from one record to the next.
+    alike: crate::crawl_lookalike::LookAlikes,
+    /// Pages taken from each list so far.
+    entered: BTreeMap<String, usize>,
 }
 
 impl ToLoad<'_> {
+    /// The next page to load: the shallowest, from the list entered least,
+    /// found first. A page that would only repeat a view is dropped.
+    fn take(&mut self) -> Option<Next> {
+        let alike = &self.alike;
+        self.waiting.retain(|n| !alike.folds(&n.at));
+        let best = self.waiting.iter().enumerate().min_by_key(|(_, n)| {
+            let entered = self.entered.get(&crate::crawl_lookalike::list_of(&n.at));
+            (n.depth, entered.copied().unwrap_or(0))
+        });
+        let next = self.waiting.remove(best?.0)?;
+        *self
+            .entered
+            .entry(crate::crawl_lookalike::list_of(&next.at))
+            .or_default() += 1;
+        Some(next)
+    }
+
     /// `link` was found on `from`: load it, when it is of this crawl and new.
     fn offer(&mut self, link: &str, depth: usize, way: Way, from: &str) {
         let link = link.trim_end_matches('#');
@@ -3473,6 +3494,8 @@ fn crawl_in<P: CrawlPage>(
             max: limits.max_locations,
             seen: BTreeSet::new(),
             waiting: VecDeque::new(),
+            alike: Default::default(),
+            entered: BTreeMap::new(),
         };
         if scope.follows(start_url) {
             queue.seen.insert(start_url.to_string());
@@ -3493,7 +3516,7 @@ fn crawl_in<P: CrawlPage>(
         let mut read: BTreeSet<u64> = BTreeSet::new();
         let mut followed: BTreeSet<(u64, String)> = BTreeSet::new();
         let mut repeats = 0u64;
-        while let Some(next) = queue.waiting.pop_front() {
+        while let Some(next) = queue.take() {
             let (url, depth) = (next.at.clone(), next.depth);
             if shared.scan.run().stop.load(Ordering::SeqCst)
                 || pages >= limits.max_locations
@@ -3543,6 +3566,11 @@ fn crawl_in<P: CrawlPage>(
                 counts,
             )
             .unwrap_or_else(|| url.clone());
+            if let Some(outline) =
+                eval_json::<serde_json::Value>(cdp, crate::crawl_lookalike::OUTLINE_JS)
+            {
+                queue.alike.arrived(&url, &outline.to_string());
+            }
             if depth >= limits.max_depth {
                 continue;
             }
