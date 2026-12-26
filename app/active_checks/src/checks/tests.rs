@@ -1718,8 +1718,9 @@ fn a_probe_that_was_refused_with_429_is_sent_again() {
     );
 }
 
-/// A page that names a long wait refuses the same request for good as far as a
-/// scan is concerned, so repeating it is a waste.
+/// A page that names a long wait, and answers nothing meanwhile, refuses the
+/// same request for good as far as a scan is concerned, so repeating it is a
+/// waste.
 #[test]
 fn a_probe_is_not_sent_again_when_the_page_names_a_long_wait() {
     crate::test_checks();
@@ -1727,10 +1728,14 @@ fn a_probe_is_not_sent_again_when_the_page_names_a_long_wait() {
     let refused = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = refused.clone();
     let port = lab_serve(listener, move |_, path, _| {
-        let status = if path.ends_with("user=x") {
+        let mut seen = seen.lock().unwrap();
+        let original = path.ends_with("user=x");
+        let status = if original && seen.is_empty() {
             "200 OK"
         } else {
-            seen.lock().unwrap().push(path.to_string());
+            if !original {
+                seen.push(path.to_string());
+            }
             "429 Too Many Requests\r\nRetry-After: 300"
         };
         format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")

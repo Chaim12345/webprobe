@@ -243,9 +243,10 @@ impl ScanCtx {
         let too_long = crate::resource_pool::THROTTLE_DELAY * REPEATS_AFTER_429 as u32;
         is_429(up)
             && !self.stopped()
-            && (up.resp.as_deref())
+            && ((up.resp.as_deref())
                 .and_then(crate::steady::retry_after)
                 .is_none_or(|wait| wait <= too_long)
+                || crate::resource_pool::answers_anyway(&self.shared, &self.host, self.port, raw))
             && crate::resource_pool::repeats_help(&self.shared, &self.host, self.port, raw)
     }
 

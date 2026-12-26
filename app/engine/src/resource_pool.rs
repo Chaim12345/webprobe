@@ -173,6 +173,9 @@ const CLOSED_AFTER: u32 = 10;
 const IN_VAIN_AT_MOST: u32 = 4;
 const IN_VAIN_FOR: Duration = Duration::from_secs(60);
 
+/// A longer `Retry-After` counts as this much: no scan waits for it anyway.
+const LONGEST_RETRY_AFTER: Duration = Duration::from_secs(24 * 3600);
+
 /// How long the pool must have room before another item is started.
 const ROOM_FOR: Duration = Duration::from_millis(500);
 
@@ -211,12 +214,46 @@ pub struct PageLimits {
     /// The limited pages: when the next request may go, and the throttled
     /// answers in a row.
     limited: HashMap<Page, (Instant, u32)>,
-    /// The requests in a row for a page that were refused however often they
-    /// were repeated, and when the last one was.
-    in_vain: HashMap<Page, (Instant, u32)>,
+    in_vain: HashMap<Page, InVain>,
+    /// Until when a page asked to be left alone (`Retry-After`), and whether
+    /// it answered a request all the same.
+    told_to_wait: HashMap<Page, (Instant, bool)>,
+}
+
+/// The requests in a row for a page that were refused however often they were
+/// repeated.
+#[derive(Debug)]
+struct InVain {
+    /// When the last one was.
+    at: Instant,
+    times: u32,
+    /// Other requests the page answered since the first.
+    answered: u32,
 }
 
 impl PageLimits {
+    /// Record that `page` asked for no request during `wait`.
+    pub fn asked_to_wait(&mut self, now: Instant, page: Page, wait: Duration) {
+        let slot = self.told_to_wait.entry(page).or_insert((now, false));
+        slot.0 = slot.0.max(now + wait.min(LONGEST_RETRY_AFTER));
+    }
+
+    /// Whether `page` answers requests though it asked for none.
+    pub fn answers_anyway(&self, page: Page) -> bool {
+        self.told_to_wait.get(&page).is_some_and(|(_, did)| *did)
+    }
+
+    /// Whether `page` refuses requests for what they ask (an account that is
+    /// locked) and not for how many there are: the same ones stay refused
+    /// while others are answered. Waiting gains nothing then (#2207).
+    fn refuses_by_content(&self, now: Instant, page: Page) -> bool {
+        self.in_vain.get(&page).is_some_and(|v| {
+            v.times >= IN_VAIN_AT_MOST
+                && v.answered >= IN_VAIN_AT_MOST
+                && now.duration_since(v.at) <= IN_VAIN_FOR
+        }) && !self.closed(page)
+    }
+
     /// Record an answer; true when it has to slow the whole pool.
     pub fn observe(&mut self, now: Instant, page: Page, throttled: bool) -> bool {
         while self.latest.len() >= LATEST_ANSWERS
@@ -227,10 +264,19 @@ impl PageLimits {
         self.latest.push_back((now, page, throttled));
         if !throttled {
             self.limited.remove(&page);
+            if let Some(refused) = self.in_vain.get_mut(&page) {
+                refused.answered = refused.answered.saturating_add(1);
+            }
+            if let Some((until, anyway)) = self.told_to_wait.get_mut(&page) {
+                *anyway |= now < *until;
+            }
             return false;
         }
         let slot = self.limited.entry(page).or_insert((now, 0));
         *slot = (now + THROTTLE_DELAY, slot.1.saturating_add(1));
+        if self.refuses_by_content(now, page) {
+            return false;
+        }
         let (mut others, mut held) = (0usize, 0usize);
         for (_, p, throttled) in &self.latest {
             if p.host == page.host && p.path != page.path {
@@ -246,6 +292,9 @@ impl PageLimits {
     /// How long a request for `page` must still wait; zero means it may
     /// go, and the next one for a limited page then waits its turn.
     pub fn take_turn(&mut self, now: Instant, page: Page) -> Duration {
+        if self.refuses_by_content(now, page) {
+            return Duration::ZERO;
+        }
         let Some((next, _)) = self.limited.get_mut(&page) else {
             return Duration::ZERO;
         };
@@ -263,17 +312,21 @@ impl PageLimits {
         if answered {
             self.in_vain.remove(&page);
         } else {
-            let slot = self.in_vain.entry(page).or_insert((now, 0));
-            *slot = (now, slot.1.saturating_add(1));
+            let refused = self.in_vain.entry(page).or_insert(InVain {
+                at: now,
+                times: 0,
+                answered: 0,
+            });
+            refused.at = now;
+            refused.times = refused.times.saturating_add(1);
         }
     }
 
     /// Whether sending a refused request for `page` again may help.
     pub fn repeats_help(&self, now: Instant, page: Page) -> bool {
         !self.closed(page)
-            && (self.in_vain.get(&page)).is_none_or(|(at, times)| {
-                *times < IN_VAIN_AT_MOST || now.duration_since(*at) > IN_VAIN_FOR
-            })
+            && (self.in_vain.get(&page))
+                .is_none_or(|v| v.times < IN_VAIN_AT_MOST || now.duration_since(v.at) > IN_VAIN_FOR)
     }
 
     pub fn closed(&self, page: Page) -> bool {
@@ -811,11 +864,15 @@ impl PoolState {
         };
         let throttled = self.options().backs_off_on(status);
         let (whole_pool, closed) = {
+            let now = Instant::now();
             let mut pages = self.pages();
-            (
-                pages.observe(Instant::now(), page, throttled),
-                pages.closed(page),
-            )
+            if let Some(wait) = throttled
+                .then(|| crate::steady::retry_after(resp))
+                .flatten()
+            {
+                pages.asked_to_wait(now, page, wait);
+            }
+            (pages.observe(now, page, throttled), pages.closed(page))
         };
         if !throttled {
             self.page_answered.notify_all();
@@ -974,6 +1031,19 @@ pub(crate) fn repeats_help(shared: &crate::net::Shared, host: &str, port: u16, r
         && pool
             .pages()
             .repeats_help(Instant::now(), Page::of(host, port, raw))
+}
+
+/// Whether the page `raw` asks for answers requests though its `Retry-After`
+/// asked for none.
+pub(crate) fn answers_anyway(
+    shared: &crate::net::Shared,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> bool {
+    run_pool_state(shared)
+        .pages()
+        .answers_anyway(Page::of(host, port, raw))
 }
 
 /// Record whether `raw`, refused with 429 and repeated, was answered at last.
@@ -1355,6 +1425,64 @@ mod tests {
         assert!(!limits.repeats_help(later, page));
         limits.repeated(later, page, true);
         assert!(limits.repeats_help(later, page));
+    }
+
+    /// #2207: a locked account is refused at any pace, and the page answers
+    /// for the others meanwhile.
+    #[test]
+    fn a_page_that_refuses_by_content_is_not_slowed() {
+        let page = Page::of("lab", 80, b"POST /otp HTTP/1.1\r\n");
+        let t = Instant::now();
+        let refused_in_vain = |answers: u32| {
+            let mut limits = PageLimits::default();
+            for n in 0..IN_VAIN_AT_MOST {
+                limits.repeated(t, page, false);
+                if n < answers {
+                    limits.observe(t, page, false);
+                }
+            }
+            limits
+        };
+        // A limit on requests per second: nothing gets through meanwhile.
+        let mut limits = refused_in_vain(1);
+        limits.observe(t, page, true);
+        assert_eq!(limits.take_turn(t, page), THROTTLE_DELAY);
+
+        let mut limits = refused_in_vain(IN_VAIN_AT_MOST);
+        for n in 1..=CLOSED_AFTER {
+            let slow = limits.observe(t, page, true);
+            assert_eq!(slow, n == CLOSED_AFTER, "{n}");
+            // Refusals only, in the end: back to the slow pace.
+            let wait = limits.take_turn(t, page);
+            assert_eq!(wait.is_zero(), n < CLOSED_AFTER, "{n}");
+        }
+        limits.observe(t, page, false);
+        limits.observe(t, page, true);
+        assert!(limits.take_turn(t, page).is_zero());
+        // Looked at anew after a while.
+        let later = t + IN_VAIN_FOR + Duration::from_millis(1);
+        limits.observe(later, page, true);
+        assert_eq!(limits.take_turn(later, page), THROTTLE_DELAY);
+        assert!(limits.repeats_help(later, page));
+        // A repeated request that is answered: a limit on the pace after all.
+        limits.repeated(t, page, true);
+        limits.observe(t, page, true);
+        assert_eq!(limits.take_turn(t, page), THROTTLE_DELAY);
+    }
+
+    #[test]
+    fn a_page_that_answers_during_its_retry_after_is_noticed() {
+        let page = Page::of("lab", 80, b"POST /otp HTTP/1.1\r\n");
+        let t = Instant::now();
+        let mut limits = PageLimits::default();
+        limits.asked_to_wait(t, page, Duration::from_secs(60));
+        limits.observe(t, page, true);
+        assert!(!limits.answers_anyway(page));
+        limits.observe(t + Duration::from_secs(61), page, false);
+        assert!(!limits.answers_anyway(page), "it waited as asked");
+        limits.asked_to_wait(t, page, Duration::from_secs(600));
+        limits.observe(t + Duration::from_secs(61), page, false);
+        assert!(limits.answers_anyway(page));
     }
 
     #[test]
