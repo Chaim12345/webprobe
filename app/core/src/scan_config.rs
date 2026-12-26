@@ -45,9 +45,96 @@ pub struct CrawlLimits {
     pub max_locations: usize,
     pub robots: bool,
     pub sitemap: bool,
+    /// Wall-clock cap in minutes (0 = no cap); `crawl_limits.maximum_crawl_time`.
+    pub max_minutes: u32,
     /// Headless engine for the JavaScript crawl: "" = Chromium over CDP
     /// (the default), or "Lightpanda" / "Obscura" (headless::js_crawl).
     pub engine: String,
+}
+
+/// Burp's per-issue JSON entry (`scanner.issues_reported.selected_issues`
+/// items): a numeric type index, whether it is enabled, and the detection
+/// methods Burp names for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BurpIssueSelection {
+    pub type_index: u64,
+    pub enabled: bool,
+    pub detection_methods: Vec<String>,
+}
+
+/// One saved Burp scan configuration, either a BuiltInConfig from the
+/// shipped `resources/BuiltInConfigs` or a user's file. `supports_active`
+/// is the union of the issue types and audit group switches the file names;
+/// `supports_insertion` the union of its insertion-point switches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScanConfigFile {
+    pub name: String,
+    /// Burp's `scanner.issues_reported`, when the file names issues.
+    pub issues: Option<BurpIssuesReported>,
+    /// Burp's `scanner.audit_optimization.scan_speed`.
+    pub speed: Option<String>,
+    /// Burp's `scanner.audit_optimization.scan_accuracy`.
+    pub accuracy: Option<String>,
+    /// Burp's `scanner.insertion_point_types` and the named insertion
+    /// options, when the file names them.
+    pub insertion: Option<BurpInsertionOptions>,
+    /// Burp's `crawler.crawl_limits` and `crawl_optimization`, when present.
+    pub crawl: Option<BurpCrawlOptions>,
+    /// Settings of these sections WebProbe does not model yet, kept so a
+    /// file saved and re-imported keeps them (Burp's JSON is its text).
+    pub extra: serde_json::Value,
+}
+
+/// Burp's `scanner.issues_reported` section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BurpIssuesReported {
+    pub intrusive_active: bool,
+    pub light_active: bool,
+    pub medium_active: bool,
+    pub passive: bool,
+    pub javascript_analysis: bool,
+    pub select_individual: bool,
+    pub selected: Vec<BurpIssueSelection>,
+}
+
+/// Burp's `scanner.insertion_point_types` and the named insertion options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BurpInsertionOptions {
+    pub insert_url_params: bool,
+    pub insert_body_params: bool,
+    pub insert_cookies: bool,
+    pub insert_param_name: bool,
+    pub insert_http_headers: bool,
+    pub insert_entire_body: bool,
+    pub insert_url_path_folders: bool,
+    pub insert_url_path_filename: bool,
+    pub use_nested_insertion_points: bool,
+    pub max_insertion_points_per_base_request: Option<u32>,
+}
+
+/// Burp's `crawler.crawl_limits` and `crawl_optimization` sections.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BurpCrawlOptions {
+    pub max_minutes: Option<u32>,
+    pub max_locations: Option<u32>,
+    pub max_depth: Option<u32>,
+}
+
+impl Default for BurpInsertionOptions {
+    fn default() -> Self {
+        Self {
+            insert_url_params: true,
+            insert_body_params: true,
+            insert_cookies: true,
+            insert_param_name: false,
+            insert_http_headers: true,
+            insert_entire_body: false,
+            insert_url_path_folders: false,
+            insert_url_path_filename: false,
+            use_nested_insertion_points: true,
+            max_insertion_points_per_base_request: None,
+        }
+    }
 }
 
 impl Default for CrawlLimits {
