@@ -93,6 +93,8 @@ public class Stage3Extension implements BurpExtension {
         Integer runs = data.getInteger("runs");
         api.logging().logToOutput("runs before=" + runs + " child=" + (data.getChildObject("child") == null ? null : data.getChildObject("child").getStringList("names")));
         data.setInteger("runs", runs == null ? 1 : runs + 1);
+        // What the unloading handler saves must reach the project (#881).
+        api.extension().registerUnloadingHandler(() -> api.persistence().extensionData().setString("unloaded", "yes"));
         PersistedObject child = PersistedObject.persistedObject();
         PersistedList<String> names = PersistedList.persistedStringList();
         names.add("a");

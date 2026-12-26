@@ -435,6 +435,9 @@ impl eframe::App for App {
             |name| name == "project-save",
             std::time::Duration::from_secs(10),
         );
+        // Extensions unload before the save: what their unloading handlers
+        // keep goes into the project, as in Burp (#881).
+        webprobe_core::ext_host::unload_all(&self.shared);
         if should_save_on_exit(autosave_enabled(), self) {
             let _ = project_io::save_project(self, true);
         }

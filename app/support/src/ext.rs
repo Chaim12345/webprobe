@@ -265,6 +265,9 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// Replace the extension's saved data (a project was loaded).
     fn restore_data(&self, _data: &serde_json::Value) {}
+    /// Unload the extension: its unloading handlers run and it stops. What
+    /// it saved stays readable through [`ProxyHooks::extension_data`].
+    fn unload(&self) {}
 }
 
 /// When a proxied WebSocket message meets extension handlers, as in Burp:

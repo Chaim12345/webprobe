@@ -112,7 +112,29 @@ pub fn extension_key(e: &LoadedExtension) -> String {
         .unwrap_or_else(|| e.hooks.extension_name().to_string())
 }
 
+/// The app is closing: every extension unloads, all at once, so what its
+/// unloading handlers save (extensionData(), preferences) is in before the
+/// project is written, as when Burp exits (#881). The host lock is not held
+/// while they run: an unloading handler may call back into WebProbe.
+pub fn unload_all(shared: &crate::net::Shared) {
+    unload_hooks(&with_host(shared, |h| h.running_hooks()));
+}
+
+/// Unload these extensions in parallel and wait for all of them.
+pub fn unload_hooks(hooks: &[Arc<dyn ProxyHooks>]) {
+    std::thread::scope(|s| {
+        for h in hooks {
+            s.spawn(move || h.unload());
+        }
+    });
+}
+
 impl ExtensionHost {
+    /// The hooks of every loaded extension.
+    pub fn running_hooks(&self) -> Vec<Arc<dyn ProxyHooks>> {
+        self.extensions.iter().map(|e| e.hooks.clone()).collect()
+    }
+
     /// Every extension's data for the project file: the running ones' live
     /// data over what the project had.
     pub fn data_to_save(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
@@ -1363,6 +1385,12 @@ impl ProxyHooks for JavaSidecar {
 
     fn extension_data(&self) -> Option<serde_json::Value> {
         self.data.lock().clone()
+    }
+
+    fn unload(&self) {
+        if !self.dead.load(Ordering::Relaxed) {
+            JavaSidecar::unload(self);
+        }
     }
 
     fn scan_active(
@@ -5057,6 +5085,41 @@ mod tests {
             7
         );
         let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(prefs);
+    }
+
+    /// #881: what an unloading handler saves is in the project data once
+    /// the app unloads its extensions on exit.
+    #[test]
+    fn stage3_unloading_handler_data_is_saved() {
+        let prefs = std::env::temp_dir().join(format!(
+            "wp-prefs881-{}-{}",
+            std::process::id(),
+            webprobe_support::util::now_secs()
+        ));
+        let Some((sc, dir)) = stage3(None, &prefs) else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let source = webprobe_support::ext::Installed {
+            kind: webprobe_support::ext::Kind::Java,
+            source: dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mut host = ExtensionHost::default();
+        host.extensions.push(LoadedExtension {
+            enabled: true,
+            hooks: Arc::new(sc),
+            source: Some(source.clone()),
+            launch: Default::default(),
+        });
+        eventually(|| host.data_to_save().get(&source.source).filter(|d| d["Integer"]["runs"] == 1).cloned());
+        assert!(host.data_to_save()[&source.source].get("String").is_none());
+        unload_hooks(&host.running_hooks());
+        assert_eq!(host.data_to_save()[&source.source]["String"]["unloaded"], "yes");
+        // A second unload (the drop) is a no-op.
+        unload_hooks(&host.running_hooks());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(prefs);
     }
