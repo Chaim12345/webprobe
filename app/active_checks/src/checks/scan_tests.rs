@@ -1311,18 +1311,26 @@ fn sql_error_check_follows_burp_ze() {
             .database,
         "Generic"
     );
-    // Juice Shop's SQLite sink: no database signature, but a 500 page
-    // saying "Error" on odd quote counts (Burp: "general error message").
-    let sqlite = |p: &str| {
-        Some(if quotes(p) % 2 == 1 {
-            "HTTP/1.1 500 Internal Server Error\r\n\r\n<title>Error: SQLITE_ERROR: near \"'%'\": syntax error</title>".to_string()
-        } else {
-            "HTTP/1.1 200 OK\r\n\r\n{\"status\":\"success\",\"data\":[]}".to_string()
-        })
+    // No database signature, but a 500 page saying "Error" on odd quote
+    // counts (Burp: "general error message").
+    let failing = |message: &'static str| {
+        move |p: &str| {
+            Some(if quotes(p) % 2 == 1 {
+                format!("HTTP/1.1 500 Internal Server Error\r\n\r\n<title>{message}</title>")
+            } else {
+                "HTTP/1.1 200 OK\r\n\r\n{\"status\":\"success\",\"data\":[]}".to_string()
+            })
+        }
     };
     let base = "HTTP/1.1 200 OK\r\n\r\n{\"status\":\"success\",\"data\":[1]}";
-    let hit = run_sql_error_check("apple", base, ScanSpeed::Normal, sqlite).expect("general error");
+    let unnamed = failing("Error: the query failed");
+    let hit =
+        run_sql_error_check("apple", base, ScanSpeed::Normal, unnamed).expect("general error");
     assert_eq!((hit.database, hit.confirmed), ("General", true));
+    // Juice Shop's sink says which database it is.
+    let sqlite = failing("Error: SQLITE_ERROR: near \"'%'\": syntax error");
+    let hit = run_sql_error_check("apple", base, ScanSpeed::Normal, sqlite).expect("SQLite");
+    assert_eq!((hit.database, hit.confirmed), ("SQLite", true));
     // A page that always errors is not an injection.
     assert!(
         run_sql_error_check("apple", base, ScanSpeed::Normal, |_| Some(
