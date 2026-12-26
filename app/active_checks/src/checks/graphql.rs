@@ -1850,6 +1850,34 @@ impl PointCheck for TemplateInjection {
 /// Added to an XSS issue whose payload came back in another letter case.
 const OTHER_CASE: &str = " It came back in another letter case. Markup has no case; script in it has to be written without letters, or as character references in an event handler.";
 
+/// Why markup behind a NUL byte is shown at `point`: a check of the file name
+/// that ends there, or an error page about the byte that prints the value.
+fn nul_byte_reason(point: &str, original: &[u8], answer: Option<&[u8]>) -> String {
+    let is_error = |resp: &[u8]| crate::resource_pool::status_of(resp).is_some_and(|s| s >= 400);
+    if answer.is_some_and(is_error) && !is_error(original) {
+        format!(
+            "A NUL byte in the {point} makes the application answer with an error that prints the value."
+        )
+    } else {
+        format!(
+            "The {point} is reflected only when it holds an allowed file name, but the check stops at a NUL byte."
+        )
+    }
+}
+
+#[test]
+fn an_error_about_a_nul_byte_is_no_file_name_check() {
+    let (ok, bad): (&[u8], &[u8]) = (
+        b"HTTP/1.1 200 OK\r\n\r\n",
+        b"HTTP/2 400 Bad Request\r\n\r\n",
+    );
+    let reason = |original, answer| nul_byte_reason("img parameter", original, Some(answer));
+    assert!(reason(ok, bad).contains("answer with an error"));
+    assert!(reason(ok, ok).contains("the check stops at a NUL byte"));
+    // An error either way says nothing of the byte.
+    assert!(reason(bad, bad).contains("the check stops at a NUL byte"));
+}
+
 /// Reflected XSS, Burp's breakout engine (burp.Zi6p).
 pub struct ReflectedXss;
 
@@ -1940,8 +1968,12 @@ impl PointCheck for ReflectedXss {
                     &cx.entry,
                     ip,
                     format!(
-                        "The {} is reflected only when it holds an allowed file name, but the check stops at a NUL byte: payload {:?}, the original value followed by a NUL byte and markup, was reflected unencoded in reflection context {}.{}",
-                        ip.describe_short(false),
+                        "{} Payload {:?}, the original value followed by a NUL byte and markup, was reflected unencoded in reflection context {}.{}",
+                        nul_byte_reason(
+                            &ip.describe_short(false),
+                            &cx.baseline.raw,
+                            rec.last(&h.payload).and_then(|e| e.response).as_deref(),
+                        ),
                         h.payload,
                         h.context,
                         note.as_deref().unwrap_or("")
