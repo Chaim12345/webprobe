@@ -173,7 +173,7 @@ fn collaborator(domain: &str) -> Oob {
         .collect()
 }
 
-fn lookup(token: &str) -> webprobe_collab::collaborator::Interaction {
+pub(super) fn lookup(token: &str) -> webprobe_collab::collaborator::Interaction {
     webprobe_collab::collaborator::Interaction {
         id: 1,
         at: 0,

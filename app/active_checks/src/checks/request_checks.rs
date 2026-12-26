@@ -541,6 +541,8 @@ impl RequestCheck for XxeFileRead {
                 let sent = rec.since_last(&hit.payload);
                 evidence([sent.first().cloned(), sent.last().cloned()])
             })]);
+        } else {
+            xxe_collaborator::probe(cx, &entity);
         }
         cx.progress();
         cx.pace(50);
