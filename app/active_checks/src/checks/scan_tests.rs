@@ -3529,12 +3529,6 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "Firm",
         "/board",
     ),
-    (
-        "Active probe: value of parameter msg appears stored",
-        "medium",
-        "Firm",
-        "/board",
-    ),
     ("Cross-origin resource sharing", "info", "Certain", "/board"),
     ("Cross-origin resource sharing", "info", "Certain", "/go"),
     ("Cross-origin resource sharing", "info", "Certain", "/item"),
