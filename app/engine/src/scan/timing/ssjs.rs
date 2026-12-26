@@ -14,7 +14,7 @@ use std::time::Duration;
 /// A new canary. It stands where a name does: one that began with a digit
 /// would be an error in the syntax, and the code would never run.
 pub fn random_canary() -> String {
-    use crate::active_checks::{rnd_alnum, rnd_lower};
+    use crate::scan::active_checks::{rnd_alnum, rnd_lower};
     rnd_lower(1) + &rnd_alnum(4)
 }
 
