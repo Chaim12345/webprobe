@@ -398,7 +398,17 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
                 },
             )
         };
-        let probe = load(&[], true);
+        let mut probe = load(&[], true);
+        // Pages share a browser: one that ended took this page along, for
+        // whatever reason. The page gets one more load.
+        if let Ok(first) = &mut probe
+            && first.browser_lost
+            && !cx.stopped()
+            && let Ok(mut again) = load(&[], false)
+        {
+            again.hits.append(&mut first.hits);
+            *first = again;
+        }
         if let Err(e) = &probe {
             cx.shared
                 .scan

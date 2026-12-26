@@ -46,16 +46,24 @@ impl ScanDedup {
     }
 }
 
-/// Browsers allowed to run at once for DOM analysis in one scan run.
-pub const DOM_MAX_CONCURRENT_BROWSERS: usize = 2;
+/// Pages that DOM analysis watches at once in one scan run, on a machine with
+/// that many processor cores. They share a browser per host (#2197), and a
+/// page mostly waits while it is watched.
+pub const DOM_MAX_PAGES_AT_ONCE: usize = 8;
 /// Browser navigations allowed in one scan run. Each navigation takes
 /// seconds; the cap keeps dynamic analysis a bounded part of a scan.
-pub const DOM_MAX_PROBES_PER_RUN: usize = 100;
+pub const DOM_MAX_PROBES_PER_RUN: usize = 1000;
+
+fn dom_pages_at_once() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, usize::from)
+        .clamp(2, DOM_MAX_PAGES_AT_ONCE)
+}
 
 /// Per-run Chromium budget for dynamic DOM analysis. Fail-closed: when
 /// the navigation budget is spent, probes report no hits and spawn no
 /// browser. The concurrency cap makes a caller wait (checking the scan
-/// stop flag) until a browser slot frees up.
+/// stop flag) until another page is done.
 #[derive(Debug)]
 pub struct DomRunBudget {
     max_concurrent: usize,
@@ -70,7 +78,7 @@ pub struct DomRunBudget {
 
 impl Default for DomRunBudget {
     fn default() -> Self {
-        Self::with_limits(DOM_MAX_CONCURRENT_BROWSERS, DOM_MAX_PROBES_PER_RUN)
+        Self::with_limits(dom_pages_at_once(), DOM_MAX_PROBES_PER_RUN)
     }
 }
 
@@ -117,8 +125,8 @@ impl DomRunBudget {
             .store(max.max(spent).saturating_add(n), Ordering::SeqCst);
     }
 
-    /// A browser slot, waiting (in bounded slices so a scan stop is seen)
-    /// while `max_concurrent` browsers are already running. `stopped` is
+    /// A page's slot, waiting (in bounded slices so a scan stop is seen)
+    /// while `max_concurrent` pages are being watched. `stopped` is
     /// the scan's stop flag; None means give up without spawning.
     pub fn acquire_browser(&self, stopped: &dyn Fn() -> bool) -> Option<DomBrowserPermit<'_>> {
         let mut slots = self.slots.lock();
