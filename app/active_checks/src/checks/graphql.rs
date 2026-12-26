@@ -1062,13 +1062,18 @@ impl PointCheck for LightProbes {
         false
     }
     fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun) {
-        let (idx, ip) = (pt.idx, pt.ip);
+        let ip = pt.ip;
         if cx.stopped() {
             return;
         }
-        let dom_canary = format!("wb{idx:03}dom");
-        st.stored_markers
-            .push((ip.name.clone(), dom_canary.clone()));
+        // A value of its own: a page that shows what another page stored
+        // must not look like this parameter's.
+        let dom_canary = format!("wb{}dom", random_alnum(6));
+        st.stored_markers.push(StoredMarker {
+            parameter: ip.name.clone(),
+            point: ip.describe_short(false),
+            marker: dom_canary.clone(),
+        });
         let new_req = inject_payload(&cx.req, ip, &format!("{}{dom_canary}", ip.value));
         if let Some(resp) = cx.send(new_req.as_bytes()) {
             let rp = util::parse_http(&resp);
@@ -3471,8 +3476,17 @@ impl PointCheck for StoredEcho {
             let rbody = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);
             let ev = ScanEvidence::new(re_req.as_bytes(), Some(&resp[..]));
             let mut issues = Vec::new();
-            for (pname, marker) in &st.stored_markers {
-                if let Some(kind) = stored_echo_hit(&rbody, marker) {
+            for stored in &st.stored_markers {
+                let StoredMarker {
+                    parameter: pname,
+                    point,
+                    marker,
+                } = stored;
+                // Shown once, a marker is shown to every later point too.
+                if let Some(kind) = stored_echo_hit(&rbody, marker)
+                    && st.reported_markers.lock().insert(marker.clone())
+                {
+                    let sent_in = util::html_encode(point);
                     let (sev, title, detail) = match kind {
                         // Only plain canaries are tracked here: one
                         // inside a script tag is a stored DOM context,
@@ -3484,18 +3498,21 @@ impl PointCheck for StoredEcho {
                                 "Active probe: stored DOM-based cross-site scripting via parameter {pname}"
                             ),
                             format!(
-                                "Canary {marker} injected earlier is now reflected into script data or an attribute value of the original URL's response."
+                                "Canary {marker}, sent in the {sent_in}, is now reflected into script data or an attribute value of the original URL's response."
                             ),
                         ),
                         _ => (
                             "medium",
                             format!("Active probe: value of parameter {pname} appears stored"),
                             format!(
-                                "Marker {marker} injected earlier shows up in a later response to the original URL (STORED_INPUT)."
+                                "Marker {marker}, sent in the {sent_in}, shows up in a later response to the original URL."
                             ),
                         ),
                     };
-                    issues.push(mk(sev, &title, &cx.entry, detail).with_evidence(vec![ev.clone()]));
+                    let mut issue =
+                        mk(sev, &title, &cx.entry, detail).with_evidence(vec![ev.clone()]);
+                    issue.insertion_point = point.clone();
+                    issues.push(issue);
                 }
             }
             cx.report(issues);

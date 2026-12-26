@@ -6514,7 +6514,7 @@ fn request_smuggling_check_does_not_take_a_closed_connection_for_a_hang() {
     );
 }
 
-/// A gRPC lab over TLS + HTTP/2 (one stream per connection), like
+/// A gRPC lab over TLS + HTTP/2 (any number of streams on a connection), like
 /// `qa/grpc-scan-2026-12-11/grpclab.go`: `POST /shop.Orders/Find` takes a
 /// message whose field 1 goes into a query (an odd number of quotes is
 /// MySQL's syntax error, sent trailers-only in a percent-encoded
@@ -6554,12 +6554,14 @@ fn grpc_sql_lab_with(drop_confirms: Option<std::sync::Arc<std::sync::atomic::Ato
                 let _ = write_frame(&mut out, FRAME_SETTINGS, 0, 0, &[]);
                 let _ = tls.write_all(&out);
                 let _ = tls.flush();
-                let (mut buf, mut body) = (Vec::new(), Vec::new());
+                let mut buf = Vec::new();
                 let mut chunk = [0u8; 8192];
-                let mut sid = 1;
-                let mut ended = false;
-                while !ended {
-                    match parse_frame(&buf, 1 << 20) {
+                // The messages under way, by stream; the encoder's table is
+                // the connection's.
+                let mut bodies = std::collections::HashMap::<u32, Vec<u8>>::new();
+                let mut enc = hpack::Encoder::new();
+                loop {
+                    let sid = match parse_frame(&buf, 1 << 20) {
                         Ok(Some((f, used))) => {
                             buf.drain(..used);
                             match f.ty {
@@ -6568,87 +6570,91 @@ fn grpc_sql_lab_with(drop_confirms: Option<std::sync::Arc<std::sync::atomic::Ato
                                     let _ = write_frame(&mut ack, FRAME_SETTINGS, FLAG_ACK, 0, &[]);
                                     let _ = tls.write_all(&ack);
                                     let _ = tls.flush();
+                                    continue;
                                 }
-                                FRAME_HEADERS | FRAME_CONTINUATION => {
-                                    sid = f.stream;
-                                    ended = f.flags & FLAG_END_STREAM != 0;
-                                }
+                                FRAME_HEADERS if f.flags & FLAG_END_STREAM != 0 => f.stream,
                                 FRAME_DATA => {
-                                    body.extend_from_slice(
+                                    bodies.entry(f.stream).or_default().extend_from_slice(
                                         data_payload(f.flags, &f.payload).unwrap_or_default(),
                                     );
-                                    ended = f.flags & FLAG_END_STREAM != 0;
+                                    if f.flags & FLAG_END_STREAM == 0 {
+                                        continue;
+                                    }
+                                    f.stream
                                 }
-                                _ => {}
+                                _ => continue,
                             }
                         }
                         Ok(None) => match tls.read(&mut chunk) {
-                            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                            Ok(n) if n > 0 => {
+                                buf.extend_from_slice(&chunk[..n]);
+                                continue;
+                            }
                             _ => return,
                         },
                         Err(_) => return,
+                    };
+                    let body = bodies.remove(&sid).unwrap_or_default();
+                    let fields = if body.len() > 5 {
+                        webprobe_support::grpc::text_fields(&body[5..])
+                    } else {
+                        Vec::new()
+                    };
+                    let field1 = fields
+                        .iter()
+                        .find(|f| f.name == "1")
+                        .map(|f| f.value.clone())
+                        .unwrap_or_default();
+                    if let Some(seen) = &drop_confirms
+                        && field1.ends_with("''")
+                        && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                    {
+                        return;
                     }
+                    let mut out = Vec::new();
+                    if field1.matches('\'').count() % 2 == 1 {
+                        let message = "You%20have%20an%20error%20in%20your%20SQL%20syntax%3B%20check%20the%20manual%20that%20corresponds%20to%20your%20MySQL%20server%20version";
+                        let block = enc.encode(vec![
+                            (b":status".as_slice(), b"200".as_slice()),
+                            (b"content-type".as_slice(), b"application/grpc".as_slice()),
+                            (b"grpc-status".as_slice(), b"2".as_slice()),
+                            (b"grpc-message".as_slice(), message.as_bytes()),
+                        ]);
+                        let _ = write_frame(
+                            &mut out,
+                            FRAME_HEADERS,
+                            FLAG_END_HEADERS | FLAG_END_STREAM,
+                            sid,
+                            &block,
+                        );
+                    } else {
+                        let head = enc.encode(vec![
+                            (b":status".as_slice(), b"200".as_slice()),
+                            (b"content-type".as_slice(), b"application/grpc".as_slice()),
+                        ]);
+                        let _ = write_frame(&mut out, FRAME_HEADERS, FLAG_END_HEADERS, sid, &head);
+                        let mut reply = vec![0x0a, 2];
+                        reply.extend_from_slice(b"ok");
+                        let _ = write_frame(
+                            &mut out,
+                            FRAME_DATA,
+                            0,
+                            sid,
+                            &webprobe_support::grpc::frame_message(&reply),
+                        );
+                        let trailers =
+                            enc.encode(vec![(b"grpc-status".as_slice(), b"0".as_slice())]);
+                        let _ = write_frame(
+                            &mut out,
+                            FRAME_HEADERS,
+                            FLAG_END_HEADERS | FLAG_END_STREAM,
+                            sid,
+                            &trailers,
+                        );
+                    }
+                    let _ = tls.write_all(&out);
+                    let _ = tls.flush();
                 }
-                let fields = if body.len() > 5 {
-                    webprobe_support::grpc::text_fields(&body[5..])
-                } else {
-                    Vec::new()
-                };
-                let field1 = fields
-                    .iter()
-                    .find(|f| f.name == "1")
-                    .map(|f| f.value.clone())
-                    .unwrap_or_default();
-                if let Some(seen) = &drop_confirms
-                    && field1.ends_with("''")
-                    && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
-                {
-                    return;
-                }
-                let mut enc = hpack::Encoder::new();
-                let mut out = Vec::new();
-                if field1.matches('\'').count() % 2 == 1 {
-                    let message = "You%20have%20an%20error%20in%20your%20SQL%20syntax%3B%20check%20the%20manual%20that%20corresponds%20to%20your%20MySQL%20server%20version";
-                    let block = enc.encode(vec![
-                        (b":status".as_slice(), b"200".as_slice()),
-                        (b"content-type".as_slice(), b"application/grpc".as_slice()),
-                        (b"grpc-status".as_slice(), b"2".as_slice()),
-                        (b"grpc-message".as_slice(), message.as_bytes()),
-                    ]);
-                    let _ = write_frame(
-                        &mut out,
-                        FRAME_HEADERS,
-                        FLAG_END_HEADERS | FLAG_END_STREAM,
-                        sid,
-                        &block,
-                    );
-                } else {
-                    let head = enc.encode(vec![
-                        (b":status".as_slice(), b"200".as_slice()),
-                        (b"content-type".as_slice(), b"application/grpc".as_slice()),
-                    ]);
-                    let _ = write_frame(&mut out, FRAME_HEADERS, FLAG_END_HEADERS, sid, &head);
-                    let mut reply = vec![0x0a, 2];
-                    reply.extend_from_slice(b"ok");
-                    let _ = write_frame(
-                        &mut out,
-                        FRAME_DATA,
-                        0,
-                        sid,
-                        &webprobe_support::grpc::frame_message(&reply),
-                    );
-                    let trailers = enc.encode(vec![(b"grpc-status".as_slice(), b"0".as_slice())]);
-                    let _ = write_frame(
-                        &mut out,
-                        FRAME_HEADERS,
-                        FLAG_END_HEADERS | FLAG_END_STREAM,
-                        sid,
-                        &trailers,
-                    );
-                }
-                let _ = tls.write_all(&out);
-                let _ = tls.flush();
-                let _ = tls.read(&mut chunk);
             });
         }
     });

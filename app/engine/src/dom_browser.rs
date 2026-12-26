@@ -95,7 +95,13 @@ impl DomBrowser {
         {
             return Ok(browser);
         }
-        let browser = Arc::new(Self::start(shared, bin, host)?);
+        // Another program can take the free port before the browser listens
+        // on it: such a browser never answers, one on another port does.
+        let started = match Self::start(shared, bin, host) {
+            Err(DomProbeError::NoEndpoint) => Self::start(shared, bin, host),
+            started => started,
+        };
+        let browser = Arc::new(started?);
         browsers.insert(key, Arc::downgrade(&browser));
         Ok(browser)
     }

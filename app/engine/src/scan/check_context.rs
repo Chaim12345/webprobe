@@ -585,13 +585,26 @@ impl ScanCtx {
     }
 }
 
+/// A value sent at an insertion point, looked for in later responses.
+#[derive(Clone)]
+pub struct StoredMarker {
+    /// The parameter's name; empty when the point has none.
+    pub parameter: String,
+    /// The insertion point as findings name it.
+    pub point: String,
+    pub marker: String,
+}
+
 /// Scan-wide state that checks share across insertion points.
 #[derive(Default, Clone)]
 pub struct ScanState {
     /// Markers injected so far, for the stored-echo pass: a marker that
     /// survives into a later response was persisted server-side
     /// (STORED_INPUT / STORED_XSS / STORED_DOM).
-    pub stored_markers: Vec<(String, String)>,
+    pub stored_markers: Vec<StoredMarker>,
+    /// The markers a finding was made for, shared by the points of the item.
+    pub reported_markers:
+        std::sync::Arc<webprobe_support::sync::Mutex<std::collections::HashSet<String>>>,
     /// Collaborator payloads already embedded (each slot is used once).
     pub oob_used: Vec<usize>,
 }

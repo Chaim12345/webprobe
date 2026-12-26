@@ -22,3 +22,6 @@ A comparison with Burp, page by page, showed these (#2183):
 - Of several start URLs that differ only in their parameter values, each one
   that gets a different kind of answer (another status or content type) is
   audited, and not only the first.
+- **Active probe: value of parameter ... appears stored** names the parameter
+  that stored the value, once. A page that showed what another page had stored
+  was reported for a parameter of its own, and again for each later one.

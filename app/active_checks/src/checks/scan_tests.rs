@@ -3508,21 +3508,7 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "Firm",
         "/xml",
     ),
-    // Once per later point of /board (msg, the URL parameter name,
-    // Referer, filename): the stored-echo pass re-reports surviving
-    // markers after every point.
-    (
-        "Active probe: value of parameter msg appears stored",
-        "medium",
-        "Firm",
-        "/board",
-    ),
-    (
-        "Active probe: value of parameter msg appears stored",
-        "medium",
-        "Firm",
-        "/board",
-    ),
+    // Once, though /board shows the marker to every later point too.
     (
         "Active probe: value of parameter msg appears stored",
         "medium",
@@ -5958,6 +5944,44 @@ fn stage_a4_finds_stored_suspicious_input_transformation() {
     );
     assert_eq!(h.evidence.len(), 2, "injection and retrieval exchanges");
     assert!(run("/list").is_empty(), "a page that only shows the input");
+}
+
+/// A page that shows what another page stored is not blamed on a parameter
+/// of its own.
+#[test]
+fn a_value_stored_by_another_page_is_not_this_parameters() {
+    crate::test_checks();
+    let (port, _) = guestbook(false);
+    let shared = Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if !["active.light-probes", "active.stored-echo"].contains(&id) {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let audit = |method: &str, path: &str, body: &str| {
+        let entry = guestbook_entry(port, method, path, body);
+        crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(60) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+    };
+    audit("POST", "/comment", "c=hi");
+    audit("GET", "/list?page=1", "");
+    let stored: Vec<_> = shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| i.name.contains("stored"))
+        .map(|i| (i.path.clone(), i.name.clone(), i.insertion_point.clone()))
+        .collect();
+    assert!(
+        stored.iter().all(|(path, ..)| path != "/list"),
+        "{stored:?}"
+    );
 }
 
 /// Dashboard task cards count their own findings: an issue reported while a
