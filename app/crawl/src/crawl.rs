@@ -32,17 +32,68 @@ pub fn robots_paths(body: &str) -> Vec<String> {
     out
 }
 
-/// `<loc>` URLs of a sitemap document.
+/// The URLs a sitemap names: in `<loc>` and `<link>` (as text or `href`) of
+/// an XML one, or one to a line of a plain text one.
 pub fn sitemap_locs(body: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = body;
-    while let Some(a) = rest.find("<loc>") {
-        let after = &rest[a + 5..];
-        let Some(b) = after.find("</loc>") else { break };
-        out.push(after[..b].trim().to_string());
-        rest = &after[b + 6..];
+    let text = body.trim_start_matches('\u{feff}').trim_start();
+    if !text.starts_with('<') {
+        return (text.lines().map(str::trim))
+            .filter(|l| l.starts_with("http://") || l.starts_with("https://"))
+            .filter(|l| !l.contains(char::is_whitespace))
+            .map(str::to_string)
+            .collect();
     }
+    // A page an application serves for any address is no sitemap.
+    if text.to_ascii_lowercase().contains("<html") {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for tag in text.split('<').skip(1) {
+        let Some((head, after)) = tag.split_once('>') else {
+            continue;
+        };
+        let name = head
+            .split([' ', '\t', '\r', '\n', '/'])
+            .next()
+            .unwrap_or("");
+        let local = name.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+        if local != "loc" && local != "link" {
+            continue;
+        }
+        if local == "link"
+            && let Some(href) = head.split_once("href=").map(|(_, v)| v)
+            && let Some(quote) = href.chars().next().filter(|c| *c == '"' || *c == '\'')
+            && let Some((value, _)) = href[1..].split_once(quote)
+        {
+            out.push(xml_text(value));
+        }
+        let inside = if after.trim().is_empty() {
+            // The text may be a CDATA section, which the split above cut off.
+            let at = tag.as_ptr() as usize - text.as_ptr() as usize + tag.len();
+            text[at..]
+                .strip_prefix("<![CDATA[")
+                .and_then(|c| c.split_once("]]>"))
+                .map_or("", |c| c.0)
+                .to_string()
+        } else {
+            xml_text(after)
+        };
+        if !inside.trim().is_empty() {
+            out.push(inside.trim().to_string());
+        }
+    }
+    out.dedup();
     out
+}
+
+/// XML character data with its predefined entities read.
+fn xml_text(s: &str) -> String {
+    s.trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 /// A crawl location: the path plus the sorted query parameter names (Burp
@@ -810,6 +861,21 @@ mod tests {
             ),
             ["/y"]
         );
+    }
+
+    #[test]
+    fn a_sitemap_is_read_in_the_forms_it_comes_in() {
+        let xml = "<?xml version=\"1.0\"?><urlset><url><loc>http://s/a?x=1&amp;y=2</loc>\
+            <xhtml:link rel=\"alternate\" href=\"http://s/de/a\"/></url>\
+            <url><loc><![CDATA[http://s/c?p=1&q=2]]></loc></url></urlset>";
+        assert_eq!(
+            sitemap_locs(xml),
+            ["http://s/a?x=1&y=2", "http://s/de/a", "http://s/c?p=1&q=2"]
+        );
+        let text = "http://s/one\r\nnot a url\nhttps://s/two\n";
+        assert_eq!(sitemap_locs(text), ["http://s/one", "https://s/two"]);
+        let page = "<!doctype html><html><head><link href=\"/a.css\"></head></html>";
+        assert!(sitemap_locs(page).is_empty());
     }
 
     #[test]
