@@ -163,7 +163,7 @@ fn live_audit() -> TaskConfiguration {
     }
 }
 
-/// The sub-tabs every Dashboard task has.
+/// The sub-tabs of an audit task. Burp's live passive crawl has Summary only.
 const TASK_TABS: [&str; 6] = [
     "Summary",
     "Audit items",
@@ -173,18 +173,14 @@ const TASK_TABS: [&str; 6] = [
     "Audit log",
 ];
 
-/// The live crawl card's own sub-tab (Burp's "Live crawl view"), after the
-/// shared ones.
-pub const LIVE_CRAWL_TAB: usize = TASK_TABS.len();
-
-/// The sub-tabs of the selected task: the live crawl card (0) adds its
-/// view of what the crawl found.
+/// The sub-tabs of the selected task (#1324, PR 1): the live crawl has only
+/// Summary; audit tasks have the six audit tabs.
 pub fn task_tabs(card: usize) -> Vec<&'static str> {
-    let mut tabs = TASK_TABS.to_vec();
     if card == 0 {
-        tabs.push("Live crawl view");
+        vec!["Summary"]
+    } else {
+        TASK_TABS.to_vec()
     }
-    tabs
 }
 
 /// The sub-tab to show for `card`: a tab that card does not have (the live
@@ -200,49 +196,83 @@ pub fn task_sub(card: usize, sub: usize) -> usize {
 pub struct LiveCrawlStamp {
     pub history_rows: usize,
     pub history_last: u64,
+    pub history_edits: u64,
     pub links: usize,
 }
 
-/// One location the live passive crawl found.
+/// One row in the live crawl's "Items added to site map" table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveCrawlRow {
     pub origin: String,
     pub path: String,
     /// A request for it is in the proxy history.
     pub requested: bool,
+    pub method: String,
+    pub status: String,
+    pub mime: String,
 }
 
-/// The live crawl's locations in order (by origin, then path), each marked
-/// with whether it has been requested since.
+/// The live crawl's site-map items in order (by origin, then path). Proxy
+/// history supplies the response metadata; links found in responses remain
+/// as unrequested rows until they are requested. Multiple exchanges for one
+/// location collapse into its latest row.
 pub fn live_crawl_rows(
     links: &std::collections::BTreeSet<(String, String)>,
-    requested: &std::collections::HashSet<(String, String)>,
+    history: &[net::HistEntry],
 ) -> Vec<LiveCrawlRow> {
-    links
+    let mut rows: std::collections::BTreeMap<(String, String), LiveCrawlRow> = links
         .iter()
-        .map(|link| LiveCrawlRow {
-            origin: link.0.clone(),
-            path: link.1.clone(),
-            requested: requested.contains(link),
+        .map(|link| {
+            (
+                link.clone(),
+                LiveCrawlRow {
+                    origin: link.0.clone(),
+                    path: link.1.clone(),
+                    requested: false,
+                    method: String::new(),
+                    status: String::new(),
+                    mime: String::new(),
+                },
+            )
         })
-        .collect()
+        .collect();
+    for entry in history {
+        let key = (net::history_host(entry), entry.path.clone());
+        rows.insert(
+            key.clone(),
+            LiveCrawlRow {
+                origin: key.0,
+                path: key.1,
+                requested: true,
+                method: entry.method.clone(),
+                status: entry.status.clone(),
+                mime: crate::history_filter::HistoryFilter::burp_mime_of(entry).to_string(),
+            },
+        );
+    }
+    rows.into_values().collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// UI-DB-03: only the live crawl card has the Live crawl view, and its
-    /// rows say which found locations were requested since.
+    /// #1324 PR 1: the live crawl has only Summary; audit tasks keep all six.
     #[test]
-    fn the_live_crawl_card_has_its_own_view() {
-        assert_eq!(task_tabs(0).last(), Some(&"Live crawl view"));
-        assert_eq!(task_tabs(0).len(), LIVE_CRAWL_TAB + 1);
-        assert_eq!(task_tabs(1).len(), LIVE_CRAWL_TAB);
-        assert_eq!(task_sub(0, LIVE_CRAWL_TAB), LIVE_CRAWL_TAB);
-        assert_eq!(task_sub(1, LIVE_CRAWL_TAB), 0, "another task shows Summary");
+    fn only_audit_tasks_have_the_audit_tabs() {
+        assert_eq!(task_tabs(0), vec!["Summary"]);
+        assert_eq!(task_tabs(1).len(), 6);
+        assert_eq!(task_sub(0, 0), 0);
+        assert_eq!(
+            task_sub(0, 1),
+            0,
+            "an old tab selection falls back to Summary"
+        );
         assert_eq!(task_sub(1004, 3), 3);
+    }
 
+    #[test]
+    fn crawl_summary_combines_unrequested_links_and_response_metadata() {
         let link = |o: &str, p: &str| (o.to_string(), p.to_string());
         let links: std::collections::BTreeSet<_> = [
             link("https://b.test", "/z"),
@@ -250,18 +280,40 @@ mod tests {
             link("https://a.test", "/about"),
         ]
         .into();
-        let requested: std::collections::HashSet<_> = [link("https://a.test", "/login")].into();
-        let rows = live_crawl_rows(&links, &requested);
-        let shown: Vec<(&str, &str, bool)> = rows
+        let history = vec![net::HistEntry {
+            id: 1,
+            host: "a.test".into(),
+            https: true,
+            path: "/login".into(),
+            method: "POST".into(),
+            status: "200".into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nok"
+                    .to_vec()
+                    .into(),
+            ),
+            ..Default::default()
+        }];
+        let rows = live_crawl_rows(&links, &history);
+        let shown: Vec<(&str, &str, bool, &str, &str, &str)> = rows
             .iter()
-            .map(|r| (r.origin.as_str(), r.path.as_str(), r.requested))
+            .map(|r| {
+                (
+                    r.origin.as_str(),
+                    r.path.as_str(),
+                    r.requested,
+                    r.method.as_str(),
+                    r.status.as_str(),
+                    r.mime.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             shown,
             vec![
-                ("https://a.test", "/about", false),
-                ("https://a.test", "/login", true),
-                ("https://b.test", "/z", false),
+                ("https://a.test", "/about", false, "", "", ""),
+                ("https://a.test", "/login", true, "POST", "200", "HTML"),
+                ("https://b.test", "/z", false, "", "", ""),
             ]
         );
     }

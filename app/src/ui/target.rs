@@ -597,8 +597,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    // The live crawl card adds "Live crawl view" (UI-DB-03);
-                    // another task falls back to Summary.
+                    // The live crawl has only Summary (#1324); an old tab
+                    // selection from before that change falls back to it.
                     app.dash.sub = crate::dash_view::task_sub(app.dash.task, app.dash.sub);
                     if let Some(v) = crate::msgpane::underline_tabs(
                         ui,
@@ -779,7 +779,6 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 }
                             });
                     }
-                    crate::dash_view::LIVE_CRAWL_TAB => live_crawl_view(app, ui),
                     _ => logger_view(app, ui),
                 }
             });
@@ -925,100 +924,41 @@ pub(crate) fn exclude_prefixes(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Dashboard > live crawl task > "Live crawl view" (UI-DB-03): the
-/// locations the live passive crawl found in proxied responses, and which
-/// of them have been requested since.
-fn live_crawl_view(app: &mut App, ui: &mut Ui) {
-    // The rows are rebuilt only when the history or the links changed: a
-    // frame does not walk the history (and hold its lock) for nothing.
+/// Rows for the live crawl's Summary > "Items added to site map" panel.
+/// They are rebuilt only when the history, an edit, or the links change.
+fn crawl_summary_rows(
+    app: &App,
+    ui: &mut Ui,
+) -> std::sync::Arc<Vec<crate::dash_view::LiveCrawlRow>> {
     type Cache = (
         crate::dash_view::LiveCrawlStamp,
         std::sync::Arc<Vec<crate::dash_view::LiveCrawlRow>>,
     );
-    let cache_id = egui::Id::unique("dash_live_crawl_rows");
+    let cache_id = egui::Id::unique("dash_crawl_summary_rows");
     let stamp = crate::dash_view::LiveCrawlStamp {
         history_rows: app.shared.history.len(),
         history_last: app.shared.history.max_id(),
+        history_edits: app.shared.history.edits(),
         links: app.shared.crawl.links.lock().len(),
     };
-    let cached: Option<Cache> = ui.data_mut(|d| d.get_temp(cache_id));
-    let rows = match cached {
-        Some((at, rows)) if at == stamp => rows,
-        _ => {
-            let links = app.shared.crawl.links.lock().clone();
-            // No links: nothing to look up in the history.
-            let requested: std::collections::HashSet<(String, String)> = if links.is_empty() {
-                Default::default()
-            } else {
-                app.shared.history.with_rows(|h| {
-                    h.iter()
-                        .map(|e| (history_host(e), e.path.clone()))
-                        .filter(|key| links.contains(key))
-                        .collect()
-                })
-            };
-            let rows = std::sync::Arc::new(crate::dash_view::live_crawl_rows(&links, &requested));
-            ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
-            rows
-        }
-    };
-    let capturing = app.shared.crawl.capture.load(Ordering::SeqCst);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new(format!(
-                "{} location(s) found by the live crawl, {} requested since. Capturing is {}.",
-                rows.len(),
-                rows.iter().filter(|r| r.requested).count(),
-                if capturing { "on" } else { "off" }
-            ))
-            .size(12.5)
-            .color(theme::ink_dim()),
-        );
-    });
-    ui.add_space(6.0);
-    let cols = [
-        table::Column::new("Host", 260.0),
-        table::Column::new("URL", 460.0),
-        table::Column::new("Requested", 90.0),
-    ];
-    let mut st = table::TableState::default();
-    let h = ui.available_height();
-    table::table_body(
-        ui,
-        "dash_live_crawl",
-        &cols,
-        &rows,
-        &mut st,
-        19.0,
-        h,
-        &mut |r, ui| {
-            table::cells(
-                ui,
-                &cols,
-                &table::TableState::default(),
-                19.0,
-                &[
-                    (0, r.origin.clone(), None),
-                    (1, r.path.clone(), None),
-                    (
-                        2,
-                        if r.requested {
-                            theme::icon::CHECK.to_string()
-                        } else {
-                            String::new()
-                        },
-                        None,
-                    ),
-                ],
-            );
-        },
-    );
+    if let Some((at, rows)) = ui.data_mut(|d| d.get_temp::<Cache>(cache_id))
+        && at == stamp
+    {
+        return rows;
+    }
+    let links = app.shared.crawl.links.lock().clone();
+    let rows = std::sync::Arc::new(crate::dash_view::live_crawl_rows(
+        &links,
+        &app.shared.history.snapshot(),
+    ));
+    ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
+    rows
 }
 
 /// Dashboard > Summary: "Most serious vulnerabilities found" plus the Task
 /// configuration / progress / log cards.
 pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::scan::ScanIssue]) {
+    let crawl_rows = (app.dash.task == 0).then(|| crawl_summary_rows(app, ui));
     // A card header may carry Burp's right-hand link ("View all", "View
     // configuration", #1207); the call returns whether it was clicked.
     let card = |ui: &mut Ui,
@@ -1056,6 +996,56 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
         .size(egui_extras::Size::remainder())
         .horizontal(|mut strip| {
             strip.cell(|ui| {
+                if app.dash.task == 0 {
+                    let rows = crawl_rows.as_ref().expect("crawl rows are built for the crawl card");
+                    let view_map = card(ui, "Items added to site map", theme::icon::TREE_STRUCTURE, Some("View site map"), &mut |ui| {
+                        if rows.is_empty() {
+                            ui.add_space(60.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("No items to show").strong().size(16.0).color(theme::ink()));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Items found in the crawl will display here.").size(12.5).color(theme::ink_dim()));
+                            });
+                            return;
+                        }
+                        let cols = [
+                            table::Column::new("Host", 105.0),
+                            table::Column::new("Method", 50.0),
+                            table::Column::new("URL", 145.0),
+                            table::Column::new("Status code", 70.0),
+                            table::Column::new("MIME type", 65.0),
+                        ];
+                        let mut st = table::TableState::default();
+                        table::table_body(
+                            ui,
+                            "dash_crawl_summary",
+                            &cols,
+                            rows.as_slice(),
+                            &mut st,
+                            19.0,
+                            (ui.available_height() - 20.0).max(200.0),
+                            &mut |row, ui| {
+                                table::cells(
+                                    ui,
+                                    &cols,
+                                    &table::TableState::default(),
+                                    19.0,
+                                    &[
+                                        (0, row.origin.clone(), None),
+                                        (1, row.method.clone(), None),
+                                        (2, row.path.clone(), None),
+                                        (3, row.status.clone(), None),
+                                        (4, row.mime.clone(), None),
+                                    ],
+                                );
+                            },
+                        );
+                    });
+                    if view_map {
+                        app.tab = Tab::Target;
+                        app.target.sub = 0;
+                    }
+                } else {
                 let view_all = card(ui, "Most serious vulnerabilities found (live)", theme::icon::WARNING, Some("View all"), &mut |ui| {
                     let mut v: Vec<&crate::scan::ScanIssue> = issues.iter().filter(|i| !i.false_positive).collect();
                     let rank = |s: &str| match s { "high" => 0, "medium" => 1, "low" => 2, _ => 3 };
@@ -1091,6 +1081,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                 if view_all {
                     // Burp's "View all" opens the task's Issues sub-tab (#1207).
                     app.dash.sub = 2;
+                }
                 }
             });
             strip.cell(|ui| {
