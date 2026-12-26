@@ -408,7 +408,9 @@ fn poll_registration(
             if waiting > 0 {
                 crate::feedback::toast(
                     crate::feedback::Level::Info,
-                    format!("Waiting again for calls to {waiting} id(s) saved in the project"),
+                    webprobe_core::util::plurals(format!(
+                        "Waiting again for calls to {waiting} id(s) saved in the project"
+                    )),
                 );
             }
             for e in errors {

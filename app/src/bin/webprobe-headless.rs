@@ -2181,8 +2181,11 @@ fn start_collaborator(
             eprintln!("Collaborator payloads use {}", pump.domain);
             if pump.waiting > 0 {
                 eprintln!(
-                    "waiting again for calls to {} id(s) saved in the project",
-                    pump.waiting
+                    "{}",
+                    webprobe_core::util::plurals(format!(
+                        "waiting again for calls to {} id(s) saved in the project",
+                        pump.waiting
+                    ))
                 );
             }
             for e in &pump.errors {
