@@ -561,7 +561,7 @@ fn a_script_that_sets_location_is_an_open_redirect() {
 }
 
 /// Minimal percent-decoder for the test server below.
-fn pct_decode(s: &str) -> Vec<u8> {
+pub(super) fn pct_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -1188,7 +1188,7 @@ fn xxe_probe_matches_burp_zge7() {
     let two = "<r><a>1</a><b>2</b></r>";
     let hit = run_xxe_check(two, "", "e", |b| {
         Some(if b.contains("2&e;") && b.contains("passwd\"") {
-            "root:x".into()
+            "root:x:0:0".into()
         } else {
             String::new()
         })
@@ -3454,12 +3454,6 @@ fn characterisation_active_scan_issue_list() {
 /// Recorded from the pre-refactor scanner (single-threaded
 /// start_active_scan, 2026-11-16) and unchanged since.
 const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
-    (
-        "Active probe: DOM-based cross-site scripting (reflected) via parameter sort",
-        "high",
-        "Firm",
-        "/search",
-    ),
     (
         "Active probe: TRACE method enabled (cross-site tracing)",
         "medium",

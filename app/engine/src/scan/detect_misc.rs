@@ -102,6 +102,42 @@ pub fn is_reflected_dom_hit(body: &str, canary: &str) -> bool {
     false
 }
 
+/// Whether `canary`, sent with `"'<` behind it, can leave the place it is
+/// reflected in: in a script both quotes come back as sent; in a quoted
+/// attribute value the quote that closes it does; an unquoted value ends at
+/// a blank, which only percent-encoding would take away.
+pub fn leaves_its_context(body: &str, canary: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    body.match_indices(canary).any(|(at, _)| {
+        let after = &body[at + canary.len()..];
+        let before = &lower[..at];
+        let in_script = match (before.rfind("<script"), before.rfind("</script")) {
+            (Some(open), close) if Some(open) > close => before[open..].contains('>'),
+            _ => false,
+        };
+        if in_script {
+            return after.starts_with("\"'");
+        }
+        let Some(tag) = before.rfind('<') else {
+            return false;
+        };
+        let mut quote = None;
+        for c in body[tag..at].chars() {
+            match quote {
+                None if c == '"' || c == '\'' => quote = Some(c),
+                // The tag is over: this is text between tags.
+                None if c == '>' => return false,
+                Some(q) if c == q => quote = None,
+                _ => {}
+            }
+        }
+        match quote {
+            Some(q) => after.starts_with(q),
+            None => body[tag..at].contains('=') && !after.starts_with('%'),
+        }
+    })
+}
+
 /// Burp's URL path insertion points: ("URL path folder N", index, value) for
 /// each folder and ("URL path filename", index, value) for a non-empty last
 /// segment. Indices count the '/'-separated segments after the leading '/';
