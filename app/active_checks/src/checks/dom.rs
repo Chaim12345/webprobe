@@ -398,6 +398,14 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
                 },
             )
         };
+        // The hash routes the crawl saw on this page. With some to open, one
+        // browser stays for all of this page's loads.
+        let here = crate::crawled_pages::row_address(cx.entry.https, &cx.host, cx.port, path);
+        let seen = crate::crawled_pages::at(&cx.shared, "GET", &here);
+        let routes = hash_routes(seen.iter().map(|page| page.url.clone()));
+        let _browser = (!routes.is_empty())
+            .then(|| crate::crawl::dom_browser_hold(&cx.shared, &cx.host))
+            .flatten();
         let mut probe = load(&[], true);
         // Pages share a browser: one that ended took this page along, for
         // whatever reason. The page gets one more load.
@@ -465,14 +473,14 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
         }
         probe.hits.retain(|h| named_value_evidence(h, &tok_s));
         // A single-page application keeps its route in the fragment, which
-        // the loads above replaced. Each route the crawl saw on this page is
-        // opened with the fragment token in its values.
-        let here = crate::crawled_pages::row_address(cx.entry.https, &cx.host, cx.port, path);
-        let seen = crate::crawled_pages::at(&cx.shared, "GET", &here);
+        // the loads above replaced. Each route is opened with the fragment
+        // token in its values.
         let route_suffix = util::encode_url_param(&value_mark(&tok_h));
         let sep = if url.contains('?') { "&" } else { "?" };
-        for route in hash_routes(seen.iter().map(|page| page.url.clone())) {
+        for route in routes {
             if cx.stopped() {
+                probe.complete = false;
+                probe.cancelled = true;
                 break;
             }
             let route = marked_route(&route, &route_suffix);
@@ -492,10 +500,18 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
                 Ok(mut loaded) => {
                     loaded.hits.retain(|h| named_value_evidence(h, &tok_h));
                     probe.hits.append(&mut loaded.hits);
+                    if !loaded.complete {
+                        probe.complete = false;
+                        probe.cancelled |= loaded.cancelled;
+                        probe.diagnostic = loaded.diagnostic;
+                    }
                 }
-                Err(e) => cx
-                    .shared
-                    .log(&format!("DOM analysis of {url}#{route} failed: {e}")),
+                Err(e) => {
+                    probe.complete = false;
+                    probe.diagnostic = format!("hash route load: {e}");
+                    cx.shared
+                        .log(&format!("DOM analysis of {url}#{route} failed: {e}"));
+                }
             }
         }
         // Only the exact navigation response fulfilled to Chromium is evidence.
@@ -594,7 +610,7 @@ macro_rules! dom_family_check {
                     diagnostic,
                     ..
                 } = dom_analysis_hits(cx);
-                let mut seen: std::collections::HashSet<(&str, &str, &str)> = std::collections::HashSet::new();
+                let mut seen: std::collections::HashSet<(&str, &str, &str, &str)> = std::collections::HashSet::new();
                 for hit in hits.iter().filter(|h| $sinks.contains(&h.sink.as_str())) {
                     // burp.Zf24.Zw: a hit holding the stored token was
                     // embedded by the application from an earlier request
@@ -643,7 +659,7 @@ macro_rules! dom_family_check {
                             ),
                         )
                     };
-                    if !seen.insert((hit.sink.as_str(), issue, hit.source.as_str())) { continue; }
+                    if !seen.insert((hit.sink.as_str(), issue, hit.source.as_str(), route_of(&hit.page_url))) { continue; }
                     let detail=if complete { detail } else { format!("{}<br><br>DOM operation incomplete: {}. This finding retains independently observed evidence only.",detail,util::html_encode(&diagnostic)) };
                     let mut i = mk($severity, issue, &cx.entry, detail);
                     // burp.Zwf8's confidence mapping is established for a
@@ -830,6 +846,16 @@ fn hash_routes(urls: impl Iterator<Item = String>) -> Vec<String> {
     .collect()
 }
 
+/// The hash route a page was on, without its parameters; empty for none. Two
+/// routes that reach one sink are two findings.
+fn route_of(url: &str) -> &str {
+    let route = url.split_once('#').map_or("", |(_, route)| route);
+    if !route.starts_with(['/', '!']) {
+        return "";
+    }
+    route.split('?').next().unwrap_or(route)
+}
+
 /// `route` with `suffix` at the end of each of its values, or under
 /// [`ROUTE_NAMES`] when it has none.
 fn marked_route(route: &str, suffix: &str) -> String {
@@ -860,6 +886,8 @@ fn hash_routes_are_taken_once_each_and_marked() {
         hash_routes(seen.iter().map(|u| u.to_string())),
         ["/search?q=a", "/about", "!/item?b=1&a="]
     );
+    assert_eq!(route_of("http://h/?a=1#/search?q=x"), "/search");
+    assert_eq!(route_of("http://h/#__proto__[x]=x"), "");
     assert_eq!(marked_route("/search?q=a", "M"), "/search?q=aM");
     assert_eq!(marked_route("!/item?b=1&a=", "M"), "!/item?b=1M&a=M");
     assert_eq!(

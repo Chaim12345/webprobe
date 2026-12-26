@@ -4955,6 +4955,15 @@ fn submit_dom_stored_variant(
 
 /// An empty page in a new context of the browser for `host`. When the browser
 /// ends under it, once more in the next one.
+/// Keeps the DOM checks' browser open while this lives, so that pages loaded
+/// one after another do not each start it. `None` without a browser.
+pub fn dom_browser_hold(shared: &Arc<Shared>, host: &str) -> Option<Box<dyn std::any::Any + Send>> {
+    let bin = chromium_binary()?;
+    let browser =
+        crate::dom_browser::DomBrowser::of(shared, std::path::Path::new(&bin), host).ok()?;
+    Some(Box::new(browser))
+}
+
 fn dom_page(
     shared: &Arc<Shared>,
     bin: &std::path::Path,

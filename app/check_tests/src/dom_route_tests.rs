@@ -9,7 +9,7 @@ const APP: &str = "<a href='#/search?q=a'>search</a><a href='#/profile'>profile<
     <script>function show(){const [r,q]=location.hash.slice(1).split('?');\
     const p=new URLSearchParams(q);const out=document.getElementById('out');\
     if(r==='/search')out.innerHTML=p.get('q');\
-    else if(r==='/profile'&&p.get('id'))out.insertAdjacentHTML('beforeend',p.get('id'));\
+    else if(r==='/profile'&&p.get('id'))out.innerHTML=p.get('id');\
     else if(r==='/safe')out.textContent=p.get('q');\
     else if(r==='/encoded'){const d=document.createElement('i');d.textContent=p.get('q');\
     out.innerHTML=d.innerHTML;}}addEventListener('hashchange',show);show();</script>";
