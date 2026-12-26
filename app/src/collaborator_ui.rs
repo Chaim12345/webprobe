@@ -101,7 +101,7 @@ fn last_payload_text(state: &CollaboratorState) -> Option<String> {
 /// Collaborator / Response from Collaborator. Server and listener settings
 /// sit behind the gear.
 pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_core::net::Shared) {
-    poll_registration(state, ui);
+    poll_registration(state, ui, shared);
     if !state.ui_started {
         ui.add_space(ui.available_height() * 0.25);
         ui.vertical_centered(|ui| {
@@ -391,12 +391,30 @@ fn csv_cell(value: &str) -> String {
     }
 }
 
-fn poll_registration(state: &mut CollaboratorState, ui: &egui::Ui) {
+fn poll_registration(
+    state: &mut CollaboratorState,
+    ui: &egui::Ui,
+    shared: &webprobe_core::net::Shared,
+) {
     match state.finish_registration() {
-        Some(Ok(d)) => crate::feedback::toast(
-            crate::feedback::Level::Info,
-            format!("Collaborator registered on {d}"),
-        ),
+        Some(Ok(d)) => {
+            crate::feedback::toast(
+                crate::feedback::Level::Info,
+                format!("Collaborator registered on {d}"),
+            );
+            let (waiting, errors) = shared.oob.keep_callbacks(state);
+            // The first answers may be for scans of an earlier run.
+            state.poll_now();
+            if waiting > 0 {
+                crate::feedback::toast(
+                    crate::feedback::Level::Info,
+                    format!("Waiting again for calls to {waiting} id(s) saved in the project"),
+                );
+            }
+            for e in errors {
+                crate::feedback::toast(crate::feedback::Level::Error, e);
+            }
+        }
         Some(Err(e)) => crate::feedback::toast(
             crate::feedback::Level::Error,
             format!("Collaborator server: {e}"),
@@ -455,7 +473,7 @@ pub(crate) fn settings_panel(
     ui: &mut egui::Ui,
     shared: &webprobe_core::net::Shared,
 ) {
-    poll_registration(state, ui);
+    poll_registration(state, ui, shared);
     let settings = webprobe_core::tool_settings::get(shared);
     let mut edited = settings.clone();
     hint(
@@ -484,6 +502,7 @@ pub(crate) fn settings_panel(
                 });
             if active.is_some() || state.is_registering() {
                 if ui.button("Stop").clicked() {
+                    state.keep_session(false);
                     state.stop_remote();
                 }
                 if state.is_registering() {

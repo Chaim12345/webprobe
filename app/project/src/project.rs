@@ -12,6 +12,7 @@
 //! file in the same directory. A serialization or write failure therefore
 //! never truncates an existing project file.
 
+pub mod callbacks;
 pub mod db;
 pub mod held_back;
 pub mod hold;
@@ -2112,6 +2113,10 @@ pub struct ProjectCollaborator {
     pub poll_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_secs: Option<u64>,
+    /// Sessions with ids nothing has proved yet, so a later run collects the
+    /// calls that came after the scan ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callbacks: Vec<callbacks::ProjectCallbacks>,
 }
 
 /// UI appearance persisted with the project (M-05).
@@ -3918,6 +3923,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         collaborator: ProjectCollaborator {
             payloads: current.collaborator.payloads.clone(),
             interactions: current.collaborator.interactions.clone(),
+            callbacks: current.collaborator.callbacks.clone(),
             ..settings.collaborator.clone()
         },
         upstream: settings.upstream.clone(),
@@ -4576,6 +4582,10 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             ..Default::default()
         },
         jwt_keys: (*crate::jwt_keys::current(shared)).clone(),
+        collaborator: ProjectCollaborator {
+            callbacks: callbacks::capture(shared),
+            ..Default::default()
+        },
         sensitive: (*crate::sensitive::current(shared)).clone(),
         authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
@@ -4623,6 +4633,14 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
             ..base.logger_filter.clone()
         },
         jwt_keys: now.jwt_keys,
+        collaborator: ProjectCollaborator {
+            // With no server saved yet, the newest session's, so that
+            // `--collaborator-from-project` finds it.
+            server: (base.collaborator.server.clone())
+                .or_else(|| (now.collaborator.callbacks.last()).map(|c| c.server.clone())),
+            callbacks: now.collaborator.callbacks,
+            ..base.collaborator.clone()
+        },
         sensitive: now.sensitive,
         authz: now.authz,
         // #642: the id in force (an older file's migrated id included).
@@ -4856,6 +4874,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
     crate::burp_origin::set_origin(shared, data.burp_origin.clone());
     kept::replace(shared, data.kept.clone());
     crate::jwt_keys::replace(shared, data.jwt_keys.clone());
+    callbacks::restore(shared, &data.collaborator.callbacks);
     crate::sensitive::replace(shared, data.sensitive.clone());
     crate::authz::replace(shared, data.authz.clone());
     shared
@@ -6032,6 +6051,7 @@ mod tests {
                 server: Some("oast.example.com:8443".into()),
                 poll_secs: Some(10),
                 retention_secs: Some(3600),
+                callbacks: Vec::new(),
             },
             upstream: UpstreamConfig::default(),
             upstream_rules: Vec::new(),
@@ -8166,6 +8186,50 @@ mod tests {
 #[cfg(test)]
 mod engine_restore_tests {
     use super::*;
+
+    #[test]
+    fn what_waits_for_a_call_survives_save_and_load() {
+        let session = webprobe_collab::oob::SavedSession {
+            server: "oast.test".into(),
+            correlation_id: "keptcid".into(),
+            secret: "s".into(),
+            private_key: "k".into(),
+            created: webprobe_support::util::now_secs(),
+        };
+        let shared = crate::net::Shared::in_memory();
+        shared.oob.keep(session);
+        let issue = ProjectIssue {
+            id: 1,
+            severity: "high".into(),
+            name: "SQL injection".into(),
+            host: "h".into(),
+            path: "/".into(),
+            detail: "d".into(),
+            false_positive: false,
+            confidence: "Certain".into(),
+            timestamp: 0,
+            type_id: 0,
+            evidence: Vec::new(),
+            ident: String::new(),
+            insertion_point: String::new(),
+        };
+        shared
+            .oob
+            .register("keptcid-one".into(), Some("DNS"), issue.to_issue());
+        let data = capture_engine_over(&shared, ProjectData::default());
+        assert_eq!(data.collaborator.server.as_deref(), Some("oast.test"));
+        assert_eq!(data.collaborator.callbacks[0].waiting.len(), 1);
+
+        // Settings from another file leave the project's sessions alone.
+        let merged = apply_settings(&data, &ProjectData::default());
+        assert_eq!(merged.collaborator.callbacks.len(), 1);
+
+        let next = crate::net::Shared::in_memory();
+        apply_engine_content(&next, &data);
+        assert!(!next.oob.waits_for("keptcid"), "nothing is asked yet");
+        assert_eq!(next.oob.take_up("keptcid"), 1);
+        assert!(next.oob.waits_for("keptcid"));
+    }
     use std::sync::atomic::Ordering;
 
     fn opened() -> ProjectData {

@@ -253,6 +253,8 @@ pub fn redact_import(data: &mut ProjectData) -> ImportSummary {
             dropped_keys.push(cert.host.clone());
         }
     }
+    // The keys that read a member's Collaborator calls are theirs.
+    data.collaborator.callbacks.clear();
     ImportSummary {
         dropped_keys,
         client_certificates: data.proxy.client_certificates.len(),
@@ -1516,7 +1518,19 @@ mod tests {
                 ..Default::default()
             },
         ];
+        data.collaborator
+            .callbacks
+            .push(webprobe_engine::project::callbacks::ProjectCallbacks {
+                server: "oast.test".into(),
+                correlation_id: "c".into(),
+                secret: "s".into(),
+                private_key: "k".into(),
+                created: 0,
+                reported: Vec::new(),
+                waiting: Vec::new(),
+            });
         let summary = redact_import(&mut data);
+        assert!(data.collaborator.callbacks.is_empty());
         assert_eq!(
             summary.dropped_keys,
             vec!["a.test".to_string(), "b.test".to_string()]

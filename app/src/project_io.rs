@@ -582,6 +582,19 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             collab.retention_secs(),
         )
     };
+    // The sessions with ids still waiting; the current one then stays at the
+    // server when it is dropped.
+    let callbacks = project::callbacks::capture(&app.shared);
+    {
+        let collab = app.collab_state.lock();
+        if let Some(current) = collab.saved_session() {
+            collab.keep_session(
+                callbacks
+                    .iter()
+                    .any(|k| k.correlation_id == current.correlation_id),
+            );
+        }
+    }
     // Read in one go: the lock must not still be held where another field of
     // the document below takes it.
     let (logger_rows, logging_on, capture, rules) = {
@@ -788,6 +801,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             server: Some(collab_server),
             poll_secs: Some(collab_poll),
             retention_secs: Some(collab_retention),
+            callbacks,
             ..Default::default()
         },
         // Issue #508: Repeater's send options survive a restart.
@@ -1558,6 +1572,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
         *app.shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
         webprobe_core::crawled_pages::replace(&app.shared, data.crawled_pages.clone());
+        project::callbacks::restore(&app.shared, &data.collaborator.callbacks);
     }
     let cs = &data.collaborator;
     {

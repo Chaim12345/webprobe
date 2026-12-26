@@ -748,6 +748,8 @@ pub struct CollaboratorState {
     /// Public interactsh session (Collaborator on a public OAST host), when
     /// enabled. Payloads then resolve on the internet like Burp's.
     remote: Option<RemoteCollaborator>,
+    /// Sessions a project kept, polled beside the current one.
+    resumed: Vec<RemoteCollaborator>,
     /// A registration running in the background (`start_remote_in_background`).
     registering: Option<
         std::sync::mpsc::Receiver<Result<RegisteredSession, crate::interactsh::RegisterError>>,
@@ -794,8 +796,22 @@ impl Drop for RegisteredSession {
 /// A registered interactsh session and its abortable engine scheduler.
 struct RemoteCollaborator {
     session: Arc<crate::interactsh::Session>,
+    /// Leave the session at the server when this is dropped: ids made with it
+    /// are still waiting.
+    keep: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
     polling: polling::PollTask,
+}
+
+/// Add what a poll returned to the log.
+fn record_polled(log: &InteractionLog, items: Vec<crate::interactsh::RemoteInteraction>) {
+    for it in items {
+        if let Some(detail) = remote_detail(&it) {
+            let token = (!it.unique_id.is_empty()).then(|| it.unique_id.clone());
+            let source = it.remote_address.clone();
+            log.record_remote(unix_secs(), source, token, detail);
+        }
+    }
 }
 
 /// Map one interactsh report onto the local interaction model.
@@ -865,6 +881,7 @@ impl CollaboratorState {
             payloads: Vec::new(),
             selected: None,
             remote: None,
+            resumed: Vec::new(),
             registering: None,
             remote_choice: crate::interactsh::DEFAULT_SERVERS[0].to_string(),
             remote_token: String::new(),
@@ -1010,7 +1027,16 @@ impl CollaboratorState {
 
     /// Start polling a registered session; returns its payload domain.
     fn attach_session(&mut self, session: crate::interactsh::Session) -> String {
+        let domain = session.server.clone();
+        self.remote = Some(self.poller(session, false));
+        domain
+    }
+
+    /// Poll `session` on a schedule; `keep` leaves it at the server.
+    fn poller(&self, session: crate::interactsh::Session, keep: bool) -> RemoteCollaborator {
         let session = Arc::new(session);
+        let keep = Arc::new(AtomicBool::new(keep));
+        let kept = Arc::clone(&keep);
         let poll_secs = Arc::clone(&self.poll_secs);
         let error = Arc::new(Mutex::new(None));
         let (poll_session, cleanup_session, err, log) = (
@@ -1026,13 +1052,7 @@ impl CollaboratorState {
             move |result| match result {
                 Ok(items) => {
                     *lock(&err) = None;
-                    for it in items {
-                        if let Some(detail) = remote_detail(&it) {
-                            let token = (!it.unique_id.is_empty()).then(|| it.unique_id.clone());
-                            let source = it.remote_address.clone();
-                            log.record_remote(unix_secs(), source, token, detail);
-                        }
-                    }
+                    record_polled(&log, items);
                 }
                 Err(e) => {
                     let text = e.to_string();
@@ -1043,20 +1063,74 @@ impl CollaboratorState {
                     *lock(&err) = Some(text);
                 }
             },
-            move || cleanup_session.deregister(),
+            move || {
+                if !kept.load(Ordering::SeqCst) {
+                    cleanup_session.deregister();
+                }
+            },
         );
-        let domain = session.server.clone();
-        self.remote = Some(RemoteCollaborator {
+        RemoteCollaborator {
             session,
+            keep,
             error,
             polling,
-        });
-        domain
+        }
     }
 
     pub fn stop_remote(&mut self) {
         self.remote = None;
+        self.resumed = Vec::new();
         self.registering = None;
+    }
+
+    /// What a project keeps of the current session.
+    pub fn saved_session(&self) -> Option<crate::interactsh::SavedSession> {
+        self.remote.as_ref()?.session.save()
+    }
+
+    /// Whether the current session stays at the server when it is dropped.
+    pub fn keep_session(&self, keep: bool) {
+        if let Some(remote) = &self.remote {
+            remote.keep.store(keep, Ordering::SeqCst);
+        }
+    }
+
+    /// Poll a session a project kept, beside the current one, with the token
+    /// and server options in force. New payloads are never made with it.
+    pub fn resume(
+        &mut self,
+        saved: &crate::interactsh::SavedSession,
+    ) -> Result<(), crate::interactsh::RegisterError> {
+        // The same server as the current session, so the same route to it.
+        let Some(route) = self.remote.as_ref().map(|r| r.session.route.clone()) else {
+            return Ok(());
+        };
+        let polled = (self.remote.iter().chain(&self.resumed))
+            .any(|r| r.session.cid == saved.correlation_id);
+        if !polled {
+            let session = crate::interactsh::Session::restore(
+                saved,
+                Some(&self.remote_token),
+                &route,
+                &self.control,
+            )?;
+            let poller = self.poller(session, true);
+            self.resumed.push(poller);
+        }
+        Ok(())
+    }
+
+    /// Ask for each resumed session's calls now, waiting for the answers: for
+    /// a run that may end before the schedule comes round. Returns the errors.
+    pub fn collect_resumed(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        for resumed in &self.resumed {
+            match self.log.poll_unless_behind(|| resumed.session.poll()) {
+                Ok(items) => record_polled(&self.log, items),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        errors
     }
 
     pub fn poll_secs(&self) -> u64 {
@@ -1066,7 +1140,7 @@ impl CollaboratorState {
     /// Set the polling interval (1 s to 1 h), live for a running session.
     pub fn set_poll_secs(&self, secs: u64) {
         self.poll_secs.store(secs.clamp(1, 3600), Ordering::SeqCst);
-        if let Some(remote) = &self.remote {
+        for remote in self.remote.iter().chain(&self.resumed) {
             remote.polling.interval_changed();
         }
     }
@@ -1084,7 +1158,7 @@ impl CollaboratorState {
     /// Burp's "Poll now": fetch new interactions from the public server
     /// immediately instead of waiting for the next 3 s poll.
     pub fn poll_now(&self) {
-        if let Some(remote) = &self.remote {
+        for remote in self.remote.iter().chain(&self.resumed) {
             remote.polling.poll_now();
         }
     }
@@ -1094,7 +1168,7 @@ impl CollaboratorState {
     }
 
     pub fn remote_error(&self) -> Option<String> {
-        self.remote.as_ref().and_then(|r| lock(&r.error).clone())
+        (self.remote.iter().chain(&self.resumed)).find_map(|r| lock(&r.error).clone())
     }
 
     pub fn interactions(&self) -> Vec<Interaction> {

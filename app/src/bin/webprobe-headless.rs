@@ -1984,8 +1984,11 @@ fn proxy(mut args: Vec<String>) {
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
-    let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
-        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
+    let collab_pump =
+        pick_collaborator(collaborator, &collab_args, opened.as_ref()).map(|choice| {
+            let keep = project_file.is_some();
+            start_collaborator(&shared, &choice, collab_timing(opened.as_ref(), keep))
+        });
     if api.enabled {
         // Burp serves the REST API from the running app; for the headless
         // binary that is the long-lived proxy mode. The key is never
@@ -2148,13 +2151,20 @@ fn proxy(mut args: Vec<String>) {
 /// be registered with.
 /// The poll interval and retention the opened project saves (#1308): the
 /// desktop app applies them to its Collaborator, so a headless run does too.
-fn collab_timing(opened: Option<&project::ProjectData>) -> webprobe_core::collab_pump::Timing {
-    opened
+/// With `keep` the run saves a project, and so its sessions.
+fn collab_timing(
+    opened: Option<&project::ProjectData>,
+    keep: bool,
+) -> webprobe_core::collab_pump::Timing {
+    let mut timing = opened
         .map(|d| webprobe_core::collab_pump::Timing {
             poll_secs: d.collaborator.poll_secs,
             retention_secs: d.collaborator.retention_secs,
+            ..Default::default()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    timing.keep = keep;
+    timing
 }
 
 fn start_collaborator(
@@ -2169,6 +2179,15 @@ fn start_collaborator(
     match webprobe_core::collab_pump::start_configured(shared, server, &choice.token, timing) {
         Ok(pump) => {
             eprintln!("Collaborator payloads use {}", pump.domain);
+            if pump.waiting > 0 {
+                eprintln!(
+                    "waiting again for calls to {} id(s) saved in the project",
+                    pump.waiting
+                );
+            }
+            for e in &pump.errors {
+                eprintln!("saved Collaborator session: {e}");
+            }
             pump
         }
         Err(e) => {
@@ -2721,8 +2740,13 @@ fn scan_urls(mut args: Vec<String>) {
             ))
         );
     }
-    let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
-        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
+    let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref()).map(|choice| {
+        start_collaborator(
+            &shared,
+            &choice,
+            collab_timing(opened.as_ref(), project_file.is_some()),
+        )
+    });
     let signals = ScanSignals::watch(&shared);
     let started = Instant::now();
     let mut sent = Vec::new();
@@ -5903,15 +5927,16 @@ mod tests {
     /// says, as the desktop app does with it.
     #[test]
     fn the_projects_collaborator_timing_reaches_a_headless_run() {
-        assert_eq!(collab_timing(None), Default::default());
+        assert_eq!(collab_timing(None, false), Default::default());
         let mut data = project::ProjectData::default();
         data.collaborator.poll_secs = Some(30);
         data.collaborator.retention_secs = Some(3600);
         assert_eq!(
-            collab_timing(Some(&data)),
+            collab_timing(Some(&data), false),
             webprobe_core::collab_pump::Timing {
                 poll_secs: Some(30),
                 retention_secs: Some(3600),
+                keep: false,
             }
         );
     }

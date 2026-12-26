@@ -34,6 +34,10 @@ pub struct Pump {
     shared: Arc<Shared>,
     /// The domain payloads are made under.
     pub domain: String,
+    /// Ids saved in the project that wait for calls again.
+    pub waiting: usize,
+    /// Why a saved session could not be asked.
+    pub errors: Vec<String>,
 }
 
 /// Register with `server` and start the worker. While it runs the engine
@@ -59,6 +63,9 @@ pub fn start_with_token(
 pub struct Timing {
     pub poll_secs: Option<u64>,
     pub retention_secs: Option<u64>,
+    /// The run saves a project: a session with ids still waiting then stays
+    /// at the server.
+    pub keep: bool,
 }
 
 /// [`start_with_token`] with the project's [`Timing`].
@@ -91,6 +98,9 @@ pub fn start_configured(
     let domain = state
         .start_remote(server, &route)
         .map_err(PumpError::Register)?;
+    let (waiting, mut errors) = shared.oob.keep_callbacks(&mut state);
+    errors.extend(state.collect_resumed());
+    let current = state.saved_session().map(|s| s.correlation_id);
     let (until_tx, until_rx) = std::sync::mpsc::channel::<Instant>();
     shared.oob.set_supplier(true);
     // An interactsh server receives mail for its payload domains.
@@ -121,12 +131,18 @@ pub fn start_configured(
                 break;
             }
         }
+        let still = current
+            .as_deref()
+            .is_some_and(|cid| engine.oob.waits_for(cid));
+        state.keep_session(timing.keep && still);
     });
     Ok(Pump {
         until: until_tx,
         worker,
         shared: shared.clone(),
         domain,
+        waiting,
+        errors,
     })
 }
 
