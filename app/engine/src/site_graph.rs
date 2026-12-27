@@ -40,6 +40,39 @@ fn key(method: &str, url: &str) -> Arc<str> {
     format!("{method} {origin}{path}").into()
 }
 
+/// The kind of page an address asks for, in whatever folder: its last part
+/// and the names of its parameters. A number stands for any number, and keeps
+/// the folder it counts in. `at` is a URL or a path; a single-page app's
+/// route after `#` is its path.
+pub fn shape(at: &str) -> String {
+    let at = match at.split_once('#') {
+        Some((_, route)) if route.starts_with(['/', '!']) => route.trim_start_matches('!'),
+        Some((before, _)) => before,
+        None => at,
+    };
+    let at = match at.split_once("://") {
+        Some((_, rest)) => rest.find(['/', '?']).map_or("/", |i| &rest[i..]),
+        None => at,
+    };
+    let (path, query) = at.split_once('?').unwrap_or((at, ""));
+    let mut parts = path.rsplit('/').filter(|p| !p.is_empty());
+    let numbered = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let last = parts.next().unwrap_or_default();
+    let tail = if numbered(last) {
+        format!("{}/{{n}}", parts.next().unwrap_or_default())
+    } else {
+        last.to_string()
+    };
+    let mut names: Vec<&str> = query
+        .split('&')
+        .map(|pair| pair.split_once('=').map_or(pair, |(name, _)| name))
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    format!("{tail}?{}", names.join("&"))
+}
+
 /// Remember that `method url` was reached from the page at `from`, which is
 /// empty for a start.
 pub fn reached(shared: &Shared, from: &str, method: &str, url: &str, way: Way) {
@@ -75,6 +108,20 @@ pub fn place(shared: &Shared, method: &str, url: &str) -> Option<Place> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shape_is_the_same_in_any_folder() {
+        assert_eq!(
+            shape("/a/item?id=1&b=2"),
+            shape("http://a.test/x/y/item?b=9&id=7")
+        );
+        assert_eq!(shape("/socket.io/"), shape("/contact/socket.io"));
+        assert_eq!(shape("/products/17"), shape("/products/4"));
+        assert_ne!(shape("/products/17"), shape("/users/17"));
+        assert_ne!(shape("/item?id=1"), shape("/item?page=1"));
+        assert_eq!(shape("http://a.test/#/basket"), shape("/basket"));
+        assert_eq!(shape("http://a.test/help#top"), shape("/help"));
+    }
 
     #[test]
     fn a_place_keeps_the_shortest_way_to_it() {

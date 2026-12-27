@@ -30,6 +30,8 @@ mod crawl_form_buttons_tests;
 #[cfg(test)]
 mod crawl_lookalike_tests;
 #[cfg(test)]
+mod crawl_order_tests;
+#[cfg(test)]
 mod crawl_steps_tests;
 #[cfg(test)]
 mod discovered_pages_tests;

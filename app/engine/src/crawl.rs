@@ -591,6 +591,7 @@ fn crawl_from(
         }
         if seen.len() < limits.max_locations && seen.insert(limits.crawl_key(&p)) {
             queue.push_back(Next {
+                shape: crate::site_graph::shape(&p),
                 at: p,
                 depth,
                 way,
@@ -742,7 +743,8 @@ fn crawl_from(
     // row, and the pages to try again in the follow-up passes.
     let (mut sent, mut timed_out, mut in_a_row) = (0u64, 0u64, 0u64);
     let mut retry: Vec<(Next, HistEntry)> = Vec::new();
-    while let Some(next) = queue.pop_front() {
+    let mut taken = BTreeMap::new();
+    while let Some(next) = take_next(&mut queue, &mut taken) {
         let (path, depth) = (next.at.clone(), next.depth);
         // Maximum crawl time / request count (R-11).
         if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
@@ -2798,6 +2800,22 @@ struct Next {
     way: Way,
     /// The address of the page it was found on; empty for the start.
     from: String,
+    /// [`crate::site_graph::shape`] of `at`.
+    shape: String,
+}
+
+/// The next page of the static crawl: of the shallowest depth, the first
+/// found of the kind fetched least, so that copies of one page do not use up a
+/// crawl's limit (#2259). The queue is in order of depth.
+fn take_next(queue: &mut VecDeque<Next>, taken: &mut BTreeMap<String, usize>) -> Option<Next> {
+    let depth = queue.front()?.depth;
+    let best = (queue.iter().enumerate())
+        .take_while(|(_, n)| n.depth == depth)
+        .min_by_key(|(_, n)| taken.get(&n.shape).copied().unwrap_or(0))?
+        .0;
+    let next = queue.remove(best)?;
+    *taken.entry(next.shape.clone()).or_default() += 1;
+    Some(next)
 }
 
 /// What the browser's crawl has yet to load, and what it was led to so far.
@@ -2811,19 +2829,28 @@ struct ToLoad<'a> {
     alike: crate::crawl_lookalike::LookAlikes,
     /// Pages taken from each list so far.
     entered: BTreeMap<String, usize>,
+    /// Pages taken of each kind so far (#2259).
+    shapes: BTreeMap<String, usize>,
 }
 
 impl ToLoad<'_> {
-    /// The next page to load: the shallowest, from the list entered least,
-    /// found first. A page that would only repeat a view is dropped.
+    /// The next page to load: the shallowest, of the kind loaded least, from
+    /// the list entered least, found first. A page that would only repeat a
+    /// view is dropped.
     fn take(&mut self) -> Option<Next> {
         let alike = &self.alike;
         self.waiting.retain(|n| !alike.folds(&n.at));
         let best = self.waiting.iter().enumerate().min_by_key(|(_, n)| {
             let entered = self.entered.get(&crate::crawl_lookalike::list_of(&n.at));
-            (n.depth, entered.copied().unwrap_or(0))
+            let alike = self.shapes.get(&n.shape);
+            (
+                n.depth,
+                alike.copied().unwrap_or(0),
+                entered.copied().unwrap_or(0),
+            )
         });
         let next = self.waiting.remove(best?.0)?;
+        *self.shapes.entry(next.shape.clone()).or_default() += 1;
         *self
             .entered
             .entry(crate::crawl_lookalike::list_of(&next.at))
@@ -2840,6 +2867,7 @@ impl ToLoad<'_> {
             && self.seen.insert(link.to_string())
         {
             self.waiting.push_back(Next {
+                shape: crate::site_graph::shape(link),
                 at: link.to_string(),
                 depth,
                 way,
@@ -3521,10 +3549,12 @@ fn crawl_in<P: CrawlPage>(
             waiting: VecDeque::new(),
             alike: Default::default(),
             entered: BTreeMap::new(),
+            shapes: BTreeMap::new(),
         };
         if scope.follows(start_url) {
             queue.seen.insert(start_url.to_string());
             queue.waiting.push_back(Next {
+                shape: crate::site_graph::shape(start_url),
                 at: start_url.to_string(),
                 depth: 0,
                 way: Way::Start,
@@ -3756,6 +3786,7 @@ fn crawl_in<P: CrawlPage>(
                         "Submitted a form as it was"
                     };
                     let result = Next {
+                        shape: String::new(),
                         at: String::new(),
                         depth: depth + 1,
                         way: Way::Form,
