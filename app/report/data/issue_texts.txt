@@ -949,6 +949,16 @@ The server gives access to the files of a Git repository. The full source code a
 The server returns a configuration file with environment variables. These files usually hold passwords for databases and keys for other services.
 > Move the file out of the web root and refuse names that start with a dot. Change every secret in the file.
 
+# Application metrics exposed
+@ Low 200 cs:Attack_Surface_Analysis
+The server publishes its own metrics without asking who is reading. They usually name the routes of the application, the versions of its parts and how often each is used, which helps an attacker choose where to look.
+> Serve the metrics only to the system that collects them: on a separate port or network, or behind authentication.
+
+# JSONP callback accepted
+@ Information 346,200 cs:HTML5_Security
+The server wraps its JSON answer in a call of a function that the request names. A script tag on any site can ask for that address, so the same-origin policy does not protect the data. If the answer depends on the user's cookie, another site can read the signed-in user's data.
+> Remove the callback parameter and use CORS with an explicit list of allowed origins. If JSONP has to stay, serve only public data through it and ignore the cookie.
+
 # Directory listing
 @ Information 548 cs:Attack_Surface_Analysis
 The server lists the files in a folder. Files that were meant to stay unnoticed, such as backups or exports, are easy to find.

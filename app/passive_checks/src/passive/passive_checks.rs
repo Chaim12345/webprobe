@@ -343,6 +343,7 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
     },
     unit!(CH_GIT, git_exposed),
     unit!(CH_ENV, env_exposed),
+    unit!(CH_METRICS, metrics_exposed),
     unit!(CH_DIR_LISTING, directory_listing),
     unit!(CH_ROBOTS, robots),
     unit!(CH_EMAIL, |cx, v| disclosure(cx, v, CH_EMAIL)),
@@ -1557,6 +1558,30 @@ fn env_exposed(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     }
 }
 
+/// Metrics in the Prometheus text format, which name the routes, versions
+/// and load of an application.
+fn metrics_exposed(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    // A page about the format shows it as HTML.
+    if cx.binary || !cx.ok_status || cx.html {
+        return;
+    }
+    let typed = |line: &str| {
+        line.strip_prefix("# TYPE ").is_some_and(|rest| {
+            matches!(
+                rest.split_whitespace().nth(1),
+                Some("counter" | "gauge" | "histogram" | "summary")
+            )
+        })
+    };
+    if cx.text.lines().any(|l| l.starts_with("# HELP ")) && cx.text.lines().any(typed) {
+        v.push(mk_check(
+            CH_METRICS,
+            cx.e,
+            "The server gives its internal metrics, in the Prometheus format, to this request.",
+        ));
+    }
+}
+
 fn directory_listing(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     if cx.binary || !cx.ok_status {
         return;
@@ -1768,6 +1793,18 @@ mod tests {
             &format!("{HTML}Content-Security-Policy: {csp}\r\n"),
             "<html><body>hi</body></html>",
         )
+    }
+
+    #[test]
+    fn prometheus_metrics_are_reported_and_a_page_about_them_is_not() {
+        let metrics = "# HELP process_cpu_seconds_total CPU time.\n# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total 4\n";
+        let text = "Content-Type: text/plain; version=0.0.4\r\n";
+        let found = only(&ex("/metrics", false, text, metrics), CH_METRICS);
+        assert_eq!(found.len(), 1);
+        let about = format!("<html><body><pre>\n{metrics}</pre></body></html>");
+        assert!(only(&ex("/docs", false, HTML, &about), CH_METRICS).is_empty());
+        let prose = "# HELP wanted\n# TYPE of thing\n";
+        assert!(only(&ex("/notes", false, text, prose), CH_METRICS).is_empty());
     }
 
     /// The issues one check raises on its own.

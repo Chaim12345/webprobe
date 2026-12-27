@@ -111,6 +111,9 @@ fn listed(issue_name: &str) -> Option<&'static str> {
         "Error message or stack trace in response (WebProbe)" => {
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
         }
+        "Application metrics exposed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        // Reads what the signed-in visitor can, where their cookies are sent.
+        "JSONP callback accepted" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "Exposed .env file" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Exposed .git directory" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "File upload functionality" => NONE,
