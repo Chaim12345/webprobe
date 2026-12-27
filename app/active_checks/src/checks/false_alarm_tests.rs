@@ -57,6 +57,16 @@ fn an_sql_error_the_value_as_it_was_also_brings_is_not_reported() {
         Some(if fails { error } else { "ok" }.to_string())
     };
     assert!(run_sql_error_check("5", "ok", ScanSpeed::Normal, once).is_none());
+    // A database being rebuilt while the probes go out: the table is missing
+    // whenever a quote happens to arrive, and there again for the next one.
+    let rebuilt = |p: &str| {
+        Some(if p.chars().filter(|c| *c == '\'').count() % 2 == 1 {
+            "sqlite3.OperationalError: no such table: books".to_string()
+        } else {
+            "ok".to_string()
+        })
+    };
+    assert!(run_sql_error_check("5", "ok", ScanSpeed::Thorough, rebuilt).is_none());
 }
 
 #[test]
