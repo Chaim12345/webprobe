@@ -1891,28 +1891,108 @@ fn add_seen(
     // led to request.
     let start = crate::crawl::origin_of(url).unwrap_or_default();
     let scope = crate::crawl::CrawlScope::of(shared, url);
-    for r in seen
-        .into_iter()
-        .filter(|r| crate::crawl::same_origin(&r.url, &start) && scope.follows(&r.url))
-    {
+    seen.retain(|r| crate::crawl::same_origin(&r.url, &start) && scope.follows(&r.url));
+    let location = |r: &crate::crawl::SeenRequest| {
         let path = r
             .url
             .split_once("://")
-            .and_then(|(_, x)| x.find('/').map(|i| x[i..].to_string()))
-            .unwrap_or_else(|| "/".into());
-        let path = path.split('#').next().unwrap_or("/").to_string();
+            .and_then(|(_, x)| x.find('/').map(|i| &x[i..]))
+            .unwrap_or("/");
+        let path = path.split('#').next().unwrap_or("/");
+        format!("{} {}", r.method, crate::crawl::location_key(path))
+    };
+    // A form is sent filled in and as it was. The one filled in reaches more
+    // of the server, also when its answer came too late to be captured.
+    let mut most: std::collections::HashMap<String, usize> = Default::default();
+    for r in &seen {
+        let most = most.entry(location(r)).or_default();
+        *most = (*most).max(values_sent(r));
+    }
+    for r in seen {
         if r.method == "GET"
             && let Some(id) = seed_location(&r.url)
         {
             opened.insert(id);
         }
-        if keys.insert(format!(
-            "{} {}",
-            r.method,
-            crate::crawl::location_key(&path)
-        )) {
+        let key = location(&r);
+        if most.get(&key) == Some(&values_sent(&r)) && keys.insert(key) {
             items.push(crate::crawl::replay_seen(shared, &r));
         }
+    }
+}
+
+/// How many parameters of the query and the body carry a value.
+fn values_sent(r: &crate::crawl::SeenRequest) -> usize {
+    let pairs = |text: &str| {
+        text.split('&')
+            .filter(|p| {
+                p.split_once('=')
+                    .is_some_and(|(_, value)| !value.is_empty())
+            })
+            .count()
+    };
+    let url = r.url.split('#').next().unwrap_or_default();
+    let body = r.body.as_deref().unwrap_or_default();
+    let in_body = match serde_json::from_str(body) {
+        Ok(serde_json::Value::Object(object)) => (object.values())
+            .filter(|v| !v.is_null() && v.as_str() != Some(""))
+            .count(),
+        // The parts of a multipart body, filled or not.
+        _ if body.starts_with("--") => body.matches("; name=\"").count(),
+        _ => pairs(body),
+    };
+    url.split_once('?').map_or(0, |(_, query)| pairs(query)) + in_body
+}
+
+#[cfg(test)]
+mod add_seen_tests {
+    use super::*;
+    use crate::crawl::SeenRequest;
+
+    fn added(seen: Vec<SeenRequest>) -> Vec<HistEntry> {
+        let shared = Arc::new(Shared::in_memory());
+        let mut items = Vec::new();
+        add_seen(
+            &shared,
+            "http://a.test/",
+            seen,
+            &mut items,
+            &mut Default::default(),
+        );
+        items
+    }
+
+    fn answered(mut r: SeenRequest) -> SeenRequest {
+        r.resp_head = Some("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".into());
+        r.resp_body = Some(b"page".to_vec());
+        r
+    }
+
+    #[test]
+    fn a_filled_in_form_wins_over_the_empty_one_that_was_answered() {
+        let get = |url: &str| SeenRequest::for_test("GET", url, None);
+        let items = added(vec![
+            get("http://a.test/research?url=x&symbol=abc"),
+            answered(get("http://a.test/research?url=x&symbol=")),
+        ]);
+        let paths: Vec<&str> = items.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/research?url=x&symbol=abc"]);
+        let post =
+            |body: &str| SeenRequest::for_test("POST", "http://a.test/in", Some(body.into()));
+        let items = added(vec![answered(post("a=&_csrf=")), post("a=1&_csrf=")]);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].req_raw.ends_with(b"a=1&_csrf="));
+    }
+
+    #[test]
+    fn of_equal_requests_the_answered_one_is_kept() {
+        let get = |url: &str| SeenRequest::for_test("GET", url, None);
+        let items = added(vec![
+            get("http://a.test/poll?sid=old"),
+            answered(get("http://a.test/poll?sid=new")),
+        ]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path, "/poll?sid=new");
     }
 }
 
