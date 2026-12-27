@@ -18,7 +18,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/juice-shop.yml
-      - scripts/practice/**
+      - scripts/practice/juice*
+      - scripts/practice/keepalive.js
 
 permissions:
   contents: read
