@@ -203,6 +203,61 @@ fn a_json_operator_that_reaches_the_query_is_nosql_injection() {
     assert_eq!(found, ["username"]);
 }
 
+fn form_points(
+    path: &str,
+    body: &str,
+    answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+) -> Vec<String> {
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: HOST\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    points_reported(&NoSqlInjection, serve(answer), &req)
+}
+
+/// A login that looks the user up with what it is given and compares the
+/// password itself, and takes a JSON body as well as a form.
+fn lookup_login(req: &str) -> Vec<u8> {
+    if req.contains(r#""userName":{"$ne""#) {
+        page("200 OK", "<p>Invalid password</p>")
+    } else {
+        page("200 OK", "<p>Invalid username</p>")
+    }
+}
+
+#[test]
+fn a_form_login_that_takes_a_json_operator_is_nosql_injection() {
+    let form = "userName=ann&password=a+b%26c&_csrf=";
+    assert_eq!(form_points("/login", form, lookup_login), ["userName"]);
+}
+
+#[test]
+fn a_form_is_sent_as_json_only_when_it_is_a_login() {
+    // A server that reads forms alone answers every JSON body alike.
+    let form = "userName=ann&password=x";
+    let found = form_points("/login", form, |_| {
+        page("200 OK", "<p>Invalid username</p>")
+    });
+    assert!(found.is_empty(), "forms only: {found:?}");
+    // A sign-up and a change of password could store what they are sent, and
+    // a form with no password is no login.
+    let sent = Arc::new(AtomicUsize::new(0));
+    for (path, body) in [
+        ("/signup", "userName=ann&password=x"),
+        ("/account", "userName=ann&password=x&passwordRepeat=x"),
+        ("/search", "userName=ann"),
+    ] {
+        let seen = sent.clone();
+        form_points(path, body, move |req| {
+            if req.contains("Content-Type: application/json") {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+            lookup_login(req)
+        });
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
 const SOCKET: &str = "GET /ws HTTP/1.1\r\nHost: HOST\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: abc\r\nSec-WebSocket-Version: 13\r\nCookie: session=alice\r\n\r\n";
 
 /// Whether a socket whose first message is `greeting(signed_in)` is
