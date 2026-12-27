@@ -1,6 +1,7 @@
 // Split from scan.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use super::target_health::{Answer, TargetHealth};
 use super::*;
 use webprobe_scan_state::scan_run::Counting;
 use webprobe_support::diagnostics::{Field, Level};
@@ -2309,6 +2310,10 @@ fn audit_items(
     // this waits for it before the batch returns.
     let _beside =
         checks_registered().then(|| (active_checks_registered().defer_beside_checks)(shared));
+    let health = TargetHealth::default();
+    let stopped_item = |id| {
+        records.update(id, |r| r.active = Some(super::audit_record::Phase::Stopped));
+    };
     // One item's passive and active audit; false when the run was stopped
     // or is out of time.
     let audit_one = |(e, attacked): (HistEntry, bool)| -> bool {
@@ -2344,6 +2349,11 @@ fn audit_items(
             crate::tasks::audit_item_done(shared, task);
             return true;
         }
+        if health.is_down(&e) {
+            stopped_item(e.id);
+            crate::tasks::audit_item_done(shared, task);
+            return true;
+        }
         // scanner.audit_optimization.maintain_session: the run's current
         // session, and a check after the item that it is still there.
         let session = session_upkeep(shared, &e);
@@ -2358,9 +2368,24 @@ fn audit_items(
         let oob = pooled_oob(shared, &e.req_raw);
         let smtp = pooled_smtp(shared, &e.req_raw);
         let known = shared.issues.lock().len();
+        let errors = shared.scan.run().errors.load(Ordering::SeqCst);
         start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
+        let run = shared.scan.run();
+        if run.item_failed.load(Ordering::SeqCst) || run.errors.load(Ordering::SeqCst) > errors {
+            match health.check(shared, &again) {
+                Answer::Up => {}
+                // It goes to the follow-up pass.
+                Answer::Back => run.item_failed.store(true, Ordering::SeqCst),
+                Answer::Down => {
+                    run.item_failed.store(false, Ordering::SeqCst);
+                    stopped_item(again.id);
+                    crate::tasks::audit_item_done(shared, task);
+                    return true;
+                }
+            }
+        }
         let found = (shared.issues.lock().iter().skip(known))
             .any(|i| super::audit_queue::worth_following(i, &again));
         if found {
@@ -2481,14 +2506,22 @@ fn audit_items(
             if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
                 return false;
             }
+            if health.is_down(&e) {
+                stopped_item(e.id);
+                continue;
+            }
             let mut e = e;
             let _tokens = crate::form_tokens::learn(shared, &mut e);
             let again = e.clone();
             crate::tasks::ItemErrors::begin(shared);
             let oob = pooled_oob(shared, &e.req_raw);
             let smtp = pooled_smtp(shared, &e.req_raw);
+            let errors = shared.scan.run().errors.load(Ordering::SeqCst);
             start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
             shared.scan.wait_idle(None);
+            if shared.scan.run().errors.load(Ordering::SeqCst) > errors {
+                health.check(shared, &again);
+            }
             outcomes.record_retry(shared, &again);
         }
     }
