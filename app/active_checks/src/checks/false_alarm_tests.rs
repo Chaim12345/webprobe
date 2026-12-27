@@ -67,6 +67,15 @@ fn an_sql_error_the_value_as_it_was_also_brings_is_not_reported() {
         })
     };
     assert!(run_sql_error_check("5", "ok", ScanSpeed::Thorough, rebuilt).is_none());
+    // Two rebuilds at once.
+    let twice = |p: &str| {
+        Some(if p.ends_with('\'') && !p.ends_with("''") {
+            "(sqlite3.OperationalError) table books already exists".to_string()
+        } else {
+            "ok".to_string()
+        })
+    };
+    assert!(run_sql_error_check("5", "ok", ScanSpeed::Thorough, twice).is_none());
 }
 
 #[test]
