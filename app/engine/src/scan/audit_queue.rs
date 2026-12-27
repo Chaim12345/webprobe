@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use crate::net::HistEntry;
+use webprobe_support::issues::ScanIssue;
 use webprobe_support::util;
 
 /// A parameter as the queue counts it: the last part of the path, numbers
@@ -162,6 +163,14 @@ impl AuditQueue {
     }
 }
 
+/// `issue` is a high or medium finding of `e` itself. Audits run side by
+/// side, so what is new on the list may be another item's.
+pub(super) fn worth_following(issue: &ScanIssue, e: &HistEntry) -> bool {
+    matches!(issue.sev.as_str(), "high" | "medium")
+        && issue.host == e.host
+        && Some(issue.path.as_str()) == e.path.split('?').next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +226,24 @@ mod tests {
         queue.found(&first);
         // /x/c shares the folder and /z/d the parameter name.
         assert_eq!(order(&mut queue), ["/x/c?n=1", "/z/d?k=2", "/y/b?m=1"]);
+    }
+
+    #[test]
+    fn another_item_s_finding_does_not_count() {
+        let (e, _) = item("GET", "/a/search?q=1");
+        let issue = |sev: &str, host: &str, path: &str| ScanIssue {
+            sev: sev.into(),
+            host: host.into(),
+            path: path.into(),
+            ..Default::default()
+        };
+        assert!(worth_following(&issue("high", &e.host, "/a/search"), &e));
+        assert!(!worth_following(&issue("low", &e.host, "/a/search"), &e));
+        assert!(!worth_following(&issue("high", &e.host, "/b/other"), &e));
+        assert!(!worth_following(
+            &issue("high", "elsewhere", "/a/search"),
+            &e
+        ));
     }
 
     #[test]

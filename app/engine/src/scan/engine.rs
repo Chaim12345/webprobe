@@ -2362,7 +2362,7 @@ fn audit_items(
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
         let found = (shared.issues.lock().iter().skip(known))
-            .any(|i| matches!(i.sev.as_str(), "high" | "medium"));
+            .any(|i| super::audit_queue::worth_following(i, &again));
         if found {
             queue.lock().found(&again);
         }
