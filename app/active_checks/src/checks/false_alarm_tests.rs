@@ -115,7 +115,7 @@ fn dom_findings(encode: bool) -> usize {
         )
     });
     // The probe is WebProbe's own, so it runs with the extra checks only.
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
     let mut e = crate::net::HistEntry {
         method: "GET".into(),
