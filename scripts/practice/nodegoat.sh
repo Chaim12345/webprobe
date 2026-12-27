@@ -129,7 +129,14 @@ sudo nsenter -t "$PID" -n unshare -m bash -c '
 
 [ ! -e "$W/limit-reached" ] || rc=124
 echo "$rc $(($(date +%s) - start))" >"$OUT/scan.rc"
-ns curl -s -o /dev/null -m 20 -w '%{http_code}' "${URL}login" >"$OUT/alive" || true
+# A scan cut at its limit can leave delay payloads queued in the app, which
+# then answers late: ask for a few minutes before calling it dead.
+for _ in $(seq 30); do
+  code=$(ns curl -s -o /dev/null -m 5 -w '%{http_code}' "${URL}login") || true
+  [ "$code" != 200 ] || break
+  sleep 5
+done
+echo "$code" >"$OUT/alive"
 docker logs "$NAME" >"$OUT/app.log" 2>&1 || true
 cleanup
 trap - EXIT
