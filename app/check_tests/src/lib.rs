@@ -7,7 +7,7 @@
 #[cfg(test)]
 use webprobe_core::{
     api_defs, codec, collaborator, cookie_jar, crawl, h2, h2_server, intercept_rules, intruder,
-    jwt, macros, mime, net, project, scan, scan_config, sync, util,
+    jwt, macros, mime, net, project, scan, scan_config, site_graph, sync, util,
 };
 
 /// Every check, registered as a program registers them.
@@ -49,6 +49,8 @@ mod jwt_tests;
 mod self_register_tests;
 #[cfg(test)]
 mod sign_scan_tests;
+#[cfg(test)]
+mod site_graph_tests;
 #[cfg(test)]
 mod stopped_scan_tests;
 #[cfg(test)]

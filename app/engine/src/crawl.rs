@@ -500,6 +500,9 @@ impl CrawlMemory {
 /// that is no redirect.
 fn keep_fetched(shared: &Shared, origin: &str, next: &Next, e: &HistEntry) {
     use crate::crawled_pages::{self, CrawledPage, PageRequest};
+    // #2259: every answer has a place in the graph, not only a page.
+    let asked = format!("{origin}{}", next.at);
+    crate::site_graph::reached(shared, &next.from, &e.method, &asked, next.way);
     let html = e.resp_raw.as_ref().is_some_and(|raw| {
         util::get_header(&util::parse_http(raw).headers, "Content-Type")
             .is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
@@ -2934,7 +2937,11 @@ fn page_loaded(
     if let Some(jpeg) = picture {
         page.set_picture(jpeg);
     }
+    crate::site_graph::reached(shared, &page.from, "GET", &url, page.way);
     let refused = cdp.gate.as_ref().map(|gate| &gate.refused);
+    for r in &cdp.seen[first..] {
+        crate::site_graph::reached(shared, &url, &r.method, &r.url, Way::Script);
+    }
     page.set_requests(
         cdp.seen[first..]
             .iter()
