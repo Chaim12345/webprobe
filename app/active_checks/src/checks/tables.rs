@@ -140,4 +140,5 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &Shellshock,
     &Log4Shell,
     &StrutsContentType,
+    &JsonpCallback,
 ];

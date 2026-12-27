@@ -203,6 +203,109 @@ fn a_json_operator_that_reaches_the_query_is_nosql_injection() {
     assert_eq!(found, ["username"]);
 }
 
+fn form_points(
+    path: &str,
+    body: &str,
+    answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+) -> Vec<String> {
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: HOST\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    points_reported(&NoSqlInjection, serve(answer), &req)
+}
+
+/// A login that looks the user up with what it is given and compares the
+/// password itself, and takes a JSON body as well as a form.
+fn lookup_login(req: &str) -> Vec<u8> {
+    if req.contains(r#""userName":{"$ne""#) {
+        page("200 OK", "<p>Invalid password</p>")
+    } else {
+        page("200 OK", "<p>Invalid username</p>")
+    }
+}
+
+#[test]
+fn a_form_login_that_takes_a_json_operator_is_nosql_injection() {
+    let form = "userName=ann&password=a+b%26c&_csrf=";
+    assert_eq!(form_points("/login", form, lookup_login), ["userName"]);
+}
+
+#[test]
+fn a_form_is_sent_as_json_only_when_it_is_a_login() {
+    // A server that reads forms alone answers every JSON body alike.
+    let form = "userName=ann&password=x";
+    let found = form_points("/login", form, |_| {
+        page("200 OK", "<p>Invalid username</p>")
+    });
+    assert!(found.is_empty(), "forms only: {found:?}");
+    // A sign-up and a change of password could store what they are sent, and
+    // a form with no password is no login.
+    let sent = Arc::new(AtomicUsize::new(0));
+    for (path, body) in [
+        ("/signup", "userName=ann&password=x"),
+        ("/account", "userName=ann&password=x&passwordRepeat=x"),
+        ("/search", "userName=ann"),
+    ] {
+        let seen = sent.clone();
+        form_points(path, body, move |req| {
+            if req.contains("Content-Type: application/json") {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+            lookup_login(req)
+        });
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+const ABOUT_ME: &str = "GET /me HTTP/1.1\r\nHost: HOST\r\nCookie: session=alice\r\n\r\n";
+
+/// The severity JSONP is reported with by a server whose `/me` wraps
+/// `data(signed_in)` in the callback it is given, if `wraps`.
+fn jsonp_severity(wraps: bool, data: fn(bool) -> &'static str) -> Option<String> {
+    let port = serve(move |req| {
+        let body = data(req.contains("Cookie: session=alice"));
+        let callback = req
+            .split_once("callback=")
+            .and_then(|(_, rest)| rest.split([' ', '&']).next());
+        let (kind, body) = match callback {
+            Some(name) if wraps => ("text/javascript", format!("/**/ {name}({body});")),
+            _ => ("application/json", body.to_string()),
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    });
+    let mut cx = context(port, ABOUT_ME);
+    cx.baseline = Arc::new(Baseline {
+        resp: cx.send(cx.req.as_bytes()),
+        raw: Vec::new(),
+        body: String::new(),
+        elapsed_ms: 0,
+    });
+    JsonpCallback.run(&cx);
+    let issues = cx.shared.issues.lock();
+    issues.iter().next().map(|i| i.sev.to_string())
+}
+
+#[test]
+fn an_endpoint_that_wraps_the_users_data_in_a_callback_is_reported() {
+    let own = |signed_in: bool| {
+        if signed_in {
+            r#"{"mail":"alice@a.test"}"#
+        } else {
+            "{}"
+        }
+    };
+    assert_eq!(jsonp_severity(true, own).as_deref(), Some("medium"));
+    // Data anybody gets is only noted, and JSON alone is nothing.
+    let open = |_: bool| r#"{"version":1}"#;
+    assert_eq!(jsonp_severity(true, open).as_deref(), Some("info"));
+    assert_eq!(jsonp_severity(false, own), None);
+}
+
 const SOCKET: &str = "GET /ws HTTP/1.1\r\nHost: HOST\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: abc\r\nSec-WebSocket-Version: 13\r\nCookie: session=alice\r\n\r\n";
 
 /// Whether a socket whose first message is `greeting(signed_in)` is

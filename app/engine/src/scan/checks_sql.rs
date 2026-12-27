@@ -254,13 +254,22 @@ pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
     None
 }
 
-/// An answer saying a table is not there, which the page did not say before.
-/// A quote added to a value does that to no table: the database is being
-/// rebuilt or is broken, whatever was sent.
+/// An answer saying a table is not there, or is there already, which the page
+/// did not say before. A quote added to a value does neither to a table: the
+/// database is being rebuilt or is broken, whatever was sent.
 fn table_missing(body: &str, base_body: &str) -> bool {
     let says = |text: &str| {
         let low = text.to_ascii_lowercase();
         low.contains("no such table")
+            || low.lines().any(|line| {
+                line.split(" already exists")
+                    .next()
+                    .filter(|before| before.len() < line.len())
+                    .is_some_and(|before| {
+                        let mut words = before.split_whitespace().rev();
+                        words.next().is_some() && words.next() == Some("table")
+                    })
+            })
     };
     says(body) && !says(base_body)
 }

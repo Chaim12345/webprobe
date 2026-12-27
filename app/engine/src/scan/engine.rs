@@ -1650,6 +1650,9 @@ fn crawl_run(
         );
         pending.extend(items);
         if shared.scan.run().stop.load(Ordering::SeqCst) {
+            if !crawl_only {
+                report_crawled(shared, pending, collect_gen);
+            }
             return;
         }
     }
@@ -1671,6 +1674,9 @@ fn crawl_run(
             pending.extend(found);
         }
         if shared.scan.run().stop.load(Ordering::SeqCst) {
+            if !crawl_only {
+                report_crawled(shared, pending, collect_gen);
+            }
             return;
         }
     }
@@ -1686,6 +1692,7 @@ fn crawl_run(
         shared.add_crawl_items(found.iter().cloned());
         pending.extend(found);
         if shared.scan.run().stop.load(Ordering::SeqCst) {
+            report_crawled(shared, pending, collect_gen);
             return;
         }
     }
@@ -2112,6 +2119,41 @@ fn parallel_items(shared: &Shared, items: usize) -> usize {
         .min(items.max(1))
 }
 
+/// Passive checks of crawled items a stopped or timed-out run will not audit.
+/// They send nothing, so what those pages show is still reported.
+fn report_unaudited(shared: &Shared, items: impl IntoIterator<Item = HistEntry>, collect_gen: u64) {
+    if !checks_registered() {
+        return;
+    }
+    let owner = shared.scan.owner();
+    // A stop is a wish to be done soon, also after a very large crawl.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    for e in items {
+        if std::time::Instant::now() > until {
+            break;
+        }
+        let mut passive = passive_check_for(shared, &e);
+        if !crate::scan_config::run_extra_checks(shared) {
+            passive.retain(burp_visible);
+        }
+        shared.scan.collect(collect_gen, &passive);
+        super::passive_merge::add_passive_issues_owned(shared, passive, owner);
+    }
+}
+
+/// [`report_unaudited`] for what a crawl has found and no audit has seen, the
+/// pages an audit would take.
+fn report_crawled(shared: &Shared, items: Vec<HistEntry>, collect_gen: u64) {
+    let static_refs = crate::crawl::static_reference_corpus(&items);
+    report_unaudited(
+        shared,
+        items.into_iter().filter(|e| {
+            crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs)
+        }),
+        collect_gen,
+    );
+}
+
 /// The most items a batch audits at once when those in progress leave the
 /// request pool half empty, as pages that are slow or limit requests do:
 /// three login pages held up a whole scan for four minutes.
@@ -2252,6 +2294,7 @@ fn audit_items(
     // or is out of time.
     let audit_one = |(e, attacked): (HistEntry, bool)| -> bool {
         if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
+            report_unaudited(shared, [e], collect_gen);
             return false;
         }
         records.update(e.id, |r| {
@@ -2325,8 +2368,10 @@ fn audit_items(
     };
     let workers = parallel_items(shared, audited.len());
     if workers <= 1 {
-        for e in audited {
+        let mut rest = audited.into_iter();
+        while let Some(e) = rest.next() {
             if !audit_one(e) {
+                report_unaudited(shared, rest, collect_gen);
                 return false;
             }
         }
@@ -2386,6 +2431,8 @@ fn audit_items(
             }
         });
         if cut_short.load(Ordering::SeqCst) {
+            let left = std::mem::take(&mut *queue.lock());
+            report_unaudited(shared, left, collect_gen);
             return false;
         }
     }
@@ -2655,10 +2702,7 @@ mod g11_tests {
                 .iter()
                 .any(|l| l.contains("scan.time_limit"))
         );
-        assert!(
-            shared.issues.lock().is_empty(),
-            "nothing audited, not even passively"
-        );
+        assert!(shared.issues.lock().is_empty(), "nothing actively audited");
         // A run sets its own deadline from the setting and clears it after.
         crate::scan_config::run_config(&shared)
             .lock()

@@ -185,6 +185,13 @@ pub const CH_ENV: CheckDef = CheckDef {
     confidence: "Certain",
 };
 
+pub const CH_METRICS: CheckDef = CheckDef {
+    id: "passive.metrics-exposed",
+    name: "Application metrics exposed",
+    sev: "low",
+    confidence: "Certain",
+};
+
 pub const CH_LOGIN_HTTP: CheckDef = CheckDef {
     id: "passive.login-form-http",
     name: "Cleartext submission of password",
