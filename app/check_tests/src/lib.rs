@@ -52,6 +52,8 @@ mod sign_scan_tests;
 #[cfg(test)]
 mod stopped_scan_tests;
 #[cfg(test)]
+mod target_health_tests;
+#[cfg(test)]
 mod tasks_tests;
 #[cfg(test)]
 mod visitor_crawl_tests;
