@@ -182,12 +182,22 @@ fn syntax_highlighting_colours_a_message_only_while_switched_on() {
             p.editor.highlight_requests = requests;
             p.editor.highlight_responses = responses;
         });
-        let colours = crate::theme::editor_colours();
         for (message, is_response, on) in [
             (&request[..], false, requests),
             (&response[..], true, responses),
         ] {
-            let got = header_colours(message, is_response);
+            // The palette is the whole process's: draw again if another test
+            // switched it in between.
+            let (colours, got) = loop {
+                let colours = crate::theme::editor_colours();
+                let got = header_colours(message, is_response);
+                let after = crate::theme::editor_colours();
+                if (after.header_name, after.header_value, after.text)
+                    == (colours.header_name, colours.header_value, colours.text)
+                {
+                    break (colours, got);
+                }
+            };
             if on {
                 assert!(got.contains(&colours.header_name), "{got:?}");
                 assert!(got.contains(&colours.header_value), "{got:?}");
