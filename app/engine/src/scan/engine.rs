@@ -2371,7 +2371,7 @@ fn audit_items(
         let mut rest = audited.into_iter();
         while let Some(e) = rest.next() {
             if !audit_one(e) {
-                report_unaudited(shared, rest, collect_gen);
+                report_unaudited(shared, rest.map(|(e, _)| e), collect_gen);
                 return false;
             }
         }
@@ -2432,7 +2432,7 @@ fn audit_items(
         });
         if cut_short.load(Ordering::SeqCst) {
             let left = std::mem::take(&mut *queue.lock());
-            report_unaudited(shared, left, collect_gen);
+            report_unaudited(shared, left.into_iter().map(|(e, _)| e), collect_gen);
             return false;
         }
     }
