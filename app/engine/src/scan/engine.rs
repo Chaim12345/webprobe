@@ -2123,6 +2123,43 @@ fn out_of_time(shared: &Shared) -> bool {
 
 /// `listed`: the caller already put `items` on the site map as its crawl
 /// found them (the live site map of a crawl-and-audit run).
+/// Copies of one page that are attacked. A single-page app answers every route
+/// its scripts name with the same page, and attacking each of them used up a
+/// scan's time (Juice Shop: 158 routes, one page).
+const COPIES_ATTACKED: usize = 3;
+
+/// The order the audit takes a crawl's items in, and whether each is attacked.
+/// Items with parameters come first, so a time limit cuts the least. A GET
+/// without parameters or a body, answered byte for byte like
+/// [`COPIES_ATTACKED`] before it, gets the passive checks only.
+fn audit_order(items: Vec<HistEntry>) -> Vec<(HistEntry, bool)> {
+    let mut copies: std::collections::HashMap<Vec<u8>, usize> = Default::default();
+    let mut planned: Vec<(bool, HistEntry, bool)> = items
+        .into_iter()
+        .map(|e| {
+            let body_of =
+                |raw: &[u8]| raw[util::parse_http(raw).head_len.min(raw.len())..].to_vec();
+            let plain =
+                e.method == "GET" && !e.path.contains('?') && body_of(&e.req_raw).is_empty();
+            // A short answer (an empty list, "OK") says nothing of the page.
+            let page = e
+                .resp_raw
+                .as_deref()
+                .filter(|_| plain && e.status.starts_with('2'))
+                .map(body_of)
+                .filter(|body| body.len() >= 256);
+            let attacked = page.is_none_or(|body| {
+                let seen = copies.entry(body).or_insert(0);
+                *seen += 1;
+                *seen <= COPIES_ATTACKED
+            });
+            (plain, e, attacked)
+        })
+        .collect();
+    planned.sort_by_key(|(plain, ..)| *plain);
+    planned.into_iter().map(|(_, e, a)| (e, a)).collect()
+}
+
 fn audit_items(
     shared: &Arc<Shared>,
     items: Vec<HistEntry>,
@@ -2155,6 +2192,21 @@ fn audit_items(
         .into_iter()
         .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
         .collect();
+    // Requests given whole are all attacked, in the order given.
+    let audited: Vec<(HistEntry, bool)> = if listed {
+        audit_order(audited)
+    } else {
+        audited.into_iter().map(|e| (e, true)).collect()
+    };
+    let copies = audited.iter().filter(|(_, attacked)| !attacked).count();
+    if copies > 0 {
+        shared.event(
+            Level::Info,
+            "scan.repeated_pages",
+            "Scanner: pages that repeat others byte for byte get the passive checks only",
+            &[Field::Count("items", copies as u64)],
+        );
+    }
     // #2175: the task's card counts these items, with one worker or several.
     let task = shared.scan.current_task();
     crate::tasks::audit_items_found(shared, task, audited.len());
@@ -2165,13 +2217,13 @@ fn audit_items(
         let config = config.lock();
         config.static_js && config.static_js_seconds > 0
     };
-    for e in &audited {
+    for (e, attacked) in &audited {
         let queued = Some(super::audit_record::Phase::Queued);
         let javascript = queued.filter(|_| analyses_scripts && has_scripts(e));
         records.update(e.id, |r| {
             *r = super::audit_record::AuditRecord {
                 passive: queued,
-                active: queued,
+                active: queued.filter(|_| *attacked),
                 javascript,
                 ..Default::default()
             };
@@ -2185,7 +2237,7 @@ fn audit_items(
         checks_registered().then(|| (active_checks_registered().defer_beside_checks)(shared));
     // One item's passive and active audit; false when the run was stopped
     // or is out of time.
-    let audit_one = |e: HistEntry| -> bool {
+    let audit_one = |(e, attacked): (HistEntry, bool)| -> bool {
         if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
             return false;
         }
@@ -2213,6 +2265,10 @@ fn audit_items(
             r.passive = Some(super::audit_record::Phase::Done);
             r.javascript = r.javascript.and(r.passive);
         });
+        if !attacked {
+            crate::tasks::audit_item_done(shared, task);
+            return true;
+        }
         // scanner.audit_optimization.maintain_session: the run's current
         // session, and a check after the item that it is still there.
         let session = session_upkeep(shared, &e);
@@ -3046,5 +3102,64 @@ mod g11_tests {
         let hit =
             run_form_action_reflected("v", b"", |p| Some(resp(&format!("<a href=\"{p}\">x</a>"))));
         assert!(hit.is_none());
+    }
+}
+
+#[cfg(test)]
+mod audit_order_tests {
+    use super::*;
+
+    fn item(method: &str, path: &str, body: &str) -> HistEntry {
+        let mut e = HistEntry {
+            method: method.into(),
+            path: path.into(),
+            status: "200".into(),
+            ..Default::default()
+        };
+        e.req_raw = format!("{method} {path} HTTP/1.1\r\nHost: a\r\n\r\n")
+            .into_bytes()
+            .into();
+        e.resp_raw = Some(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}")
+                .into_bytes()
+                .into(),
+        );
+        e
+    }
+
+    #[test]
+    fn repeated_pages_are_attacked_three_times_and_come_after_parameters() {
+        let shell = "<app-root></app-root>".repeat(20);
+        let mut items: Vec<HistEntry> = ["/a", "/b", "/c", "/d", "/e"]
+            .iter()
+            .map(|p| item("GET", p, &shell))
+            .collect();
+        // The same answer to a request with parameters is still attacked, and
+        // so are short answers that happen to agree.
+        items.push(item("GET", "/search?q=1", &shell));
+        items.extend(
+            ["/x", "/y", "/z", "/w"]
+                .iter()
+                .map(|p| item("GET", p, "[]")),
+        );
+        items.push(item("POST", "/login", &shell));
+        let planned: Vec<(String, bool)> = audit_order(items)
+            .into_iter()
+            .map(|(e, attacked)| (e.path, attacked))
+            .collect();
+        let want = [
+            ("/search?q=1", true),
+            ("/login", true),
+            ("/a", true),
+            ("/b", true),
+            ("/c", true),
+            ("/d", false),
+            ("/e", false),
+            ("/x", true),
+            ("/y", true),
+            ("/z", true),
+            ("/w", true),
+        ];
+        assert_eq!(planned, want.map(|(p, a)| (p.to_string(), a)));
     }
 }
