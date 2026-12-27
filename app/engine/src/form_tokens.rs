@@ -4,7 +4,7 @@
 //! Each audit item is looked at once. Only when the values its request
 //! carries are refused is the form's page asked for before each attack.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,8 @@ pub(crate) struct FormTokens {
     forms: Mutex<Vec<Arc<Form>>>,
     turns: Mutex<HashMap<(bool, String, u16), Turns>>,
     looked: Mutex<Looked>,
+    /// The pages that hand out a form's values: origin and path.
+    pages: Mutex<HashSet<(bool, String, u16, String)>>,
 }
 
 crate::net::tool_slot!(
@@ -364,10 +366,12 @@ pub(crate) fn kept(
     }
     let path = util::parse_http(raw).path;
     let path = path_only(&path);
+    let post = raw.starts_with(b"POST ");
+    let origin = |f: &&Arc<Form>| (f.https, f.port) == (https, port) && f.host == host;
     (forms.iter())
-        .filter(|f| (f.https, f.port) == (https, port) && f.host == host)
+        .filter(origin)
         .find(|f| {
-            if raw.starts_with(b"POST ") {
+            if post {
                 // A check on the path still needs the token, where the site
                 // asks for it before it looks at the path; only a short value
                 // could be another form's by chance.
@@ -379,6 +383,14 @@ pub(crate) fn kept(
             } else {
                 path_only(&f.page) == path
             }
+        })
+        .or_else(|| {
+            // The page of a form whose own item is done hands out new values
+            // too, so it takes turns for as long as another form is kept.
+            let page = (https, host.to_string(), port, path.to_string());
+            (!post && slot.pages.lock().contains(&page))
+                .then(|| forms.iter().find(origin))
+                .flatten()
         })
         .cloned()
 }
@@ -422,6 +434,12 @@ pub(crate) fn learn(shared: &Shared, e: &mut HistEntry) -> Option<Learned> {
     if form.sends_no_hidden_value(shared, &raw) {
         return None;
     }
+    slot.pages.lock().insert((
+        form.https,
+        form.host.clone(),
+        form.port,
+        path_only(&form.page).to_string(),
+    ));
     // A form that offered these very values when it was last looked at keeps
     // them: no second page load.
     let key = (
