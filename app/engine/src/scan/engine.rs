@@ -2292,6 +2292,19 @@ fn audit_items(
     }
     let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
     let fetched = webprobe_support::sync::Mutex::new(fetched);
+    // #2259: the next item is picked from what is known so far.
+    let queue = webprobe_support::sync::Mutex::new(super::audit_queue::AuditQueue::new(
+        audited,
+        listed,
+        |e| {
+            let url = format!(
+                "{}{}",
+                crate::crawl_login::origin_url(e),
+                e.path.trim_start_matches('/')
+            );
+            crate::site_graph::place(shared, &e.method, &url).map_or(u32::MAX, |p| p.depth)
+        },
+    ));
     // The client-side desync pause runs on while the next items are audited;
     // this waits for it before the batch returns.
     let _beside =
@@ -2344,9 +2357,15 @@ fn audit_items(
         crate::tasks::ItemErrors::begin(shared);
         let oob = pooled_oob(shared, &e.req_raw);
         let smtp = pooled_smtp(shared, &e.req_raw);
+        let known = shared.issues.lock().len();
         start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
+        let found = (shared.issues.lock().iter().skip(known))
+            .any(|i| matches!(i.sev.as_str(), "high" | "medium"));
+        if found {
+            queue.lock().found(&again);
+        }
         outcomes
             .lock()
             .record(shared, shared.scan.current_task(), &again);
@@ -2372,12 +2391,15 @@ fn audit_items(
         crate::tasks::audit_item_done(shared, task);
         true
     };
-    let workers = parallel_items(shared, audited.len());
+    let workers = parallel_items(shared, queue.lock().len());
     if workers <= 1 {
-        let mut rest = audited.into_iter();
-        while let Some(e) = rest.next() {
+        loop {
+            let Some(e) = queue.lock().take() else {
+                break;
+            };
             if !audit_one(e) {
-                report_unaudited(shared, rest.map(|(e, _)| e), collect_gen);
+                let left = queue.lock().drain();
+                report_unaudited(shared, left, collect_gen);
                 return false;
             }
         }
@@ -2386,7 +2408,6 @@ fn audit_items(
         // busy flag, progress and failure flag) that shares the batch's
         // stop token and stored-input store. The scan request pool still
         // caps the requests in flight across all of them.
-        let queue = webprobe_support::sync::Mutex::new(std::collections::VecDeque::from(audited));
         let parent = shared.scan.run();
         let context = crate::net::SendContext::capture();
         let cut_short = std::sync::atomic::AtomicBool::new(false);
@@ -2407,7 +2428,7 @@ fn audit_items(
             if spare && !permits.wait_for_room(shared, over) {
                 return None;
             }
-            queue.lock().pop_front()
+            queue.lock().take()
         };
         std::thread::scope(|scope| {
             for worker in 0..MOST_ITEMS.min(items) {
@@ -2437,8 +2458,8 @@ fn audit_items(
             }
         });
         if cut_short.load(Ordering::SeqCst) {
-            let left = std::mem::take(&mut *queue.lock());
-            report_unaudited(shared, left.into_iter().map(|(e, _)| e), collect_gen);
+            let left = queue.lock().drain();
+            report_unaudited(shared, left, collect_gen);
             return false;
         }
     }
