@@ -14,6 +14,8 @@
 //! 4. JSON operator object: a top-level JSON string field set to
 //!    `{"$ne": R}` and `{"$eq": R}` answers differently (twice), leaving out
 //!    what changes between answers to `$eq` alone (a request id).
+//! 5. The same for a login form: a urlencoded body with one password field
+//!    is sent as a JSON object, which many servers take as well.
 //!
 //! Requests whose path looks like a write (update, delete, ...) are not
 //! probed: an injectable filter there could change data.
@@ -86,6 +88,72 @@ fn with_json_field(raw: &str, name: &str, value: serde_json::Value) -> Option<St
     obj.insert(name.to_string(), value);
     let out = format!("{head}\r\n\r\n{doc}");
     Some(String::from_utf8_lossy(&util::update_content_length(out.as_bytes())).into_owned())
+}
+
+/// A urlencoded login as a JSON object of the same fields. None for any other
+/// request: no password field, or two (a sign-up, a change of password), a
+/// repeated field, or a sign-up path.
+fn login_form_as_json(raw: &str) -> Option<String> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    let mut lines: Vec<&str> = head.split("\r\n").collect();
+    let path = lines.first()?.split(' ').nth(1)?.to_ascii_lowercase();
+    if ["signup", "sign-up", "sign_up", "register"]
+        .iter()
+        .any(|w| path.contains(w))
+    {
+        return None;
+    }
+    let content_type = lines.iter().position(|line| {
+        let low = line.to_ascii_lowercase();
+        low.starts_with("content-type:") && low.contains("x-www-form-urlencoded")
+    })?;
+    lines[content_type] = "Content-Type: application/json";
+    let decode = |s: &str| util::url_decode(&s.replace('+', " "));
+    let mut fields = serde_json::Map::new();
+    let mut passwords = 0;
+    for pair in body.split('&').filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = decode(name);
+        let low = name.to_ascii_lowercase();
+        passwords += usize::from(low.contains("pass") || low.contains("pwd"));
+        if fields.insert(name, decode(value).into()).is_some() {
+            return None;
+        }
+    }
+    if passwords != 1 {
+        return None;
+    }
+    let out = format!(
+        "{}\r\n\r\n{}",
+        lines.join("\r\n"),
+        serde_json::Value::Object(fields)
+    );
+    Some(String::from_utf8_lossy(&util::update_content_length(out.as_bytes())).into_owned())
+}
+
+/// Sends a probe under the name its answer is later shown by.
+type Probe<'a> = &'a dyn Fn(&str, Option<String>) -> Option<Vec<u8>>;
+
+/// Whether the JSON field `name` of `base` set to `{"$ne": r}` and to
+/// `{"$eq": r}` is answered differently, confirmed once. `$eq`, `$ne`, `$eq`
+/// again, twice over: each `$ne` answer must differ from all the `$eq` answers
+/// so far, so one that changes by itself is not taken for an operator.
+fn operator_object_differs(base: &str, name: &str, r: &str, send: Probe<'_>) -> bool {
+    let mut eqs = Vec::new();
+    let mut differs = |tag: &str| {
+        let probe = |key: String, o: &str| {
+            let object = serde_json::json!({ format!("${o}"): r });
+            send(&key, with_json_field(base, name, object))
+        };
+        eqs.push(probe(format!("eq{tag}"), "eq")?);
+        let ne = probe(format!("ne{tag}"), "ne")?;
+        if !operator_difference(&ne, &eqs, &["$ne", "$eq"]) {
+            return Some(false);
+        }
+        eqs.push(probe(format!("eq{tag}2"), "eq")?);
+        Some(operator_difference(&ne, &eqs, &["$ne", "$eq"]))
+    };
+    differs("a") == Some(true) && differs("b") == Some(true)
 }
 
 /// Whether `$ne` answered differently from `$eq` in what they return, once
@@ -224,6 +292,19 @@ impl PointCheck for NoSqlInjection {
                         &["nea", "eqa"],
                     );
                 }
+                // 5. A login form, sent as JSON.
+                if !query
+                    && let Some(json) = login_form_as_json(&cx.req)
+                    && operator_object_differs(&json, &ip.name, &r, &send)
+                {
+                    return report(
+                        format!(
+                            "the login was sent as a JSON object, and its field <b>{}</b> set to <b>{{\"$ne\": \"{r}\"}}</b> and to <b>{{\"$eq\": \"{r}\"}}</b> gave consistently different responses: the object is used as a query operator.",
+                            util::html_encode(&ip.name)
+                        ),
+                        &["nea", "eqa"],
+                    );
+                }
                 // 3. $where syntax.
                 let quote = |key: &str, suffix: &str| {
                     let v = util::encode_url_param(&format!(
@@ -248,25 +329,8 @@ impl PointCheck for NoSqlInjection {
                 }
             }
             IpKind::Json(_) | IpKind::GraphqlArg { .. } => {
-                let obj = |o: &str| serde_json::json!({ format!("${o}"): r });
-                let marks = ["$ne", "$eq"];
-                // $eq, $ne, $eq again, twice over. Each $ne answer must
-                // differ from all the $eq answers so far, so one that
-                // changes by itself is not taken for an operator.
-                let mut eqs = Vec::new();
-                let mut differs = |tag: &str| {
-                    let probe = |key: String, o: &str| {
-                        send(&key, with_json_field(&cx.req, &ip.name, obj(o)))
-                    };
-                    eqs.push(probe(format!("eq{tag}"), "eq")?);
-                    let ne = probe(format!("ne{tag}"), "ne")?;
-                    if !operator_difference(&ne, &eqs, &marks) {
-                        return Some(false);
-                    }
-                    eqs.push(probe(format!("eq{tag}2"), "eq")?);
-                    Some(operator_difference(&ne, &eqs, &marks))
-                };
-                if differs("a") == Some(true) && differs("b") == Some(true) {
+                let differs = operator_object_differs(&cx.req, &ip.name, &r, &send);
+                if differs {
                     report(
                         format!(
                             "the JSON field <b>{}</b> set to <b>{{\"$ne\": \"{r}\"}}</b> and to <b>{{\"$eq\": \"{r}\"}}</b> gave consistently different responses: the object is used as a query operator.",
