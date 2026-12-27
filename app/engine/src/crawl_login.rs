@@ -459,6 +459,29 @@ pub fn session_lost(shared: &Shared, e: &net::HistEntry, creds: &LoginCredential
     send(shared, &o, e.req_raw.to_vec()).is_some_and(|r| is_login_page(&r, creds))
 }
 
+/// Whether the server of `e` answers a plain GET at all, whatever the
+/// status. It asks for the start page, or for `e`'s own path without the
+/// query when the scope leaves the start page out.
+pub(crate) fn answers(shared: &Shared, e: &net::HistEntry) -> bool {
+    let root = origin_url(e);
+    let authority = root
+        .split_once("://")
+        .map_or("", |(_, a)| a.trim_end_matches('/'));
+    let host = util::get_header(&util::parse_http(&e.req_raw).headers, "Host");
+    let o = Origin {
+        https: e.https,
+        host: e.host.clone(),
+        port: e.port,
+        authority: host.unwrap_or_else(|| authority.to_string()),
+    };
+    let path = if shared.scope.lock().admits_found(&root) {
+        "/"
+    } else {
+        e.path.split('?').next().unwrap_or("/")
+    };
+    get(shared, &o, path).is_some_and(|r| !r.is_empty())
+}
+
 /// Same-origin links on a page that look like they lead to a login.
 pub(crate) fn login_links(page: &str) -> Vec<String> {
     links_with(
