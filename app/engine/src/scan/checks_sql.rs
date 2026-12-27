@@ -210,6 +210,10 @@ pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
         let mut probe = |suffix: &str| {
             send(&format!("{value}{suffix}")).and_then(|raw| {
                 let (st, body) = split_resp(&raw);
+                // The value as it was keeps counting: its error ends a finding.
+                if !suffix.is_empty() && table_missing(body, base_body) {
+                    return None;
+                }
                 sql_error_in(body, base_body).or_else(|| {
                     generic_error_in(st, body, base_status, base_body)
                         .filter(|_| !own)
@@ -248,6 +252,17 @@ pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
         }
     }
     None
+}
+
+/// An answer saying a table is not there, which the page did not say before.
+/// A quote added to a value does that to no table: the database is being
+/// rebuilt or is broken, whatever was sent.
+fn table_missing(body: &str, base_body: &str) -> bool {
+    let says = |text: &str| {
+        let low = text.to_ascii_lowercase();
+        low.contains("no such table")
+    };
+    says(body) && !says(base_body)
 }
 
 /// (status, body) of a raw response; a bare body string counts as a 200.
