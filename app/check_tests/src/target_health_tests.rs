@@ -1,0 +1,131 @@
+//! A target that stops answering is noticed, waited for and then left alone.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use crate::wsdl_tests::lab_serve;
+
+const ITEMS: usize = 24;
+
+/// What the lab server does with a request whose query holds a payload.
+#[derive(Clone, Copy, PartialEq)]
+enum OnPayload {
+    /// Stops answering anything, for good.
+    Dies,
+    /// Stops answering anything for this many seconds.
+    Restarts(u64),
+    /// Drops that request and nothing else.
+    Drops,
+}
+
+struct Seen {
+    events: Vec<String>,
+    /// Item pages asked for while the server answered nothing.
+    unanswered: HashSet<String>,
+    /// Payload requests answered after the outage.
+    after: usize,
+    passive: bool,
+}
+
+fn scan(on_payload: OnPayload) -> Seen {
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let shared = crate::net::Shared::in_memory();
+    let died: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let unanswered: Arc<Mutex<HashSet<String>>> = Arc::default();
+    let after: Arc<Mutex<usize>> = Arc::default();
+    let (died_in, unanswered_in, after_in) = (died.clone(), unanswered.clone(), after.clone());
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |_, target, _| {
+        let payload = ["%27", "%22", "%3C", "'", "<"]
+            .iter()
+            .any(|p| target.contains(p));
+        let mut died = died_in.lock().unwrap();
+        if payload && on_payload == OnPayload::Drops {
+            return String::new();
+        }
+        if payload && died.is_none() {
+            *died = Some(Instant::now());
+        }
+        if let Some(at) = *died {
+            let out = match on_payload {
+                OnPayload::Restarts(seconds) => at.elapsed().as_secs() < seconds,
+                _ => true,
+            };
+            if out {
+                let page = target.split('?').next().unwrap_or_default();
+                if page
+                    .strip_prefix("/p")
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+                {
+                    unanswered_in.lock().unwrap().insert(page.to_string());
+                }
+                return String::new();
+            }
+            if payload {
+                *after_in.lock().unwrap() += 1;
+            }
+        }
+        let mut text =
+            "<form action=/in method=post><input type=password name=p></form>".to_string();
+        if target == "/" {
+            for i in 0..ITEMS {
+                text.push_str(&format!("<a href=/p{i}?q=1>p</a>"));
+            }
+        }
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    cfg.crawl.strategy = "faster".into();
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    crate::scan::crawl_and_audit(&shared, &[format!("http://127.0.0.1:{port}/")], false);
+    let passive = shared
+        .issues
+        .lock()
+        .iter()
+        .any(|i| i.name.contains("password"));
+    let events = shared.events.lock().iter().map(|l| l.to_string()).collect();
+    let unanswered = unanswered.lock().unwrap().clone();
+    let after = *after.lock().unwrap();
+    Seen {
+        events,
+        unanswered,
+        after,
+        passive,
+    }
+}
+
+fn said(seen: &Seen, code: &str) -> bool {
+    seen.events.iter().any(|l| l.contains(code))
+}
+
+#[test]
+fn a_dead_target_is_left_alone() {
+    let seen = scan(OnPayload::Dies);
+    assert!(said(&seen, "scan.target.down"), "{:?}", seen.events);
+    assert!(seen.passive, "passive checks still report");
+    assert!(
+        seen.unanswered.len() < ITEMS / 2,
+        "{} items were audited against a dead server",
+        seen.unanswered.len()
+    );
+}
+
+#[test]
+fn a_target_that_restarts_is_audited_on() {
+    let seen = scan(OnPayload::Restarts(3));
+    assert!(said(&seen, "scan.target.back"), "{:?}", seen.events);
+    assert!(!said(&seen, "scan.target.down"));
+    assert!(seen.after > 0);
+}
+
+#[test]
+fn dropped_payloads_do_not_stop_the_audit() {
+    let seen = scan(OnPayload::Drops);
+    assert!(!said(&seen, "scan.target.down"), "{:?}", seen.events);
+    assert!(!said(&seen, "scan.target.back"));
+}
