@@ -493,7 +493,7 @@ pub fn variants(path: &str, cfg: &DiscoveryConfig) -> Vec<String> {
         .collect()
 }
 
-fn random_name() -> String {
+pub(crate) fn random_name() -> String {
     use rand::Rng;
     let mut r = rand::thread_rng();
     (0..12)

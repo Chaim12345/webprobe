@@ -2176,12 +2176,10 @@ fn out_of_time(shared: &Shared) -> bool {
     up
 }
 
-/// `listed`: the caller already put `items` on the site map as its crawl
-/// found them (the live site map of a crawl-and-audit run).
 /// Copies of one page that are attacked. A single-page app answers every route
 /// its scripts name with the same page, and attacking each of them used up a
 /// scan's time (Juice Shop: 158 routes, one page).
-const COPIES_ATTACKED: usize = 3;
+pub(super) const COPIES_ATTACKED: usize = 3;
 
 /// The order the audit takes a crawl's items in, and whether each is attacked.
 /// Items with parameters come first, so a time limit cuts the least. A GET
@@ -2215,6 +2213,8 @@ fn audit_order(items: Vec<HistEntry>) -> Vec<(HistEntry, bool)> {
     planned.into_iter().map(|(_, e, a)| (e, a)).collect()
 }
 
+/// `listed`: the caller already put `items` on the site map as its crawl
+/// found them (the live site map of a crawl-and-audit run).
 fn audit_items(
     shared: &Arc<Shared>,
     items: Vec<HistEntry>,
@@ -2249,7 +2249,13 @@ fn audit_items(
         .collect();
     // Requests given whole are all attacked, in the order given.
     let audited: Vec<(HistEntry, bool)> = if listed {
-        audit_order(audited)
+        let mut planned = audit_order(audited);
+        // #2257: one page under many folders, when the server says so.
+        super::folder_copies::skip(&mut planned, &crate::discovery::random_name(), |e, raw| {
+            let stopped = shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared);
+            (!stopped).then(|| crate::crawl_login::fetch(shared, e, raw))?
+        });
+        planned
     } else {
         audited.into_iter().map(|e| (e, true)).collect()
     };
