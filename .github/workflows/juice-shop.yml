@@ -1,0 +1,88 @@
+# A signed-in scan of OWASP Juice Shop with every option on (#2164). Run it by
+# hand against any branch:
+#   gh workflow run juice-shop.yml -f ref=BRANCH -f limit=60m
+# A change to the harness itself runs it for 5 minutes, to prove the plumbing.
+name: Juice Shop scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to build and scan with (empty: the one this runs from)"
+        type: string
+        default: ""
+      limit:
+        description: "Scan time limit"
+        type: string
+        default: "60m"
+  pull_request:
+    paths:
+      - .github/workflows/juice-shop.yml
+      - scripts/practice/**
+
+permissions:
+  contents: read
+
+env:
+  # As in manual-build.yml, whose release cache this job reads.
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: "1.100.0"
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    # The build, a 60 minute scan and its 10 minute grace.
+    timeout-minutes: 150
+    steps:
+      - name: Check out the source to scan with
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Check out the harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+          sparse-checkout: scripts/practice
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: manual-build-x86_64-release
+          save-if: false
+      - name: Build the scanner
+        working-directory: app
+        run: |
+          git rev-parse HEAD
+          cargo build --locked --release --bin webprobe-headless
+      - name: Fetch the Collaborator server
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfLo interactsh.zip https://github.com/projectdiscovery/interactsh/releases/download/v1.4.1/interactsh-server_1.4.1_linux_amd64.zip
+          echo "b7dde5f294dc4ca5f3ec3d1b9dec5f3ad3939ea77a68e286909c014369f5115e  interactsh.zip" | sha256sum -c -
+          unzip -q interactsh.zip interactsh-server -d interactsh
+      - name: Scan Juice Shop
+        env:
+          LIMIT: ${{ inputs.limit || '5m' }}
+          PROOF_RUN: ${{ github.event_name == 'pull_request' }}
+        run: |
+          rc=0
+          INTERACTSH="$RUNNER_TEMP/interactsh/interactsh-server" \
+            bash harness/scripts/practice/juice-shop.sh app/target/release/webprobe-headless "$RUNNER_TEMP/juice" "$LIMIT" || rc=$?
+          [ ! -f "$RUNNER_TEMP/juice/summary.md" ] || cat "$RUNNER_TEMP/juice/summary.md" >>"$GITHUB_STEP_SUMMARY"
+          # A 5 minute run is not expected to find anything.
+          if [ "$PROOF_RUN" = true ] && [ "$rc" = 1 ]; then rc=0; fi
+          exit "$rc"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: juice-shop-scan
+          path: ${{ runner.temp }}/juice
+          if-no-files-found: warn
+          retention-days: 7
