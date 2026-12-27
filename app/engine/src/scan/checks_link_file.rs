@@ -40,7 +40,30 @@ pub fn run_link_manip_check<F: FnMut(&str) -> Option<Vec<u8>>>(
         Some(LinkManipHit { payload, target })
     };
     let own_path = value.starts_with('/') && !value.starts_with("//");
-    probe(token.clone()).or_else(|| own_path.then(|| probe(format!("{value}{token}")))?)
+    probe(token.clone())
+        .or_else(|| own_path.then(|| probe(format!("{value}{token}")))?)
+        .or_else(|| {
+            keeping_probes(value, &token)
+                .into_iter()
+                .find_map(&mut probe)
+        })
+}
+
+/// For an application that takes an address only if the original one is in it
+/// or starts it: probes that keep a URL value and still lead elsewhere. None
+/// for a value that is no URL.
+pub(super) fn keeping_probes(value: &str, token: &str) -> Vec<String> {
+    let Some((_, site)) = value.split_once("://") else {
+        return Vec::new();
+    };
+    // Behind a line break, past a check that wants it at a line's start.
+    let mut probes = vec![format!("https://{token}.example/?a\n{value}")];
+    // Behind a bare site the token makes a longer host, past a check of how
+    // the address starts. Behind a page it would stay on the same site.
+    if !site.contains(['/', '?', '#']) {
+        probes.push(format!("{value}{token}"));
+    }
+    probes
 }
 
 /// burp.Zulm: valid (same-file) and invalid path variants of a path-like
