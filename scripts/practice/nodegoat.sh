@@ -49,6 +49,7 @@ printf 'hosts: files dns\n' >"$W/nsswitch.conf"
 docker build -q -t "$IMAGE" "$SOURCE" >/dev/null
 docker run -d --name "$DB" --network none mongo:4.4 >/dev/null
 docker run -d --name "$NAME" --network "container:$DB" \
+  -v "$W/resolv.conf:/etc/resolv.conf:ro" \
   -v "$HERE/keepalive.js:/lab/keepalive.js:ro" \
   -e MONGODB_URI=mongodb://127.0.0.1:27017/nodegoat \
   "$IMAGE" sh -c "until node artifacts/db-reset.js; do sleep 2; done
