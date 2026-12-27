@@ -101,6 +101,17 @@ PY
 ) >"$OUT/mem.log" &
 SAMPLER=$!
 
+# Asks the scanner to stop at the limit, which it does by writing its report,
+# and ends it 10 minutes later if it has not. Not timeout(1): the one of
+# newer images killed the scanner outright.
+LIMITED='
+  limit=$1 reached=$2; shift 2
+  "$@" & scan=$!
+  ( sleep "$limit" && : >"$reached" && kill -TERM $scan && sleep 600 && kill -KILL $scan ) & watch=$!
+  wait $scan; rc=$?
+  pkill -P $watch; kill $watch 2>/dev/null
+  exit $rc'
+
 start=$(date +%s)
 rc=0
 # A mount namespace for the resolver, then back to the calling user: the
@@ -111,7 +122,7 @@ sudo nsenter -t "$PID" -n unshare -m bash -c '
   mount --bind "$1/nsswitch.conf" "$(readlink -f /etc/nsswitch.conf)" || exit 2
   cd "$1" && shift
   exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups -- "$@"
-' _ "$W" timeout -s INT -k 10m "$LIMIT" \
+' _ "$W" bash -c "$LIMITED" _ "$LIMIT" "$W/limit-reached" \
   env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME="$W/home" XDG_CONFIG_HOME="$W/xdg" \
   WEBPROBE_CONFIG_DIR="$W/cfg" TMPDIR="$W/tmp" WEBPROBE_EXTRA_CA="$W/oast/ca.pem" WEBPROBE_CHROMIUM="$BROWSER" \
   "$BIN" --config-file "$W/rule.json" --data-dir "$W/data" scan "$URL" \
@@ -120,6 +131,7 @@ sudo nsenter -t "$PID" -n unshare -m bash -c '
   --collaborator oast.test --collaborator-wait 30 \
   --check-stats stats.json --logger-export log.jsonl --report report.xml >"$W/scan.log" 2>&1 || rc=$?
 
+[ ! -e "$W/limit-reached" ] || rc=124
 echo "$rc $(($(date +%s) - start))" >"$OUT/scan.rc"
 ns curl -s -o /dev/null -m 20 -w '%{http_code}' "$URL" >"$OUT/alive" || true
 docker logs "$NAME" >"$OUT/app.log" 2>&1 || true
