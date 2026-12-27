@@ -446,17 +446,22 @@ pub fn refresh(shared: &Shared, e: &mut net::HistEntry) {
     e.req_raw = raw.into();
 }
 
-/// scanner.audit_optimization.maintain_session: send `e`'s request with
-/// the session once more; true when the answer is a login page, so the
-/// session was lost during its audit.
-pub fn session_lost(shared: &Shared, e: &net::HistEntry, creds: &LoginCredentials) -> bool {
+/// Send `raw`, a variant of `e`'s request, to its server with the session.
+pub fn fetch(shared: &Shared, e: &net::HistEntry, raw: Vec<u8>) -> Option<Vec<u8>> {
     let o = Origin {
         https: e.https,
         host: e.host.clone(),
         port: e.port,
         authority: String::new(),
     };
-    send(shared, &o, e.req_raw.to_vec()).is_some_and(|r| is_login_page(&r, creds))
+    send(shared, &o, raw)
+}
+
+/// scanner.audit_optimization.maintain_session: send `e`'s request with
+/// the session once more; true when the answer is a login page, so the
+/// session was lost during its audit.
+pub fn session_lost(shared: &Shared, e: &net::HistEntry, creds: &LoginCredentials) -> bool {
+    fetch(shared, e, e.req_raw.to_vec()).is_some_and(|r| is_login_page(&r, creds))
 }
 
 /// Whether the server of `e` answers a plain GET at all, whatever the
