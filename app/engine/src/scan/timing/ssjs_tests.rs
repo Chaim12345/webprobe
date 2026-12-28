@@ -136,26 +136,21 @@ fn canaries() -> impl FnMut() -> String {
     }
 }
 
+fn waits(sent: &[String]) -> Vec<u64> {
+    sent.iter().map(|s| wait_ms(s)).collect()
+}
+
 #[test]
-fn one_attack_then_two_and_twenty_two_second_pairs_with_a_new_canary_each() {
+fn a_quick_page_is_held_for_seconds_with_a_new_canary_each_time() {
     let list = payloads("abc", ScanSpeed::Normal, kind("abc"));
     let mut t = Target {
         accepts: |p: &str| p.starts_with("abc'+"),
         sent: vec![],
     };
-    let Outcome::Hit(hit) = run_ssjs_check(
-        &mut t,
-        "abc",
-        &list,
-        &FIRST,
-        &CONFIRM,
-        &cfg(3),
-        &mut canaries(),
-    ) else {
+    let Outcome::Hit(hit) = run_ssjs_check(&mut t, "abc", &list, &cfg(3), &mut canaries()) else {
         panic!("no hit: {:?}", t.sent);
     };
-    let waits: Vec<u64> = t.sent.iter().map(|s| wait_ms(s)).collect();
-    assert_eq!(waits, [20000, 2000, 22000, 2000, 22000, 2000, 22000]);
+    assert_eq!(waits(&t.sent), [4000, 0, 6000, 0, 6000, 0, 6000]);
     let canaries: std::collections::HashSet<_> = t
         .sent
         .iter()
@@ -166,8 +161,59 @@ fn one_attack_then_two_and_twenty_two_second_pairs_with_a_new_canary_each() {
     assert_eq!(hit.canary, "cv001");
     assert_eq!(hit.sent.evidence, 0);
     assert!(
-        hit.text.starts_with("'+(function(){if(typeof cv001===") && hit.text.contains("b-a<20000")
+        hit.text.starts_with("'+(function(){if(typeof cv001===") && hit.text.contains("b-a<4000")
     );
+}
+
+/// The time of a slow page could hide the short delays.
+#[test]
+fn a_slow_page_gets_the_long_delays() {
+    let list = payloads("abc", ScanSpeed::Normal, kind("abc"));
+    let mut t = Target {
+        accepts: |p: &str| p.starts_with("abc'+"),
+        sent: vec![],
+    };
+    let cfg = TimingConfig {
+        baseline_ms: QUICK_MS + 1,
+        ..cfg(1)
+    };
+    let got = run_ssjs_check(&mut t, "abc", &list, &cfg, &mut canaries());
+    assert!(matches!(got, Outcome::Hit(_)), "{:?}", t.sent);
+    assert_eq!(waits(&t.sent), [20000, 2000, 22000]);
+}
+
+/// A server that adds up to five seconds of its own to every other answer.
+struct Unsteady(Target<fn(&str) -> bool>);
+
+impl TimedSend for Unsteady {
+    type Evidence = usize;
+    fn send(&mut self, payload: &str, t: Duration) -> Option<Sent<usize>> {
+        let mut sent = self.0.send(payload, t)?;
+        if self.0.sent.len().is_multiple_of(2) {
+            sent.probe.elapsed_ms += 5000;
+        }
+        Some(sent)
+    }
+}
+
+#[test]
+fn a_pair_lost_with_short_delays_is_tried_with_long_ones() {
+    let list = payloads("abc", ScanSpeed::Normal, kind("abc"));
+    let run = |accepts: fn(&str) -> bool| {
+        let mut t = Unsteady(Target {
+            accepts,
+            sent: vec![],
+        });
+        let got = run_ssjs_check(&mut t, "abc", &list, &cfg(1), &mut canaries());
+        (matches!(got, Outcome::Hit(_)), waits(&t.0.sent))
+    };
+    // The control of the short pair took as long as its attack.
+    assert_eq!(
+        run(|p| p.starts_with("abc'+")),
+        (true, vec![4000, 0, 6000, 20000, 2000, 22000])
+    );
+    // Its own time alone is no finding.
+    assert_eq!(run(|_| false), (false, vec![4000]));
 }
 
 #[test]
@@ -197,20 +243,14 @@ fn a_lost_pair_moves_on_to_the_next_payload() {
         },
         sent: vec![],
     };
-    let Outcome::Hit(hit) = run_ssjs_check(
-        &mut t,
-        "{\"q\":1}",
-        &list,
-        &FIRST,
-        &CONFIRM,
-        &cfg(1),
-        &mut canaries(),
-    ) else {
+    let Outcome::Hit(hit) = run_ssjs_check(&mut t, "{\"q\":1}", &list, &cfg(1), &mut canaries())
+    else {
         panic!("no hit: {:?}", t.sent);
     };
     assert_eq!(hit.context, JsContext::Json);
-    // Mongo: attack + one lost pair; single-quoted: one attack; JSON break: attack + pair.
-    assert_eq!(t.sent.len(), 3 + 1 + 3);
+    // Mongo: attack + one lost pair, and a long attack that delays no more;
+    // single-quoted: one attack; JSON break: attack + pair.
+    assert_eq!(t.sent.len(), 3 + 1 + 1 + 3);
 }
 
 #[test]
@@ -221,15 +261,7 @@ fn nothing_delays_nothing_is_reported() {
         sent: vec![],
     };
     assert!(matches!(
-        run_ssjs_check(
-            &mut t,
-            "1",
-            &list,
-            &FIRST,
-            &CONFIRM,
-            &cfg(3),
-            &mut canaries()
-        ),
+        run_ssjs_check(&mut t, "1", &list, &cfg(3), &mut canaries()),
         Outcome::Miss
     ));
     assert_eq!(t.sent.len(), list.len());
