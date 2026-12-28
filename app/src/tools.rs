@@ -2997,9 +2997,9 @@ mod save_restore_tests {
                 attempts: 1,
                 request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-                matches: vec![true],
+                matches: vec![2],
                 extracts: vec![None],
-                reflected: vec![false],
+                reflected: vec![0],
                 ..Default::default()
             }));
         app.intr.x.run = Some(run);
@@ -3131,9 +3131,9 @@ mod save_restore_tests {
                 attempts: 1,
                 request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-                matches: vec![true],
+                matches: vec![2],
                 extracts: vec![None],
-                reflected: vec![false],
+                reflected: vec![0],
                 ..Default::default()
             }));
         app.intr.x.run = Some(run);
@@ -3343,7 +3343,7 @@ mod save_restore_tests {
                 attempts: 1,
                 request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"HTTP/1.1 200 OK\r\n\r\nerror".to_vec()),
-                matches: vec![true],
+                matches: vec![2],
                 first_byte_ms: Some(3),
                 why: "said".into(),
                 comment: "look again".into(),
@@ -3401,7 +3401,7 @@ mod save_restore_tests {
             .iter()
             .position(|c| c == "error")
             .expect("error column");
-        assert_eq!(cells[at], "1");
+        assert_eq!(cells[at], "2");
         assert!(!cols.iter().any(|c| c == "welcome"));
 
         // An older file has no captured settings: rows use the editor's.
