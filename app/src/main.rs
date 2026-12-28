@@ -197,6 +197,7 @@ mod ui_prefs_ui;
 mod undo;
 mod update_check;
 mod widgets;
+mod ws_menu;
 mod ws_rows;
 use webprobe_core::upstream;
 use webprobe_core::util;

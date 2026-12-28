@@ -3450,7 +3450,7 @@ fn ws_handshake_text(parts: &[(String, String)]) -> String {
 }
 
 /// The built-in WebSockets history columns, with their first widths.
-const WS_COLUMNS: [(&str, f32); 7] = [
+const WS_COLUMNS: [(&str, f32); 8] = [
     ("#", 56.0),
     ("URL", 260.0),
     ("Direction", 110.0),
@@ -3458,6 +3458,7 @@ const WS_COLUMNS: [(&str, f32); 7] = [
     ("Length", 70.0),
     ("Opcode", 70.0),
     ("Time", 80.0),
+    ("Notes", 160.0),
 ];
 
 /// A cell of `table::cells`: column, text, colour.
@@ -3472,19 +3473,21 @@ fn ws_table(
     cols: &[crate::table::Column],
     height: f32,
     extra: &dyn Fn(u64) -> Option<Cell>,
-) {
+) -> Option<(net::WsRow, crate::ws_menu::WsCommand)> {
+    let mut picked = None;
     use crate::table;
     let history = &shared.ws.history;
     let State {
         ws_cols: state,
         ws_sel: selected,
         ws_rows,
+        ws_filter,
         ..
     } = st;
     let rows: &[(usize, u64)] = &ws_rows.rows;
     table::keyboard_select(ui.ctx(), rows, selected, state, 10, |r| r.1);
     state.empty_message = Some(
-        if history.is_empty() {
+        if history.is_empty() || *ws_filter == WsFilter::default() {
             "No WebSocket messages yet."
         } else {
             "No messages match the filter."
@@ -3508,8 +3511,20 @@ fn ws_table(
             };
             let sel = *selected == Some(e.id);
             row_fill(ui, n, sel);
-            let ink = Some(theme::ink());
-            let direction = if e.direction == "client -> server" {
+            let noted = shared.ws.annotation(e.id);
+            let mut ink = Some(theme::ink());
+            if let Some((fill, on_it)) = noted.highlight.map(theme::highlight_colours) {
+                // The selection hides the highlight but for a strip.
+                let width = if sel { 5.0 } else { ui.available_width() };
+                let size = egui::vec2(width, ROW_H);
+                let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+                ui.painter().rect_filled(rect, 0.0, fill);
+                if !sel {
+                    ink = Some(on_it);
+                }
+            }
+            let plain = sel || noted.highlight.is_none();
+            let direction = if plain && e.direction == "client -> server" {
                 Some(theme::accent())
             } else {
                 ink
@@ -3527,6 +3542,7 @@ fn ws_table(
                 (4, e.payload.len().to_string(), ink),
                 (5, e.opcode.clone(), ink),
                 (6, crate::timefmt::time_of_day(e.ts), ink),
+                (7, noted.notes, ink),
             ];
             cells.extend(extra(e.id));
             let resp = ui
@@ -3534,15 +3550,14 @@ fn ws_table(
                 .response
                 .interact(egui::Sense::click());
             row_a11y(&resp, sel, &view, &cells);
-            if resp.clicked() {
+            if resp.clicked() || resp.secondary_clicked() {
                 *selected = Some(e.id);
             }
-            // Right-click: Send to Repeater, and the items Montoya
+            // Right-click: the message's own items, and those Montoya
             // extensions add for a WebSocket message.
             resp.context_menu(|ui| {
-                if ui.button("Send to Repeater").clicked() {
-                    send_ws_to_repeater(shared, &e);
-                    ui.close();
+                if let Some(command) = crate::ws_menu::row_items(ui) {
+                    picked = Some((e.clone(), command));
                 }
                 let ctx = crate::ext_menu::ws_menu_context(shared, &e);
                 crate::ext_menu::ws_editor_item(ui, shared, &ctx);
@@ -3563,10 +3578,11 @@ fn ws_table(
         }
         ui.ctx().request_repaint();
     }
+    picked
 }
 
 /// Proxy > WebSockets history: filter bar, table (#, URL, Direction,
-/// Edited, Length, Opcode, Time) and the selected message below.
+/// Edited, Length, Opcode, Time, Notes) and the selected message below.
 pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     let shared = app.shared.clone();
     let history = &shared.ws.history;
@@ -3596,6 +3612,12 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     if f.hide_control {
         summary.push("hiding control frames");
     }
+    if f.only_commented {
+        summary.push("showing only commented items");
+    }
+    if f.only_highlighted {
+        summary.push("showing only highlighted items");
+    }
     if !f.term.is_empty() {
         summary.push(&search);
     }
@@ -3606,13 +3628,19 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         } else {
             format!("Filter settings: {}", summary.join("; "))
         };
-        if ui
-            .add(
-                egui::Button::new(RichText::new(text).size(12.5).color(theme::ink_dim()))
-                    .frame(false),
-            )
-            .clicked()
-        {
+        let mark = if st.ws_filter_open {
+            "\u{25b5}"
+        } else {
+            "\u{25bf}"
+        };
+        let width = ui.available_width() - 420.0;
+        let strip = crate::history_filter::filter_strip(
+            ui,
+            width.max(160.0),
+            &format!("{mark}  {text}"),
+            "Choose which messages are shown",
+        );
+        if strip.clicked() {
             st.ws_filter_open = !st.ws_filter_open;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3645,6 +3673,17 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     ui.checkbox(&mut st.ws_filter.hide_incoming, "Hide incoming messages");
                     ui.checkbox(&mut st.ws_filter.hide_outgoing, "Hide outgoing messages");
                     ui.checkbox(&mut st.ws_filter.hide_control, "Hide ping/pong/close");
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Filter by annotation").strong().size(12.5));
+                    ui.checkbox(
+                        &mut st.ws_filter.only_commented,
+                        "Show only commented items",
+                    );
+                    ui.checkbox(
+                        &mut st.ws_filter.only_highlighted,
+                        "Show only highlighted items",
+                    );
                 });
             });
     }
@@ -3689,6 +3728,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             Some((3, _)) => shared.ws.edited.lock().len(),
             _ => 0,
         },
+        annotated: crate::ws_rows::annotated(&shared, &st.ws_filter, st.ws_cols.sort_col),
     };
     let bambda = app.bambdas.tables.websocket.filter.applied().cloned();
     st.ws_rows.update(ui.ctx(), &shared, &key, scope, bambda);
@@ -3705,7 +3745,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         cols.push(crate::table::Column::new(label, 160.0));
         cols.len() - 1
     });
-    ws_table(ui, &shared, st, &cols, table_h, &|id| {
+    let picked = ws_table(ui, &shared, st, &cols, table_h, &|id| {
         bambda_column.map(|k| {
             (
                 k,
@@ -3742,6 +3782,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 }
             });
         });
+        crate::ws_menu::notes_field(ui, &shared, e.id);
         // Made again when the message or a toggle changes, and for each new
         // message only when the text has others in it, which are looked for in
         // the whole history.
@@ -3777,6 +3818,15 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 );
             });
     }
+    if let Some((e, command)) = picked {
+        let url = st.ws_rows.url(e.socket).unwrap_or(&e.host).to_string();
+        if command == crate::ws_menu::WsCommand::Repeater {
+            send_ws_to_repeater(&shared, &e);
+        } else {
+            crate::ws_menu::run(app, ui.ctx(), &e, &url, command);
+        }
+    }
+    crate::ws_menu::confirm_clear(&shared, ui.ctx());
 }
 
 /// What the text of the pane under the WebSockets history was made from.
