@@ -91,8 +91,8 @@ pub fn derive_history_fields(e: &HistEntry) -> (bool, String, String, String) {
         && ["x-www-form-urlencoded", "multipart/", "json", "xml"]
             .iter()
             .any(|kind| ct.contains(kind));
-    let params =
-        !query.is_empty() || body_params || util::get_header(&parts.headers, "Cookie").is_some();
+    // A cookie does not count: with a session, every request has one.
+    let params = !query.is_empty() || body_params;
 
     let path = parts.path.split('?').next().unwrap_or("");
     // Proxied requests arrive in absolute form (http://host:port/path): the
