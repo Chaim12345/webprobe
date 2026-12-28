@@ -169,3 +169,20 @@ fn a_target_that_falls_behind_is_waited_for() {
     let quick = scan_a_server_that_works_afterwards(std::time::Duration::from_micros(20));
     assert!(!waited(&quick), "{quick:?}");
 }
+
+/// A server that never answered is most likely a wrong address: the scan
+/// says so in seconds instead of waiting for a restart.
+#[test]
+fn a_target_that_never_answered_is_not_waited_for() {
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let shared = crate::net::Shared::in_memory();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", taken.local_addr().unwrap());
+    drop(taken);
+    let began = Instant::now();
+    crate::scan::crawl_and_audit(&shared, &[url], false);
+    let events: Vec<String> = shared.events.lock().iter().map(|l| l.to_string()).collect();
+    assert!(began.elapsed().as_secs() < 30, "{events:?}");
+    assert!(!events.iter().any(|l| l.contains("stopped answering")));
+}

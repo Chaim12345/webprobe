@@ -2466,6 +2466,8 @@ fn audit_items(
                     return true;
                 }
             }
+        } else {
+            health.answered(&again);
         }
         if !shared.scan.run().stop.load(Ordering::SeqCst) {
             health.catch_up(shared, &again);

@@ -575,6 +575,7 @@ fn registry_order_is_pinned() {
             ("active.shellshock", Scope::Request, None),
             ("active.log4shell", Scope::Request, None),
             ("active.struts-content-type", Scope::Request, None),
+            ("active.jsonp-callback", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -664,6 +665,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.shellshock",
         "active.log4shell",
         "active.struts-content-type",
+        "active.jsonp-callback",
     ];
     let issues = POINT_CHECKS
         .iter()
