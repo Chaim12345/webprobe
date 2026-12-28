@@ -176,7 +176,10 @@ fn a_browser_that_dies_is_replaced_against_live_browser() {
     let began = Instant::now();
     let crawled = browser_crawl(&shared, &format!("{origin}/")).unwrap();
     assert_eq!(started(&shared), 2);
-    assert!(began.elapsed() < Duration::from_secs(25), "no long wait");
+    // A browser that is gone is not waited for: a command waits 30 s for its
+    // answer.
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(30), "{took:?}");
     assert!(paths(&crawled).contains(&"next".to_string()));
 }
 

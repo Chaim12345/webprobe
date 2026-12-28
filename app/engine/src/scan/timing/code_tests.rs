@@ -296,7 +296,8 @@ impl TimedSend for LabSend {
 }
 
 fn lab_check(runs: fn(&str) -> bool) -> Outcome<CodeTimeHit<()>> {
-    let unit = Duration::from_millis(10);
+    // Long enough that a busy machine's own delays do not pass for one.
+    let unit = Duration::from_millis(40);
     let port = code_lab(unit, runs);
     run_code_time_check(
         &mut LabSend { port },
@@ -328,9 +329,9 @@ fn real_delays_find_python_and_perl_and_a_safe_page_is_a_miss() {
         (Lang::Python, Quote::Single)
     );
     // A delay that outlasts the probe's timeout counts too, as in Burp:
-    // macOS's coarser timers make the 200 ms sleep run past it there.
+    // macOS's coarser timers make the 800 ms sleep run past it there.
     assert!(
-        hit.sent.probe.timed_out || hit.sent.probe.elapsed_ms >= 200,
+        hit.sent.probe.timed_out || hit.sent.probe.elapsed_ms >= 800,
         "{:?}",
         hit.sent.probe
     );
