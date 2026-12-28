@@ -278,12 +278,13 @@ fn attr_context(body: &str, tag: &str, from: usize, gt: usize, pos: usize) -> u8
 
 // ================= XSS breakout payloads (burp.Zglf handler trees) =================
 
-/// Burp's reflected-XSS PoCs (burp.Zglf.ZX, decoded at runtime).
+/// Scripts that prove a flaw. The first is the one that is tried everywhere;
+/// the others are for filters that know it by its name or its brackets.
 pub const XSS_POCS: [&str; 5] = [
     "alert(1)",
     "confirm(1)",
     "prompt(1)",
-    "document.location=1",
+    "alert`1`",
     "document.title=1",
 ];
 
@@ -502,21 +503,30 @@ fn reflection_contexts(body: &str, marker: &str) -> Vec<u8> {
 /// is in a script, so every place is tried (#1816). A payload for one place
 /// proves nothing in another (`";alert(1)//` is harmless as text): with
 /// several, it has to come back in a place it was made for.
-pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
+pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(value: &str, send: F) -> Option<XssHit> {
+    run_xss_check_again(value, Again::default(), send)
+}
+
+/// How often a probe is sent again when the answer shows nothing of it. A
+/// request that saves a value and then prints what is saved can print the
+/// value of another request that was answered at the same time.
+#[derive(Clone, Copy, Default)]
+pub struct Again {
+    /// Each time a marker is looked for.
+    pub marker: usize,
+    /// For all the payloads together, once the marker was seen.
+    pub payloads: usize,
+}
+
+/// A payload is not sent more often than this in a row.
+const MAX_IN_A_ROW: usize = 3;
+
+/// [`run_xss_check`], with lost probes sent again.
+pub fn run_xss_check_again<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
+    mut again: Again,
     mut send: F,
 ) -> Option<XssHit> {
-    let rnd = || {
-        use rand::Rng;
-        let mut g = rand::thread_rng();
-        (0..8)
-            .map(|_| (b'a' + g.gen_range(0..26)) as char)
-            .collect::<String>()
-    };
-    let body_of = |r: &[u8]| {
-        let p = webprobe_support::util::parse_http(r);
-        String::from_utf8_lossy(&r[p.head_len.min(r.len())..]).into_owned()
-    };
     for append in [true, false] {
         let marker = rnd();
         let probe = if append {
@@ -525,7 +535,14 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
             marker.clone()
         };
         let Some(resp) = send(&probe) else { continue };
-        let body = body_of(&resp);
+        let mut body = body_of(&resp);
+        for _ in 0..again.marker {
+            if body.to_ascii_lowercase().contains(&marker) {
+                break;
+            }
+            let Some(resp) = send(&probe) else { break };
+            body = body_of(&resp);
+        }
         let mut contexts = reflection_contexts(&body, &marker);
         let other_case = contexts.is_empty();
         if other_case {
@@ -546,42 +563,162 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                 }
             }
         }
-        for (template, made_for) in attempts {
-            let (m, m2) = (rnd(), rnd());
-            let expanded = template
-                .replace("{P}", XSS_POCS[0])
-                .replace("{M2}", &m2)
-                .replace("{M}", &m);
+        let mut probe = Probe {
+            value: if append { value } else { "" },
+            contexts: &contexts,
+            other_case,
+            again: &mut again,
+            send: &mut send,
+        };
+        for (template, made_for) in &attempts {
+            let expanded = fill(template, XSS_POCS[0]);
             for variant in xss_variants(&expanded) {
-                let v = if append {
-                    format!("{value}{variant}")
-                } else {
-                    variant.clone()
-                };
-                let Some(r) = send(&v) else { continue };
-                if !renders_as_markup(&r) {
-                    continue;
+                if let Some(hit) = probe.comes_back(&variant, &expanded, made_for) {
+                    return Some(hit);
                 }
-                let mut body = body_of(&r);
-                let mut expected = expanded.clone();
-                if other_case {
-                    body.make_ascii_lowercase();
-                    expected.make_ascii_lowercase();
+            }
+        }
+        if !other_case && let Some(hit) = past_a_filter(&mut probe, &attempts) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Eight random letters.
+fn rnd() -> String {
+    use rand::Rng;
+    let mut g = rand::thread_rng();
+    (0..8)
+        .map(|_| (b'a' + g.gen_range(0..26)) as char)
+        .collect()
+}
+
+/// A template with its random words and its script put in.
+fn fill(template: &str, script: &str) -> String {
+    template
+        .replace("{P}", script)
+        .replace("{T}", &rnd())
+        .replace("{M2}", &rnd())
+        .replace("{M}", &rnd())
+}
+
+fn body_of(response: &[u8]) -> String {
+    let p = webprobe_support::util::parse_http(response);
+    String::from_utf8_lossy(&response[p.head_len.min(response.len())..]).into_owned()
+}
+
+/// One way of sending at one input whose reflections are known.
+struct Probe<'a, F> {
+    /// Sent before each payload.
+    value: &'a str,
+    contexts: &'a [u8],
+    other_case: bool,
+    again: &'a mut Again,
+    send: &'a mut F,
+}
+
+impl<F: FnMut(&str) -> Option<Vec<u8>>> Probe<'_, F> {
+    /// Sends `payload`; a hit when `expected`, which ends with a random word,
+    /// comes back in a place of `made_for`.
+    fn comes_back(&mut self, payload: &str, expected: &str, made_for: &[u8]) -> Option<XssHit> {
+        let v = format!("{}{payload}", self.value);
+        let mut r = (self.send)(&v)?;
+        // The letters of the payload pass every filter that let the marker
+        // through: without them this is another's answer, or the payload was
+        // refused.
+        let word = &expected[expected.len().saturating_sub(8)..];
+        for _ in 0..self.again.payloads.min(MAX_IN_A_ROW) {
+            if body_of(&r).to_ascii_lowercase().contains(word) {
+                break;
+            }
+            self.again.payloads -= 1;
+            let Some(next) = (self.send)(&v) else { break };
+            r = next;
+        }
+        if !renders_as_markup(&r) {
+            return None;
+        }
+        let mut body = body_of(&r);
+        let mut expected = expected.to_string();
+        if self.other_case {
+            body.make_ascii_lowercase();
+            expected.make_ascii_lowercase();
+        }
+        let (_, context) = places(&body, &expected)
+            .map(|at| match self.contexts {
+                [only] => (at, *only),
+                _ => (at, classify(&body, at)),
+            })
+            .find(|(at, context)| made_for.contains(context) && begins_url(&body, *at, *context))?;
+        Some(XssHit {
+            payload: v,
+            context,
+            other_case: self.other_case,
+        })
+    }
+}
+
+/// Markup that runs a script, for filters that know `<script>` and `<img>`.
+/// `{T}` is a made-up name, which is on no list. Each runs without a click.
+const OTHER_MARKUP: [&str; 6] = [
+    "<{T} onfocus={P} autofocus tabindex=1>",
+    "<svg onload={P}>",
+    "<details open ontoggle={P}>",
+    "<input onfocus={P} autofocus>",
+    "<iframe src=javascript:{P}>",
+    "<script>{P}</script>",
+];
+
+/// The usual payloads did not come back. An application that encodes its
+/// output is done with after one request for each kind of place: a made-up
+/// tag, or a plain word where the script was. When that comes back as it was
+/// sent, a filter took the usual payload out, and others are tried.
+fn past_a_filter<F: FnMut(&str) -> Option<Vec<u8>>>(
+    probe: &mut Probe<'_, F>,
+    attempts: &[(&'static str, Vec<u8>)],
+) -> Option<XssHit> {
+    let mut try_one = |template: &str, script: &str, made_for: &[u8]| {
+        let expanded = fill(template, script);
+        probe.comes_back(&expanded, &expanded, made_for)
+    };
+    for (template, made_for) in attempts {
+        // What closes the place the value is in: nothing in text, `">` in an
+        // attribute.
+        let markup = template
+            .strip_prefix("{M}")
+            .and_then(|t| t.strip_suffix("<script>{P}</script>{M2}"));
+        if let Some(close) = markup {
+            if try_one(&format!("{{M}}{close}<{{T}} a=b>{{M2}}"), "", made_for).is_none() {
+                continue;
+            }
+            let shape = |markup: &str| format!("{{M}}{close}{markup}{{M2}}");
+            // The first is the likeliest to pass: it looks for the script.
+            for script in XSS_POCS {
+                if let Some(hit) = try_one(&shape(OTHER_MARKUP[0]), script, made_for) {
+                    return Some(hit);
                 }
-                let hit = places(&body, &expected)
-                    .map(|at| match contexts.as_slice() {
-                        [only] => (at, *only),
-                        _ => (at, classify(&body, at)),
-                    })
-                    .find(|(at, context)| {
-                        made_for.contains(context) && begins_url(&body, *at, *context)
-                    });
-                if let Some((_, context)) = hit {
-                    return Some(XssHit {
-                        payload: v,
-                        context,
-                        other_case,
-                    });
+            }
+            // Its handler is refused, then: a script that passes on its own,
+            // in the other markup.
+            let passes = XSS_POCS
+                .iter()
+                .find(|script| try_one("{M}{P}{M2}", script, made_for).is_some());
+            if let Some(script) = passes {
+                for markup in &OTHER_MARKUP[1..] {
+                    if let Some(hit) = try_one(&shape(markup), script, made_for) {
+                        return Some(hit);
+                    }
+                }
+            }
+        } else if template.contains("{P}") && !template.contains('<') {
+            let word = rnd();
+            if try_one(template, &word, made_for).is_none() {
+                continue;
+            }
+            for script in &XSS_POCS[1..] {
+                if let Some(hit) = try_one(template, script, made_for) {
+                    return Some(hit);
                 }
             }
         }
@@ -622,6 +759,106 @@ mod tests {
         // text breakout uses Burp's real <script>/<ScRiPt>/onerror payloads.
         let t: Vec<&str> = xss_templates(19).iter().map(|x| x.signature).collect();
         assert_eq!(t, vec!["<script>", "<ScRiPt>", "onerror="]);
+    }
+
+    /// Filters that take out what they know: the flaw behind each is found.
+    #[test]
+    fn a_filter_that_knows_the_usual_payloads_is_passed() {
+        let page = |shown: &str| {
+            Some(format!("HTTP/1.1 200 OK\r\n\r\n<html><body>{shown}</body></html>").into_bytes())
+        };
+        let without = |v: &str, words: &[&str]| {
+            let mut v = v.to_string();
+            for word in words {
+                while let Some(at) = v.to_ascii_lowercase().find(word) {
+                    v.replace_range(at..at + word.len(), "");
+                }
+            }
+            v
+        };
+        let found = |words: &[&str], html: &dyn Fn(&str) -> String| {
+            run_xss_check("name", |v| page(&html(&without(v, words)))).map(|h| h.payload)
+        };
+        let text = |v: &str| format!("<p>{v}</p>");
+        let hit = found(&["alert"], &text).expect("another script");
+        assert!(hit.contains("confirm(1)"), "{hit}");
+        let hit = found(&["(", ")"], &text).expect("a script without brackets");
+        assert!(hit.contains("alert`1`"), "{hit}");
+        let hit = found(&["<script", "<img", "<svg", "<input"], &text).expect("a made-up tag");
+        assert!(hit.contains(" onfocus=alert(1) autofocus"), "{hit}");
+        let hit = found(&["<script", "<img", "onfocus"], &text).expect("another handler");
+        assert!(hit.contains("<svg onload=alert(1)>"), "{hit}");
+        let hit = found(&["<script", "on"], &text).expect("a link that is a script");
+        assert!(hit.contains("<iframe src=javascript:alert(1)>"), "{hit}");
+        // In an attribute whose quote is taken out only before `a=`.
+        let attribute = |v: &str| format!("<input value=\"{v}\">");
+        let hit = found(&["\" a=", "alert", "<script"], &attribute).expect("an attribute");
+        assert!(hit.contains("\"><") && hit.contains("confirm(1)"), "{hit}");
+        let string = |v: &str| {
+            let v = v.replace('<', "\\u003c");
+            format!("<script>var a = \"{v}\";</script>")
+        };
+        let hit = found(&["alert"], &string).expect("a script string");
+        assert!(hit.contains("\";confirm(1)//"), "{hit}");
+    }
+
+    /// Output that is encoded costs one request more in each of the two ways
+    /// of sending, and is no finding; nor is a tag no script gets into.
+    #[test]
+    fn an_encoded_value_costs_one_request_more() {
+        let sent = std::cell::Cell::new(0);
+        let page = |shown: String| {
+            sent.set(sent.get() + 1);
+            Some(format!("HTTP/1.1 200 OK\r\n\r\n<html><body>{shown}</body></html>").into_bytes())
+        };
+        let encoded = |v: &str| page(v.replace('<', "&lt;"));
+        assert!(run_xss_check("name", encoded).is_none());
+        assert_eq!(sent.get(), 2 * (1 + 3 * 4 + 1));
+        let tags_only = |v: &str| {
+            page(if v.contains('=') && !v.contains("a=b") {
+                String::new()
+            } else {
+                v.replace("script", "").replace("ScRiPt", "")
+            })
+        };
+        sent.set(0);
+        assert!(run_xss_check("name", tags_only).is_none());
+        assert!(sent.get() <= 2 * (14 + 5 + 5 + 5), "{}", sent.get());
+    }
+
+    /// A form that saves the value and prints what is saved: three answers of
+    /// four show what another request saved in between.
+    #[test]
+    fn a_probe_that_another_request_overwrote_is_sent_again() {
+        let page = |v: &str| {
+            Some(
+                format!("HTTP/1.1 200 OK\r\n\r\n<html><body><p>{v}</p></body></html>").into_bytes(),
+            )
+        };
+        let run = |again: Again, keep: &dyn Fn(&str) -> String| {
+            let mut sent = 0;
+            let hit = run_xss_check_again("2026-01-01", again, |v| {
+                sent += 1;
+                page(&if sent % 4 == 0 {
+                    keep(v)
+                } else {
+                    "2026-01-01".into()
+                })
+            });
+            (hit.is_some(), sent)
+        };
+        let again = Again {
+            marker: 3,
+            payloads: 12,
+        };
+        let as_is = |v: &str| v.to_string();
+        assert!(run(again, &as_is).0);
+        assert!(!run(Again::default(), &as_is).0);
+        // An encoded value is no finding however often it is sent.
+        let encoded = |v: &str| v.replace('<', "&lt;").replace('>', "&gt;");
+        let (hit, encoded_sent) = run(again, &encoded);
+        assert!(!hit);
+        assert!(encoded_sent <= 2 * (4 + 12 + 1) + 12, "{encoded_sent}");
     }
 
     #[test]

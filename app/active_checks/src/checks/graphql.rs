@@ -1936,6 +1936,24 @@ fn an_error_about_a_nul_byte_is_no_file_name_check() {
     assert!(reason(bad, bad).contains("the check stops at a NUL byte"));
 }
 
+/// How often an XSS probe that its answer does not show is sent again. A form
+/// that saves a value and prints what is saved can print the value of a
+/// request that ran beside it. Only requests that can save something get
+/// this, and the marker only where the page showed the original value, so
+/// that the many inputs that are never shown cost nothing more.
+fn lost_probes(cx: &ScanCtx, ip: &InsertionPoint) -> webprobe_xss::Again {
+    let reads = ["GET ", "HEAD ", "OPTIONS "];
+    if reads.iter().any(|m| cx.req.starts_with(m)) {
+        return webprobe_xss::Again::default();
+    }
+    let shown = ip.value.len() >= 3
+        && util::find_sub(status_body(&cx.baseline.raw).1, ip.value.as_bytes()).is_some();
+    webprobe_xss::Again {
+        marker: if shown { 3 } else { 0 },
+        payloads: 12,
+    }
+}
+
 /// Reflected XSS, Burp's breakout engine (burp.Zi6p).
 pub struct ReflectedXss;
 
@@ -1985,7 +2003,7 @@ impl PointCheck for ReflectedXss {
             let new_req = inject_payload(&cx.req, ip, payload);
             rec.send(cx, payload, new_req.as_bytes())
         };
-        let hit = webprobe_xss::run_xss_check(&ip.value, send);
+        let hit = webprobe_xss::run_xss_check_again(&ip.value, lost_probes(cx, ip), send);
         // WebProbe extra: a value that must end in a file name (an image
         // allowlist) may be checked only up to a NUL byte. The original
         // value, a NUL, then each probe.
