@@ -86,7 +86,11 @@ pub fn derive_history_fields(e: &HistEntry) -> (bool, String, String, String) {
     let ct = util::get_header(&parts.headers, "Content-Type")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let body_params = ct.contains("application/x-www-form-urlencoded") && !body.is_empty();
+    // Burp flags every body it reads parameters from, not only a form.
+    let body_params = !matches!(body.trim_ascii(), b"" | b"{}" | b"[]")
+        && ["x-www-form-urlencoded", "multipart/", "json", "xml"]
+            .iter()
+            .any(|kind| ct.contains(kind));
     let params =
         !query.is_empty() || body_params || util::get_header(&parts.headers, "Cookie").is_some();
 
