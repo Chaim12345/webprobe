@@ -130,6 +130,47 @@ fn dropped_payloads_do_not_stop_the_audit() {
     assert!(!said(&seen, "scan.target.back"));
 }
 
+/// A server that answers at once and works afterwards: each attack request
+/// adds `each` to what a page of its database waits for.
+fn scan_a_server_that_works_afterwards(each: std::time::Duration) -> Vec<String> {
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let shared = crate::net::Shared::in_memory();
+    let busy: Arc<Mutex<Instant>> = Arc::new(Mutex::new(Instant::now()));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |_, target, _| {
+        let now = Instant::now();
+        let wait = {
+            let mut busy = busy.lock().unwrap();
+            *busy = (*busy).max(now) + each;
+            *busy - now
+        };
+        if target == "/item?id=1" {
+            std::thread::sleep(wait.max(std::time::Duration::from_millis(2)));
+        }
+        let links = (1..=12).map(|n| format!("<a href=/page{n}>page</a>"));
+        let text = format!("<a href=/item?id=1>item</a>{}", links.collect::<String>());
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    cfg.crawl.strategy = "faster".into();
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    crate::scan::crawl_and_audit(&shared, &[format!("http://127.0.0.1:{port}/")], false);
+    shared.events.lock().iter().map(|l| l.to_string()).collect()
+}
+
+#[test]
+fn a_target_that_falls_behind_is_waited_for() {
+    let waited = |events: &[String]| events.iter().any(|l| l.contains("scan.target.behind"));
+    let slow = scan_a_server_that_works_afterwards(std::time::Duration::from_millis(8));
+    assert!(waited(&slow), "{slow:?}");
+    let quick = scan_a_server_that_works_afterwards(std::time::Duration::from_micros(20));
+    assert!(!waited(&quick), "{quick:?}");
+}
+
 /// A server that never answered is most likely a wrong address: the scan
 /// says so in seconds instead of waiting for a restart.
 #[test]

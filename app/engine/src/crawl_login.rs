@@ -457,6 +457,24 @@ pub fn fetch(shared: &Shared, e: &net::HistEntry, raw: Vec<u8>) -> Option<Vec<u8
     send(shared, &o, raw)
 }
 
+/// How long the server takes to answer `e`'s request, or how long it was
+/// waited for in vain. `None` when it refuses at once. The request is sent
+/// past the resource pool, whose requests it is there to measure.
+pub(crate) fn answer_time(shared: &Shared, e: &net::HistEntry) -> Option<std::time::Duration> {
+    let raw = with_session(shared, e.req_raw.to_vec(), &e.host, e.https);
+    let ctx =
+        crate::net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
+    let asked = std::time::Instant::now();
+    let up = if e.https {
+        net::send_tls_raw_with(shared, &ctx, &e.host, e.port, &raw, None)
+    } else {
+        net::send_raw_with(shared, &ctx, &e.host, e.port, &raw, None)
+    };
+    let took = asked.elapsed();
+    let answered = up.resp.is_some_and(|r| !r.is_empty());
+    (answered || took > std::time::Duration::from_secs(1)).then_some(took)
+}
+
 /// scanner.audit_optimization.maintain_session: send `e`'s request with
 /// the session once more; true when the answer is a login page, so the
 /// session was lost during its audit.

@@ -186,6 +186,11 @@ impl PoolClock {
         }
     }
 
+    /// Start no request for `wait`: the target has enough to do.
+    fn hold(&mut self, now: Instant, wait: Duration) {
+        self.backoff_until = self.backoff_until.max(Some(now + wait));
+    }
+
     /// A refused request was answered once repeated: waiting helps, so the
     /// requests are paced. Once for each hold.
     pub fn cured(&mut self) {
@@ -913,6 +918,12 @@ impl PoolState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe(Instant::now(), status, &options);
+    }
+
+    /// Start no request of the pool for `wait`.
+    pub(crate) fn hold(&self, wait: Duration) {
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        clock.hold(Instant::now(), wait);
     }
 
     fn pages(&self) -> std::sync::MutexGuard<'_, PageLimits> {
