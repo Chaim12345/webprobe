@@ -170,8 +170,20 @@ fn grep_match_counts_without_items_or_with_empty_item() {
     cfg.case_sensitive = true;
     assert_eq!(grep_match_counts(&cfg, twice), [1, 1]);
     cfg.case_sensitive = false;
+    // Places that overlap count each, also between letters of many bytes.
+    cfg.items = vec!["aa".into(), "éé".into()];
+    assert_eq!(
+        grep_match_counts(&cfg, "H\r\n\r\naaa ééé".as_bytes()),
+        [2, 2]
+    );
     // Regex mode is case-insensitive unless case_sensitive is set.
     cfg.regex = true;
+    // A dot goes over a line break.
+    cfg.items = vec!["<title>.*</title>".into()];
+    assert_eq!(
+        grep_match_counts(&cfg, b"H\r\n\r\n<TITLE>a\r\nb</TITLE>"),
+        [1]
+    );
     cfg.items = vec!["^ALL".into()];
     assert_eq!(grep_match_counts(&cfg, b"H\r\n\r\nall ok"), [1]);
     cfg.case_sensitive = true;

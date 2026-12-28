@@ -663,10 +663,11 @@ fn compile_match(cfg: &GrepMatch) -> Vec<Option<regex::Regex>> {
             if !cfg.regex || item.is_empty() {
                 return None;
             }
+            // A dot also matches a line break, as in Grep - Extract.
             let pattern = if cfg.case_sensitive {
-                item.clone()
+                format!("(?s){item}")
             } else {
-                format!("(?i){item}")
+                format!("(?si){item}")
             };
             regex::Regex::new(&pattern).ok()
         })
@@ -723,9 +724,9 @@ fn grep_match_counts_with(
                     .and_then(|re| re.as_ref())
                     .map_or(0, |re| re.find_iter(hay).count() as u32)
             } else if cfg.case_sensitive {
-                hay.matches(item.as_str()).count() as u32
+                times_in(hay, item)
             } else {
-                lower.matches(&item.to_lowercase()).count() as u32
+                times_in(&lower, &item.to_lowercase())
             }
         })
         .collect()
@@ -840,7 +841,26 @@ fn extract_all_with(
         .collect()
 }
 
-/// Grep - Payloads: whether each non-empty payload is reflected.
+/// A place is not looked for more often than this in one response.
+const MAX_TIMES: u32 = 100_000;
+
+/// How often `text` is in `hay`. Places that overlap count each: `aa` is in
+/// `aaa` twice.
+fn times_in(hay: &str, text: &str) -> u32 {
+    let Some(first) = text.chars().next() else {
+        return 0;
+    };
+    let (mut times, mut from) = (0, 0);
+    while times < MAX_TIMES
+        && let Some(at) = hay[from..].find(text)
+    {
+        times += 1;
+        from += at + first.len_utf8();
+    }
+    times
+}
+
+/// Grep - Payloads: how often each non-empty payload is in the response.
 pub fn payloads_echoed(
     cfg: &GrepPayloads,
     payloads: &[Option<String>],
@@ -881,9 +901,9 @@ pub fn payloads_echoed(
             }
             Some(p) if !p.is_empty() => {
                 if cfg.case_sensitive {
-                    hay.matches(p.as_str()).count() as u32
+                    times_in(hay, p)
                 } else {
-                    lower.matches(&p.to_lowercase()).count() as u32
+                    times_in(&lower, &p.to_lowercase())
                 }
             }
             _ => 0,

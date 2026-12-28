@@ -125,8 +125,9 @@ fn derived_fields_for_plain_requests() {
         (ext.as_str(), title.as_str(), cookies.as_str()),
         ("", "", "")
     );
-    // A Cookie header and a body with parameters count as params.
-    assert!(derive_history_fields(&entry("GET / HTTP/1.1\r\nCookie: s=1\r\n\r\n", None)).0);
+    // A body with parameters counts as params, a cookie alone does not.
+    assert!(!derive_history_fields(&entry("GET / HTTP/1.1\r\nCookie: s=1\r\n\r\n", None)).0);
+    assert!(derive_history_fields(&entry("GET /?a=1 HTTP/1.1\r\nCookie: s=1\r\n\r\n", None)).0);
     let form = "POST /f HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\na=b";
     assert!(derive_history_fields(&entry(form, None)).0);
     let with_body = |kind: &str, body: &str| {
