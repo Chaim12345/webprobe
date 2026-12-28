@@ -1917,6 +1917,12 @@ pub struct ProjectIntruderResult {
     pub extracts: Vec<Option<String>>,
     /// Payload-reflection verdict per position.
     pub reflected: Vec<bool>,
+    /// How often each expression and each payload was found. Absent in older
+    /// files, which only say whether it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_counts: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reflected_counts: Vec<u32>,
     /// Milliseconds until the response began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_byte_ms: Option<u64>,
@@ -6031,6 +6037,8 @@ mod tests {
                     attempts: 1,
                     request_b64: "R0VUIC8/YT14JmI9MSBIVFRQLzEuMQ0KDQo=".into(),
                     response_b64: Some("SFRUUC8xLjEgMjAwIE9LDQoNCg==".into()),
+                    match_counts: vec![3],
+                    reflected_counts: vec![1, 0],
                     matches: vec![true],
                     extracts: vec![None],
                     reflected: vec![true, false],

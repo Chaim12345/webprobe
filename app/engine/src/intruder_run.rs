@@ -492,10 +492,10 @@ impl CompiledAutoPause {
         if !self.as_match.enabled || self.as_match.items.is_empty() {
             return None;
         }
-        let found = grep_match_flags_with(&self.regex, &self.as_match, response);
+        let found = grep_match_counts_with(&self.regex, &self.as_match, response);
         found
             .iter()
-            .position(|hit| *hit != self.when_missing)
+            .position(|times| (*times > 0) != self.when_missing)
             .map(|i| self.as_match.items[i].as_str())
     }
 }
@@ -647,8 +647,8 @@ impl CompiledGrep {
         }
     }
 
-    pub fn grep_match_flags(&self, cfg: &GrepMatch, response: &[u8]) -> Vec<bool> {
-        grep_match_flags_with(&self.match_regex, cfg, response)
+    pub fn grep_match_counts(&self, cfg: &GrepMatch, response: &[u8]) -> Vec<u32> {
+        grep_match_counts_with(&self.match_regex, cfg, response)
     }
 
     pub fn extract_all(&self, cfg: &GrepExtract, response: &[u8]) -> Vec<Option<String>> {
@@ -689,16 +689,16 @@ fn compile_extract(cfg: &GrepExtract) -> Vec<Option<regex::Regex>> {
         .collect()
 }
 
-/// Grep - Match: one flag per expression. Invalid regexes never match.
-pub fn grep_match_flags(cfg: &GrepMatch, response: &[u8]) -> Vec<bool> {
-    grep_match_flags_with(&compile_match(cfg), cfg, response)
+/// Grep - Match: how often each expression is found. Invalid regexes never match.
+pub fn grep_match_counts(cfg: &GrepMatch, response: &[u8]) -> Vec<u32> {
+    grep_match_counts_with(&compile_match(cfg), cfg, response)
 }
 
-fn grep_match_flags_with(
+fn grep_match_counts_with(
     compiled: &[Option<regex::Regex>],
     cfg: &GrepMatch,
     response: &[u8],
-) -> Vec<bool> {
+) -> Vec<u32> {
     let text = String::from_utf8_lossy(response);
     let hay = if cfg.exclude_headers {
         &text[body_offset(&text)..]
@@ -715,17 +715,17 @@ fn grep_match_flags_with(
         .enumerate()
         .map(|(i, item)| {
             if item.is_empty() {
-                return false;
+                return 0;
             }
             if cfg.regex {
                 compiled
                     .get(i)
                     .and_then(|re| re.as_ref())
-                    .is_some_and(|re| re.is_match(hay))
+                    .map_or(0, |re| re.find_iter(hay).count() as u32)
             } else if cfg.case_sensitive {
-                hay.contains(item.as_str())
+                hay.matches(item.as_str()).count() as u32
             } else {
-                lower.contains(&item.to_lowercase())
+                lower.matches(&item.to_lowercase()).count() as u32
             }
         })
         .collect()
@@ -841,11 +841,11 @@ fn extract_all_with(
 }
 
 /// Grep - Payloads: whether each non-empty payload is reflected.
-pub fn payloads_reflected(
+pub fn payloads_echoed(
     cfg: &GrepPayloads,
     payloads: &[Option<String>],
     response: &[u8],
-) -> Vec<bool> {
+) -> Vec<u32> {
     let text = String::from_utf8_lossy(response);
     let hay = if cfg.exclude_headers {
         &text[body_offset(&text)..]
@@ -870,22 +870,23 @@ pub fn payloads_reflected(
                     response
                 };
                 let p = byte_text::to_bytes(p);
-                body.windows(p.len()).any(|w| {
+                let found = body.windows(p.len()).filter(|w| {
                     if cfg.case_sensitive {
-                        w == &p[..]
+                        *w == &p[..]
                     } else {
                         w.eq_ignore_ascii_case(&p)
                     }
-                })
+                });
+                found.count() as u32
             }
             Some(p) if !p.is_empty() => {
                 if cfg.case_sensitive {
-                    hay.contains(p.as_str())
+                    hay.matches(p.as_str()).count() as u32
                 } else {
-                    lower.contains(&p.to_lowercase())
+                    lower.matches(&p.to_lowercase()).count() as u32
                 }
             }
-            _ => false,
+            _ => 0,
         })
         .collect()
 }
@@ -977,9 +978,11 @@ pub struct ResultRow {
     pub attempts: u32,
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
-    pub matches: Vec<bool>,
+    /// How often each Grep - Match expression is in the response.
+    pub matches: Vec<u32>,
     pub extracts: Vec<Option<String>>,
-    pub reflected: Vec<bool>,
+    /// How often each payload is in the response.
+    pub reflected: Vec<u32>,
     /// Milliseconds until the response began, where the send measured it.
     pub first_byte_ms: Option<u64>,
     /// Why there is no response.
@@ -1092,11 +1095,7 @@ impl ResultRow {
         }
         if cfg.grep_match.enabled {
             for (i, _) in cfg.grep_match.items.iter().enumerate() {
-                out.push(if self.matches.get(i).copied().unwrap_or(false) {
-                    "1".into()
-                } else {
-                    String::new()
-                });
+                out.push(times(self.matches.get(i)));
             }
         }
         if cfg.grep_extract.enabled {
@@ -1106,16 +1105,19 @@ impl ResultRow {
         }
         if cfg.grep_payloads.enabled {
             for i in 0..sets.max(1) {
-                out.push(if self.reflected.get(i).copied().unwrap_or(false) {
-                    "1".into()
-                } else {
-                    String::new()
-                });
+                out.push(times(self.reflected.get(i)));
             }
         }
         out.push(self.comment.clone());
         out
     }
+}
+
+/// A count as its cell: empty for none.
+fn times(count: Option<&u32>) -> String {
+    count
+        .filter(|n| **n > 0)
+        .map_or_else(String::new, u32::to_string)
 }
 
 /// Column headers matching `ResultRow::cells`.
@@ -1545,7 +1547,7 @@ pub const RECURSIVE_LIMIT: usize = intruder::REQUEST_LIMIT;
 fn analyse(row: &mut ResultRow, settings: &AttackSettings, grep: &CompiledGrep) {
     let Some(resp) = &row.response else { return };
     if settings.grep_match.enabled {
-        row.matches = grep.grep_match_flags(&settings.grep_match, resp);
+        row.matches = grep.grep_match_counts(&settings.grep_match, resp);
     }
     if settings.grep_extract.enabled {
         row.extracts = grep.extract_all(&settings.grep_extract, resp);
@@ -1561,7 +1563,7 @@ fn analyse(row: &mut ResultRow, settings: &AttackSettings, grep: &CompiledGrep) 
                 .map(|p| p.as_deref().map(|v| settings.encoding.apply(v)))
                 .collect()
         };
-        row.reflected = payloads_reflected(&settings.grep_payloads, &placed, resp);
+        row.reflected = payloads_echoed(&settings.grep_payloads, &placed, resp);
     }
 }
 
@@ -2592,51 +2594,51 @@ mod tests {
         };
         let compiled = CompiledGrep::new(&cfg, &extract);
         assert_eq!(
-            compiled.grep_match_flags(&cfg, RESP),
-            grep_match_flags(&cfg, RESP)
+            compiled.grep_match_counts(&cfg, RESP),
+            grep_match_counts(&cfg, RESP)
         );
         assert_eq!(
             compiled.extract_all(&extract, RESP),
             extract_all(&extract, RESP)
         );
-        assert_eq!(compiled.grep_match_flags(&cfg, RESP), [true, false, true]);
+        assert_eq!(compiled.grep_match_counts(&cfg, RESP), [1, 0, 1]);
 
         // The compiled set is a snapshot: editing the config needs a rebuild.
         cfg.items[2] = "absent".into();
-        assert!(compiled.grep_match_flags(&cfg, RESP)[2]);
+        assert_eq!(compiled.grep_match_counts(&cfg, RESP)[2], 1);
         let rebuilt = CompiledGrep::new(&cfg, &extract);
-        assert!(!rebuilt.grep_match_flags(&cfg, RESP)[2]);
+        assert_eq!(rebuilt.grep_match_counts(&cfg, RESP)[2], 0);
     }
 
     #[test]
-    fn grep_match_flags_each_default_expression() {
+    fn grep_match_counts_each_default_expression() {
         let mut cfg = GrepMatch {
             enabled: true,
             ..Default::default()
         };
         assert_eq!(cfg.items.len(), 20);
         assert_eq!(cfg.items[12], "c:\\");
-        let flags = grep_match_flags(&cfg, RESP);
+        let flags = grep_match_counts(&cfg, RESP);
         let hit: Vec<&str> = cfg
             .items
             .iter()
             .zip(&flags)
-            .filter(|(_, f)| **f)
+            .filter(|(_, times)| **times > 0)
             .map(|(i, _)| i.as_str())
             .collect();
         assert_eq!(hit, ["error", "SQL", "syntax"]);
         cfg.case_sensitive = true;
-        let hit: Vec<bool> = grep_match_flags(&cfg, RESP);
-        assert!(!hit[0], "\"error\" is \"Error\" in the body");
+        let hit: Vec<u32> = grep_match_counts(&cfg, RESP);
+        assert_eq!(hit[0], 0, "\"error\" is \"Error\" in the body");
         cfg.case_sensitive = false;
         cfg.exclude_headers = false;
         cfg.items = vec!["header-only".into()];
-        assert_eq!(grep_match_flags(&cfg, RESP), [true]);
+        assert_eq!(grep_match_counts(&cfg, RESP), [1]);
         cfg.exclude_headers = true;
-        assert_eq!(grep_match_flags(&cfg, RESP), [false]);
+        assert_eq!(grep_match_counts(&cfg, RESP), [0]);
         cfg.regex = true;
         cfg.items = vec![r"tok\d+".into(), "(".into()];
-        assert_eq!(grep_match_flags(&cfg, RESP), [true, false]);
+        assert_eq!(grep_match_counts(&cfg, RESP), [1, 0]);
     }
 
     #[test]
@@ -2742,19 +2744,13 @@ mod tests {
             Some("zzz".to_string()),
             Some(String::new()),
         ];
-        assert_eq!(
-            payloads_reflected(&cfg, &p, RESP),
-            [true, false, false, false]
-        );
+        assert_eq!(payloads_echoed(&cfg, &p, RESP), [1, 0, 0, 0]);
         cfg.case_sensitive = true;
-        assert_eq!(
-            payloads_reflected(&cfg, &p, RESP),
-            [false, false, false, false]
-        );
+        assert_eq!(payloads_echoed(&cfg, &p, RESP), [0, 0, 0, 0]);
         cfg.case_sensitive = false;
         cfg.exclude_headers = true;
         let h = vec![Some("header-only".to_string())];
-        assert_eq!(payloads_reflected(&cfg, &h, RESP), [false]);
+        assert_eq!(payloads_echoed(&cfg, &h, RESP), [0]);
     }
 
     fn row(n: usize, payload: &str, status: &str, len: usize) -> Arc<ResultRow> {
@@ -2774,11 +2770,11 @@ mod tests {
         cfg.grep_match.enabled = true;
         cfg.grep_match.items = vec!["error".into()];
         let mut r = (*row(1, "a,\"b\"\n", "200", 12)).clone();
-        r.matches = vec![true];
+        r.matches = vec![3];
         let csv = results_csv(&[Arc::new(r), row(2, "x", "404", 3)], 1, &cfg);
         assert_eq!(
             csv,
-            "Request,Payload,Status code,Response received,Response completed,Error,Length,error,Comment\r\n1,\"a,\"\"b\"\"\n\",200,7,7,,12,1,\r\n2,x,404,7,7,,3,,\r\n"
+            "Request,Payload,Status code,Response received,Response completed,Error,Length,error,Comment\r\n1,\"a,\"\"b\"\"\n\",200,7,7,,12,3,\r\n2,x,404,7,7,,3,,\r\n"
         );
         assert_eq!(
             result_columns(2, &AttackSettings::default())[1..3],

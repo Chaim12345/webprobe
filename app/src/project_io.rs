@@ -2156,9 +2156,11 @@ fn project_results_of(
             attempts: row.attempts,
             request_b64: webprobe_core::util::b64_encode(&row.request),
             response_b64: row.response.as_deref().map(webprobe_core::util::b64_encode),
-            matches: row.matches.clone(),
+            matches: row.matches.iter().map(|n| *n > 0).collect(),
+            match_counts: row.matches.clone(),
             extracts: row.extracts.clone(),
-            reflected: row.reflected.clone(),
+            reflected: row.reflected.iter().map(|n| *n > 0).collect(),
+            reflected_counts: row.reflected.clone(),
             first_byte_ms: row.first_byte_ms,
             why: row.why.clone(),
             comment: row.comment.clone(),
@@ -2174,6 +2176,14 @@ fn project_results_of(
                 .collect(),
         })
         .collect()
+}
+
+/// The saved counts, or 1 for what an older file only says was found.
+fn counts(counts: &[u32], found: &[bool]) -> Vec<u32> {
+    if counts.len() == found.len() {
+        return counts.to_vec();
+    }
+    found.iter().map(|f| u32::from(*f)).collect()
 }
 
 /// A saved attack's rows as a finished attack against `target` (issue
@@ -2215,9 +2225,9 @@ fn restored_run(
             attempts: r.attempts,
             request: b64(&r.request_b64),
             response: r.response_b64.as_deref().map(b64),
-            matches: r.matches.clone(),
+            matches: counts(&r.match_counts, &r.matches),
             extracts: r.extracts.clone(),
-            reflected: r.reflected.clone(),
+            reflected: counts(&r.reflected_counts, &r.reflected),
             first_byte_ms: r.first_byte_ms,
             why: r.why.clone(),
             comment: r.comment.clone(),

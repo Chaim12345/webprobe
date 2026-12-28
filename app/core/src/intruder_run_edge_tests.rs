@@ -150,23 +150,32 @@ fn extract_value_edge_cases() {
 }
 
 #[test]
-fn grep_match_flags_without_items_or_with_empty_item() {
+fn grep_match_counts_without_items_or_with_empty_item() {
     let mut cfg = GrepMatch {
         items: vec![],
         ..Default::default()
     };
-    assert!(grep_match_flags(&cfg, b"anything").is_empty());
+    assert!(grep_match_counts(&cfg, b"anything").is_empty());
     cfg.items = vec![String::new(), "ok".into()];
     assert_eq!(
-        grep_match_flags(&cfg, b"HTTP/1.1 200 OK\r\n\r\nall ok"),
-        [false, true]
+        grep_match_counts(&cfg, b"HTTP/1.1 200 OK\r\n\r\nall ok"),
+        [0, 1]
     );
+    // Every time it is there counts, in the case that is asked for.
+    cfg.items = vec!["ok".into(), "OK".into()];
+    let twice = b"H: ok\r\n\r\nall ok, OK";
+    cfg.exclude_headers = false;
+    assert_eq!(grep_match_counts(&cfg, twice), [3, 3]);
+    cfg.exclude_headers = true;
+    cfg.case_sensitive = true;
+    assert_eq!(grep_match_counts(&cfg, twice), [1, 1]);
+    cfg.case_sensitive = false;
     // Regex mode is case-insensitive unless case_sensitive is set.
     cfg.regex = true;
     cfg.items = vec!["^ALL".into()];
-    assert_eq!(grep_match_flags(&cfg, b"H\r\n\r\nall ok"), [true]);
+    assert_eq!(grep_match_counts(&cfg, b"H\r\n\r\nall ok"), [1]);
     cfg.case_sensitive = true;
-    assert_eq!(grep_match_flags(&cfg, b"H\r\n\r\nall ok"), [false]);
+    assert_eq!(grep_match_counts(&cfg, b"H\r\n\r\nall ok"), [0]);
 }
 
 #[test]
@@ -174,7 +183,7 @@ fn grep_handles_non_utf8_responses_without_panicking() {
     let mut resp = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
     resp.extend_from_slice(&[0xff, 0xfe, b'o', b'k', 0xc3]);
     let cfg = GrepMatch::default();
-    let flags = grep_match_flags(&cfg, &resp);
+    let flags = grep_match_counts(&cfg, &resp);
     assert_eq!(flags.len(), cfg.items.len());
     let item = ExtractItem {
         start: ExtractStart::After("ok".into()),
@@ -196,9 +205,9 @@ fn results_csv_with_sets_and_grep_columns_matches_header_width() {
         payloads: vec![Some("x,y".into()), None],
         status: "200".into(),
         length: 5,
-        matches: vec![true, false],
+        matches: vec![2, 0],
         extracts: vec![Some("v".into())],
-        reflected: vec![true, false],
+        reflected: vec![1, 0],
         ..Default::default()
     })];
     let cols = result_columns(2, &cfg);
