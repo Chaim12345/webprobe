@@ -283,7 +283,7 @@ fn test_payload<S: TimedSend>(
     canary: &mut impl FnMut() -> String,
 ) -> Tried<S::Evidence> {
     let Delays { first, confirm } = delays;
-    let timeout = |schedule: &Schedule, side| schedule.timeout(side, cfg.baseline_ms);
+    let timeout = |schedule: &Schedule, side: &Entry| schedule.timeout(side, cfg.baseline_ms);
     let late = |probe: &Probe, reference_ms| first.delayed(probe, reference_ms);
     // The look has a canary of its own: one that has run is a global variable
     // of the target from then on, and its payload does not wait again.
