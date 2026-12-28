@@ -241,20 +241,6 @@ fn url_encode_bytes(input: &[u8]) -> String {
     out
 }
 
-/// The shortest URL encoding (RFC 3986 unreserved bytes kept): Smart decode
-/// uses it to tell an encoded value from text that only contains a `%`.
-fn url_encode_minimal(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 /// Decode `%XX` escapes, `+` as a space; a malformed escape is kept verbatim, as
 /// Burp does: a body is data, not a syntax error.
 fn url_decode(input: &str) -> String {
@@ -910,12 +896,12 @@ fn sha512_hex(input: &str) -> String {
 
 /// Undo the one encoding layer Smart Decode guesses at.
 ///
-/// Fixed order — URL, HTML, Base64, hex — and a candidate is accepted only when it
-/// (a) changes the input and (b) re-encodes to exactly that input, so a plain word
-/// is never turned into noise and the input must already be canonical (`a+b` is
-/// left alone: URL encoding would have produced `a%20b`).  Hex and Base64
-/// candidates must also decode to valid, non-empty UTF-8, which rejects inputs
-/// such as `deadbeef` (valid hex, non-text bytes).
+/// Fixed order — URL, HTML, Base64, hex. An escape says what it is, so text with
+/// `%2F` or `&lt;` anywhere in it has a layer, as a query string or a page has
+/// (`a+b` alone is left as it is: the `+` may be a plus). Base64 and hex look like
+/// words, so these are accepted only when they re-encode to exactly the input and
+/// decode to valid, non-empty UTF-8, which rejects inputs such as `deadbeef`
+/// (valid hex, non-text bytes).
 fn smart_decode(input: &str) -> Result<String, String> {
     if input.is_empty() {
         return Err("nothing to decode".into());
@@ -927,21 +913,25 @@ fn smart_decode(input: &str) -> Result<String, String> {
         .ok_or_else(|| "no decoder layer recognised".into())
 }
 
+/// Whether `input` has a `%XX` and every `%` in it starts one, so that `100% of`
+/// is no encoding and `100%25 of` is.
+fn has_url_escape(input: &str) -> bool {
+    let mut parts = input.as_bytes().split(|&b| b == b'%').skip(1).peekable();
+    parts.peek().is_some()
+        && parts.all(|after| {
+            (after.first_chunk::<2>()).is_some_and(|x| x.iter().all(u8::is_ascii_hexdigit))
+        })
+}
+
 /// The layer Smart decode sees on the outside of `input`: the operation that
 /// undoes it, and the text inside.
 fn smart_layer(input: &str) -> Option<(Op, String)> {
-    // Burp decodes both the shortest form (`a%20b`) and the fully
-    // encoded one (`%61%20%62`).
-    let url = url_decode(input);
-    if url != input
-        && (url_encode_minimal(&url).eq_ignore_ascii_case(input)
-            || url_encode(&url).eq_ignore_ascii_case(input))
-    {
-        return Some((Op::UrlDecode, url));
+    if has_url_escape(input) {
+        return Some((Op::UrlDecode, url_decode(input)));
     }
 
     let html = util::html_decode(input);
-    if html != input && util::html_encode(&html) == input {
+    if html != input {
         return Some((Op::HtmlDecode, html));
     }
 
@@ -1304,9 +1294,19 @@ mod tests {
         );
         assert!(
             apply(Op::SmartDecode, "a+b").is_err(),
-            "not canonical URL encoding"
+            "the + may be a plus"
         );
         assert!(apply(Op::SmartDecode, "").is_err());
+        assert!(apply(Op::SmartDecode, "100% of %41").is_err());
+        // Text around the escapes, as in a query string and in a page.
+        assert_eq!(
+            apply(Op::SmartDecode, "to=https%3A%2F%2Fa.test%2f&x=1").unwrap(),
+            "to=https://a.test/&x=1"
+        );
+        assert_eq!(
+            apply(Op::SmartDecode, "<p title=\"x\">caf&eacute; &#8364;5</p>").unwrap(),
+            "<p title=\"x\">café €5</p>"
+        );
     }
 
     #[test]
@@ -1350,7 +1350,7 @@ mod tests {
     fn smart_layers_are_limited() {
         let mut text = "a b".to_string();
         for _ in 0..12 {
-            text = url_encode_minimal(&text);
+            text = text.replace('%', "%25").replace(' ', "%20");
         }
         assert_eq!(smart_layers(&text).len(), MAX_LAYERS);
     }

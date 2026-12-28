@@ -2038,6 +2038,10 @@ pub struct ProjectDecoderStep {
     /// kept: one may be a key. Absent in older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
+    /// The bytes of the stage above that the operation was applied to, from
+    /// and to. Absent for all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<(usize, usize)>,
 }
 
 /// Decoder pane state: current input, latest output and the step history.
@@ -6021,6 +6025,7 @@ mod tests {
                     hex: false,
                     output_b64: None,
                     op: Some("base64-decode".into()),
+                    part: Some((0, 1)),
                 }],
                 input_b64: None,
                 output_b64: None,

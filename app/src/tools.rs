@@ -2969,11 +2969,13 @@ mod save_restore_tests {
                 bytes: b"b".to_vec(),
                 hex: true,
                 step: None,
+                part: None,
             },
             crate::tool_state::DecoderStage {
                 bytes: b"c".to_vec(),
                 hex: false,
                 step: Some(webprobe_core::steps::Step::plain("rot13")),
+                part: Some((0, 1)),
             },
         ];
         app.decoder.chain = stages.clone();

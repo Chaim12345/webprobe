@@ -27,6 +27,7 @@ mod haraka_tables;
 pub mod hash_list;
 pub mod hist;
 pub mod hotkey;
+pub mod html_entities;
 pub mod html_forms;
 pub mod ids;
 pub mod insertion;
