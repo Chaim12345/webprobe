@@ -226,7 +226,7 @@ impl Definitions {
                 elsewhere += 1;
                 continue;
             }
-            let location = crate::crawl::item_location(&HistEntry {
+            let location = super::item_location(&HistEntry {
                 method,
                 https: service.secure,
                 host: service.host,

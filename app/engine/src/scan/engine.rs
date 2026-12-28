@@ -1862,7 +1862,7 @@ fn first_seen_items(
 ) -> Vec<HistEntry> {
     items
         .into_iter()
-        .filter(|e| seen.insert(crate::crawl::item_location(e)))
+        .filter(|e| seen.insert(super::item_location(e)))
         .collect()
 }
 
@@ -2042,7 +2042,7 @@ fn visitor_crawl(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
 /// first is audited: the signed-in one, unless signed in the address only
 /// redirected or refused.
 fn with_visitor(visitor: Vec<HistEntry>, signed_in: Vec<HistEntry>) -> Vec<HistEntry> {
-    let at = crate::crawl::item_location;
+    let at = super::item_location;
     let shown: std::collections::BTreeSet<String> = signed_in
         .iter()
         .filter(|e| e.status.starts_with('2'))

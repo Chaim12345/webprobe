@@ -386,18 +386,6 @@ pub fn location_id(method: &str, https: bool, host: &str, port: u16, path: &str)
     )
 }
 
-/// The [`location_id`] of an item. The operations of a GraphQL API share one
-/// address, so each of them is a location of its own.
-pub fn item_location(e: &HistEntry) -> String {
-    let id = location_id(&e.method, e.https, &e.host, e.port, &e.path);
-    let head_len = util::parse_http(&e.req_raw).head_len;
-    let body = e.req_raw.get(head_len..).unwrap_or_default();
-    match crate::scan::graphql_operation_sent(&e.path, body) {
-        Some(operation) => format!("{id} {operation}"),
-        None => id,
-    }
-}
-
 /// Crawl from `start_url`; every fetched item is returned in discovery order.
 pub fn crawl(shared: &Arc<Shared>, start_url: &str) -> Vec<HistEntry> {
     crawl_expanding(shared, start_url).0
