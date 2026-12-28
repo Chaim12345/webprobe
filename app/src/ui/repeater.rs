@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::dialog::WindowExt as _;
+use crate::view_menu::ViewMenu;
 
 /// Where the response a tab shows came from: the request that was sent for
 /// it, which the editor's text and target may have moved on from.
@@ -544,15 +545,15 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         }
                     }
                     app.repeater.resp_pane.editors = app.ext.follow.editors(true);
-                    crate::msgpane::message_pane(
-                        ui,
-                        "rep_resp",
-                        "Response",
-                        resp.as_deref(),
-                        &mut app.repeater.resp_pane,
-                        true,
-                        body_h - used,
-                    );
+                    // The exchange is copied only while a menu may be open.
+                    let asked = crate::dialog::popup_open(ui.ctx())
+                        || ui.input(|i| i.pointer.secondary_clicked());
+                    let entry = (asked.then(|| crate::repeater_ops::answered_entry(app))).flatten();
+                    let menu = entry.as_ref().map(|e| ViewMenu::new(app, "Repeater", || e.clone()));
+                    crate::view_menu::pane(menu.as_ref(), ui, "rep_resp", resp.as_deref(), &mut app.repeater.resp_pane, true, body_h - used, true);
+                    if let Some(menu) = menu {
+                        menu.finish(app, ui.ctx());
+                    }
                     if let Some(editor) = app.repeater.resp_pane.editor_picked.take() {
                         app.ext.follow.raise(&app.shared, ui.ctx(), editor);
                     }

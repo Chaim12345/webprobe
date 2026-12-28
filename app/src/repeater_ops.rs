@@ -2924,6 +2924,28 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
     })
 }
 
+/// The exchange the response on screen belongs to: with the request that was
+/// sent for it, which the editor may no longer show.
+pub fn answered_entry(app: &crate::App) -> Option<net::HistEntry> {
+    let resp = current_tab(app)?.2?;
+    let mut e = tab_entry(app)?;
+    let tab = {
+        let reps = app.shared.repeaters.lock();
+        let r = &reps[selected(app.repeater.sel, reps.len())?];
+        matches!(r.response_sources.get(r.hist_pos), Some(Some(_)))
+    };
+    if tab && let Some((request, service, _)) = redirect_source(app) {
+        let raw = util::restore_binary_body(request.as_bytes());
+        let parts = util::parse_http(&raw);
+        e.method = parts.method.clone();
+        e.path = request_path(&parts.path).to_string();
+        (e.host, e.port, e.https) = (service.host, service.port, service.https);
+        e.req_raw = raw.into();
+    }
+    e.resp_raw = Some((&resp[..]).into());
+    Some(e)
+}
+
 /// Whether the selected tab has a message for a custom action.
 pub(crate) fn has_message(app: &crate::App) -> bool {
     let reps = app.shared.repeaters.lock();
@@ -3080,9 +3102,13 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ToComparerRequest => {
-            let wire = wire_of(app, &req);
-            let sent = sent_to(&svc, &wire);
-            app.comparer.push_sent(&wire, sent);
+            if let Some(text) = selected_text(&req, app.repeater.req_pane.sel) {
+                app.comparer.push_bytes(text.as_bytes());
+            } else {
+                let wire = wire_of(app, &req);
+                let sent = sent_to(&svc, &wire);
+                app.comparer.push_sent(&wire, sent);
+            }
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToComparerResponse => {
@@ -3092,7 +3118,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
-            app.decoder.input = wire_of(app, &req);
+            app.decoder.input = match selected_text(&req, app.repeater.req_pane.sel) {
+                Some(text) => text.into_bytes(),
+                None => wire_of(app, &req),
+            };
             app.tab = Tab::Decoder;
         }
         RepAction::ToOrganizer => {

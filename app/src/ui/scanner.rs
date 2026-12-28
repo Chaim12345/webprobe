@@ -89,10 +89,20 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
             .unwrap_or_default()
     };
     (app.detail.req_pane.editors, app.detail.resp_pane.editors) = (shown(false), shown(true));
-    // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
-    // a request and a response.
-    let has_pair = req.is_some() && resp.is_some();
-    let mut record: Option<crate::manual_issue_ui::Pick> = None;
+    let has_response = resp.is_some();
+    let menu = entry.as_ref().map(|e| {
+        let detail = &app.detail;
+        let (req_original, resp_original) = (detail.req_original, detail.resp_original);
+        crate::view_menu::ViewMenu::new(app, "Proxy", move || {
+            // The side on screen, when the proxy changed the message.
+            let mut e = e.clone();
+            e.req_raw =
+                shown_message(Some(e.req_raw), e.orig_req.take(), req_original).unwrap_or_default();
+            e.resp_raw = shown_message(e.resp_raw, e.orig_resp.take(), resp_original);
+            e
+        })
+        .row_of(false)
+    });
     let dock_w = 32.0;
     let side_w = if app.detail.dock_sel < 2 { 330.0 } else { 0.0 };
     // egui_extras strips give each region a hard size and clip rect, so a
@@ -113,27 +123,20 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                     .size(egui_extras::Size::remainder())
                     .horizontal(|mut col| {
                         col.cell(|ui| {
-                            let mut menu = |ui: &mut Ui, _sel: Option<String>| {
-                                if let Some(p) =
-                                    crate::manual_issue_ui::record_menu(ui, has_pair, has_pair)
-                                {
-                                    record = Some(p);
-                                }
-                            };
                             let used = if has_orig_req {
                                 original_switch(ui, "request", &mut app.detail.req_original)
                             } else {
                                 0.0
                             };
-                            crate::msgpane::message_pane_ex(
+                            crate::view_menu::pane(
+                                menu.as_ref(),
                                 ui,
                                 "hist_req",
-                                "Request",
                                 req.as_deref(),
                                 &mut app.detail.req_pane,
                                 false,
                                 full - used,
-                                has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
+                                has_response,
                             );
                         });
                         col.cell(|ui| {
@@ -143,28 +146,21 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 r.y_range(),
                                 egui::Stroke::new(1.0, theme::line()),
                             );
-                            let mut menu = |ui: &mut Ui, _sel: Option<String>| {
-                                if let Some(p) =
-                                    crate::manual_issue_ui::record_menu(ui, has_pair, has_pair)
-                                {
-                                    record = Some(p);
-                                }
-                            };
                             let mut used = if has_orig_resp {
                                 original_switch(ui, "response", &mut app.detail.resp_original)
                             } else {
                                 0.0
                             };
                             used += interim_line(ui, "hist_interim", interim.as_ref());
-                            crate::msgpane::message_pane_ex(
+                            crate::view_menu::pane(
+                                menu.as_ref(),
                                 ui,
                                 "hist_resp",
-                                "Response",
                                 resp.as_deref(),
                                 &mut app.detail.resp_pane,
                                 true,
                                 full - used,
-                                has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
+                                has_response,
                             );
                         });
                     });
@@ -256,8 +252,8 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     if let Some(editor) = picked {
         app.ext.follow.raise(&app.shared, ui.ctx(), editor);
     }
-    if let (Some(pick), Some(e), Some(req)) = (record, &entry, &req) {
-        crate::manual_issue_ui::open_for_entry(app, pick, e, req, resp.as_deref());
+    if let Some(menu) = menu {
+        menu.finish(app, ui.ctx());
     }
 }
 

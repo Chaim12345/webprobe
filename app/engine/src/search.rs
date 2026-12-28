@@ -1306,6 +1306,73 @@ pub fn search_all(
     Ok((hits, summary))
 }
 
+/// The exchange `n` of an issue's evidence, for the tools a user sends it to.
+/// Not under the issue list's lock.
+pub fn evidence_entry(
+    shared: &Shared,
+    issue: &webprobe_support::issues::ScanIssue,
+    n: usize,
+) -> Option<HistEntry> {
+    let ev = issue.evidence.get(n)?;
+    let (method, path) = request_line(&ev.request);
+    let (port, https) = evidence_service(shared, issue, &ev.request);
+    Some(HistEntry {
+        id: issue.id,
+        ts: issue.ts,
+        method,
+        host: issue.host.clone(),
+        port,
+        https,
+        path,
+        status: ev.response.as_deref().map(status_of).unwrap_or_default(),
+        resp_len: ev.response.as_deref().map_or(0, <[u8]>::len),
+        req_raw: ev.request.to_vec().into(),
+        resp_raw: ev.response.as_deref().map(|r| r.to_vec().into()),
+        ..Default::default()
+    })
+}
+
+/// Port and TLS of an issue's request. The issue keeps neither: the port is
+/// that of the request's Host header, and the scheme that of the traffic seen
+/// there.
+fn evidence_service(
+    shared: &Shared,
+    issue: &webprobe_support::issues::ScanIssue,
+    request: &[u8],
+) -> (u16, bool) {
+    let given = (issue.base_url.as_deref())
+        .and_then(Address::parse)
+        .and_then(|base| base.service());
+    if let Some(service) = given {
+        return service;
+    }
+    let authority = webprobe_support::util::get_header(
+        &webprobe_support::util::parse_http(request).headers,
+        "Host",
+    );
+    // A check may have put another host there.
+    let named = authority.and_then(|a| {
+        let (host, port) = crate::net::split_h_p(&a, 0);
+        host.eq_ignore_ascii_case(&issue.host).then_some(port)
+    });
+    let seen = |wanted: &dyn Fn(u16, bool) -> bool| {
+        [&shared.history, &shared.crawl.items]
+            .into_iter()
+            .find_map(|rows| {
+                let row = rows.newest(webprobe_session::history::Which::All, 1, |e| {
+                    e.host().eq_ignore_ascii_case(&issue.host) && wanted(e.port, e.https)
+                });
+                row.first().map(|e| (e.port, e.https))
+            })
+    };
+    match named {
+        Some(0) => seen(&|port, https| port == if https { 443 } else { 80 }),
+        Some(named) => seen(&|port, _| port == named).or(Some((named, named == 443))),
+        None => seen(&|_, _| true),
+    }
+    .unwrap_or((443, true))
+}
+
 /// The message behind a hit as a history entry (request and response
 /// bytes, service, method, path, status), so the message panes and the
 /// "Send to" commands of the other tools apply to it. `None` when the item
@@ -1334,23 +1401,9 @@ pub fn hit_entry(shared: &Shared, hit: &SearchHit) -> Option<HistEntry> {
         }
         SearchSource::Scanner => {
             let issues = shared.issues.lock();
-            let issue = issues.iter().find(|i| i.id == hit.id)?;
-            let ev = issue.evidence.get(hit.evidence)?;
-            let (method, path) = request_line(&ev.request);
-            Some(HistEntry {
-                id: issue.id,
-                ts: issue.ts,
-                method,
-                host: issue.host.clone(),
-                port: if hit.https { 443 } else { 80 },
-                https: hit.https,
-                path,
-                status: ev.response.as_deref().map(status_of).unwrap_or_default(),
-                resp_len: ev.response.as_deref().map_or(0, <[u8]>::len),
-                req_raw: ev.request.to_vec().into(),
-                resp_raw: ev.response.as_deref().map(|r| r.to_vec().into()),
-                ..Default::default()
-            })
+            let issue = issues.iter().find(|i| i.id == hit.id)?.clone();
+            drop(issues);
+            evidence_entry(shared, &issue, hit.evidence)
         }
         SearchSource::WebSockets => {
             let w = shared.ws.history.row(hit.id)?;
