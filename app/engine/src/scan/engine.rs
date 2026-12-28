@@ -2258,6 +2258,34 @@ fn out_of_time(shared: &Shared) -> bool {
     up
 }
 
+/// Where `e` was sent, without the query string.
+fn address(e: &HistEntry) -> String {
+    let path = e.path.split('?').next().unwrap_or_default();
+    crate::crawl::location_id(&e.method, e.https, &e.host, e.port, path)
+}
+
+/// Whether the GraphQL operation of `e` is given values, in its document or
+/// beside it. `None` for another request.
+fn graphql_takes_values(e: &HistEntry) -> Option<bool> {
+    let (document, _) = super::graphql_query(&e.req_raw)?;
+    super::graphql_operation(&document)?;
+    let body = &e.req_raw[util::parse_http(&e.req_raw).head_len.min(e.req_raw.len())..];
+    let beside = serde_json::from_slice(body).is_ok_and(|sent: serde_json::Value| {
+        (sent.get("variables").and_then(|v| v.as_object())).is_some_and(|v| !v.is_empty())
+    });
+    let sent_in_url = |part: &str| {
+        part.split(['?', '&'])
+            .filter_map(|p| p.strip_prefix("variables="))
+            .any(|v| v.contains("%3A") || v.contains(':'))
+    };
+    Some(
+        beside
+            || sent_in_url(&e.path)
+            || sent_in_url(&String::from_utf8_lossy(body))
+            || !crate::scan::insertion::graphql_value_args(&document, 1).is_empty(),
+    )
+}
+
 /// Copies of one page that are attacked. A single-page app answers every route
 /// its scripts name with the same page, and attacking each of them used up a
 /// scan's time (Juice Shop: 158 routes, one page).
@@ -2266,8 +2294,14 @@ pub(super) const COPIES_ATTACKED: usize = 3;
 /// The order the audit takes a crawl's items in, and whether each is attacked.
 /// Items with parameters come first, so a time limit cuts the least. A GET
 /// without parameters or a body, answered byte for byte like
-/// [`COPIES_ATTACKED`] before it, gets the passive checks only.
+/// [`COPIES_ATTACKED`] before it, gets the passive checks only. So does a
+/// GraphQL operation that takes no values: what is left of it to attack is the
+/// server, the same for all its operations.
 fn audit_order(items: Vec<HistEntry>) -> Vec<(HistEntry, bool)> {
+    let mut servers: std::collections::HashSet<String> = (items.iter())
+        .filter(|e| graphql_takes_values(e) == Some(true))
+        .map(address)
+        .collect();
     let mut copies: std::collections::HashMap<Vec<u8>, usize> = Default::default();
     let mut planned: Vec<(bool, HistEntry, bool)> = items
         .into_iter()
@@ -2288,7 +2322,8 @@ fn audit_order(items: Vec<HistEntry>) -> Vec<(HistEntry, bool)> {
                 *seen += 1;
                 *seen <= COPIES_ATTACKED
             });
-            (plain, e, attacked)
+            let again = graphql_takes_values(&e) == Some(false) && !servers.insert(address(&e));
+            (plain, e, attacked && !again)
         })
         .collect();
     planned.sort_by_key(|(plain, ..)| *plain);
@@ -3372,6 +3407,39 @@ mod audit_order_tests {
                 .into(),
         );
         e
+    }
+
+    #[test]
+    fn graphql_operations_without_values_are_attacked_once_a_server() {
+        let post = |path: &str, body: &str| {
+            let mut e = item("POST", path, r#"{"data":{}}"#);
+            e.req_raw = format!("POST {path} HTTP/1.1\r\nHost: a\r\n\r\n{body}")
+                .into_bytes()
+                .into();
+            e
+        };
+        let attacked = |items: Vec<HistEntry>| -> Vec<bool> {
+            audit_order(items).into_iter().map(|(_, a)| a).collect()
+        };
+        let health = r#"{"query":"{health}"}"#;
+        let version = r#"{"query":"{version}","variables":{}}"#;
+        let user = r#"{"query":"query($id:ID){user(id:$id){id}}","variables":{"id":"1"}}"#;
+        let written = r#"{"query":"{user(name:\"a\"){id}}"}"#;
+        assert_eq!(
+            attacked(vec![post("/g", health), post("/g", version)]),
+            [true, false]
+        );
+        assert_eq!(
+            attacked(vec![
+                post("/g", health),
+                post("/g", user),
+                post("/g", written),
+                post("/other", health),
+                post("/form", "query=shoes"),
+                post("/form", "query=boots"),
+            ]),
+            [false, true, true, true, true, true]
+        );
     }
 
     #[test]
