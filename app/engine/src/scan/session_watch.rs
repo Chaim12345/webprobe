@@ -132,6 +132,11 @@ impl SessionWatch {
         watch
     }
 
+    /// Whether the session of a server has ended and not come back.
+    pub(super) fn has_ended(&self) -> bool {
+        !self.ended.lock().is_empty()
+    }
+
     /// After an item: whether the session still works.
     pub(super) fn check(&self, shared: &Shared, e: &HistEntry) {
         let at = origin(e);

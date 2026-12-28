@@ -483,9 +483,18 @@ pub struct CrawlMemory {
     expanded: BTreeMap<String, usize>,
     /// Pages a crawl did not fetch because an earlier one covered them.
     pub skipped: usize,
+    /// What the run's crawl settings leave for the crawls to come, when that
+    /// is less than all.
+    pub(crate) left: Option<crate::scan_config::CrawlLimits>,
 }
 
 impl CrawlMemory {
+    /// The limits of the next crawl.
+    pub(crate) fn limits(&self, shared: &Shared) -> crate::scan_config::CrawlLimits {
+        let set = || crate::scan_config::run_config(shared).lock().crawl.clone();
+        self.left.clone().unwrap_or_else(set)
+    }
+
     fn covers(&self, id: &str, depth_left: usize) -> bool {
         if depth_left == 0 {
             return self.fetched.contains(id);
@@ -571,7 +580,7 @@ fn crawl_from(
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
     let origin = origin_key(start_url);
 
-    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+    let limits = memory.limits(shared);
     // crawler.crawl_project_option_overrides: the crawl's own timeouts,
     // in place of an audit's while it runs.
     let _timeouts = limits.timeouts.enter();

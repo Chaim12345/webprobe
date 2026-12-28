@@ -1364,6 +1364,9 @@ fn crawl_run(
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
     let _wanted = shared.oob.want();
+    if !audit_only {
+        crate::site_graph::forget(shared, start_urls);
+    }
     // scanner.audit_optimization.maximum_crawl_and_audit_time: the run's
     // deadline, which the crawl's limits and the audit loop read; cleared
     // when the run ends, so it never outlives it.
@@ -1698,8 +1701,53 @@ fn crawl_run(
             return;
         }
     }
-    if !crawl_only && !audit_items(shared, pending, collect_gen, true) {
-        return;
+    if !crawl_only {
+        let crawled = pending.len();
+        // #2259: links that only the answers to the audit have.
+        let late = (!audit_only).then(|| crate::net::late_links::watch(shared, &pending));
+        let mut state = AuditState::default();
+        if !audit_items(shared, pending, collect_gen, true, &mut state) {
+            return;
+        }
+        let links = late.map(|l| l.take()).unwrap_or_default();
+        // Without its session the scan would only see sign-in pages there.
+        let signed_out = state.watch.as_ref().is_some_and(SessionWatch::has_ended);
+        if !links.is_empty() && signed_out {
+            shared.event(
+                Level::Warn,
+                "crawl.late.skipped",
+                "Links that only answers to the audit had are not crawled: the supplied session has ended",
+                &[Field::Count("links", links.len() as u64)],
+            );
+        } else if !links.is_empty() {
+            let phase = crate::net::check_stats::phase(shared, "crawl");
+            let found = super::late_items::crawl(
+                shared,
+                (&starts, &links),
+                crawled,
+                &mut audited,
+                &mut expanded,
+                &mut memory,
+            );
+            drop(phase);
+            shared.event(
+                Level::Info,
+                "crawl.late.finished",
+                "Crawled the links that only answers to the audit had",
+                &[
+                    Field::Count("links", links.len() as u64),
+                    Field::Count("items", found.len() as u64),
+                ],
+            );
+            shared.add_crawl_items(found.iter().cloned());
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
+                report_crawled(shared, found, collect_gen);
+                return;
+            }
+            if !found.is_empty() && !audit_items(shared, found, collect_gen, true, &mut state) {
+                return;
+            }
+        }
     }
     shared.event(
         Level::Info,
@@ -2331,6 +2379,16 @@ fn audit_order(items: Vec<HistEntry>) -> Vec<(HistEntry, bool)> {
     planned.into_iter().map(|(_, e, a)| (e, a)).collect()
 }
 
+/// What the audits of one run share.
+#[derive(Default)]
+struct AuditState {
+    /// None until the first of them.
+    watch: Option<SessionWatch>,
+    health: TargetHealth,
+    /// The scripts and pages at hand, by host, port and path.
+    fetched: webprobe_support::sync::Mutex<std::collections::HashSet<(String, u16, String)>>,
+}
+
 /// `listed`: the caller already put `items` on the site map as its crawl
 /// found them (the live site map of a crawl-and-audit run).
 fn audit_items(
@@ -2338,14 +2396,17 @@ fn audit_items(
     items: Vec<HistEntry>,
     collect_gen: u64,
     listed: bool,
+    state: &mut AuditState,
 ) -> bool {
     let _phase = crate::net::check_stats::phase(shared, "audit");
-    shared.event(
-        Level::Info,
-        "crawl.finished",
-        "Crawl finished",
-        &[Field::Count("items", items.len() as u64)],
-    );
+    if state.watch.is_none() {
+        shared.event(
+            Level::Info,
+            "crawl.finished",
+            "Crawl finished",
+            &[Field::Count("items", items.len() as u64)],
+        );
+    }
     if !listed {
         shared.add_crawl_items(items.iter().cloned());
     }
@@ -2409,10 +2470,10 @@ fn audit_items(
         });
     }
     // #2257: a session the scan cannot renew is watched.
-    let watch = SessionWatch::new(shared, &audited, !listed);
+    let watch = &*(state.watch).get_or_insert_with(|| SessionWatch::new(shared, &audited, !listed));
     let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
-    let fetched = webprobe_support::sync::Mutex::new(fetched);
-    let health = TargetHealth::default();
+    state.fetched.lock().extend(fetched);
+    let (fetched, health) = (&state.fetched, &state.health);
     if listed {
         let attacked = audited.iter().filter(|(_, attacked)| *attacked);
         health.settle(shared, attacked.map(|(e, _)| e));
@@ -2678,7 +2739,7 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
     // carried to worker threads with the send context.
     let _timeouts = crate::scan_config::enter_run(shared);
     let _wanted = shared.oob.want();
-    audit_items(shared, items, 0, false);
+    audit_items(shared, items, 0, false, &mut AuditState::default());
 }
 
 #[cfg(test)]
@@ -2891,7 +2952,10 @@ mod g11_tests {
             params: true,
             ..Default::default()
         };
-        assert!(!audit_items(&shared, vec![item], 0, false), "the run stops");
+        assert!(
+            !audit_items(&shared, vec![item], 0, false, &mut AuditState::default()),
+            "the run stops"
+        );
         assert!(
             shared
                 .events

@@ -239,6 +239,9 @@ mod proxy_ntlm;
 #[cfg(test)]
 mod rule_auth_tests;
 pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
+pub(crate) mod late_links;
+#[cfg(test)]
+mod late_links_tests;
 mod log_store;
 mod tool_hooks;
 #[cfg(test)]

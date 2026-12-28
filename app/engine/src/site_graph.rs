@@ -98,6 +98,16 @@ pub fn reached(shared: &Shared, from: &str, method: &str, url: &str, way: Way) {
     }
 }
 
+/// Forget the places on the servers of `starts`: a new crawl begins there, and
+/// what an earlier one was given to start from may be deep in this one.
+pub(crate) fn forget(shared: &Shared, starts: &[String]) {
+    let origins: Vec<String> = (starts.iter())
+        .map(|url| format!(" {}/", crate::net::origin_key(url)))
+        .collect();
+    let slot = slot(shared);
+    (slot.0.lock()).retain(|place, _| !origins.iter().any(|o| place.contains(o.as_str())));
+}
+
 /// What is known of `method url`.
 pub fn place(shared: &Shared, method: &str, url: &str) -> Option<Place> {
     let slot = slot(shared);

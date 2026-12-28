@@ -10,7 +10,7 @@ fn a_crawl_records_how_each_place_was_reached() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, move |_, path, _| {
         let text = match path {
-            "/" => "<a href=/list>list</a>",
+            "/" => "<a href=/list>list</a><form method=post action=/send><input name=q></form>",
             "/list" => "<a href=/item?id=1>item</a>",
             _ => "<p>an item</p>",
         };
@@ -23,8 +23,12 @@ fn a_crawl_records_how_each_place_was_reached() {
     cfg.crawl.strategy = "fastest".into();
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     let start = format!("http://127.0.0.1:{port}");
+    // An earlier crawl began further in: this one counts from its own start.
+    crate::scan::crawl_only(&shared, &[format!("{start}/list")]);
     crate::scan::crawl_only(&shared, &[format!("{start}/")]);
     let place = |path: &str| crate::site_graph::place(&shared, "GET", &format!("{start}{path}"));
+    let sent = crate::site_graph::place(&shared, "POST", &format!("{start}/send"));
+    assert_eq!(sent.map(|p| p.depth), Some(1), "a submitted form");
     assert_eq!(place("/").map(|p| p.depth), Some(0));
     assert_eq!(place("/list").map(|p| p.depth), Some(1));
     let item = place("/item?id=2").expect("the item was reached");

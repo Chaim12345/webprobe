@@ -48,6 +48,8 @@ mod issue_texts_tests;
 #[cfg(test)]
 mod jwt_tests;
 #[cfg(test)]
+mod late_links_tests;
+#[cfg(test)]
 mod self_register_tests;
 #[cfg(test)]
 mod session_watch_tests;
