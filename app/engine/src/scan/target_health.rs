@@ -165,7 +165,7 @@ impl TargetHealth {
         }
     }
 
-    /// While items are attacked: hold every request of the pool while the
+    /// Before an item is attacked and while it is: hold every request of the pool while the
     /// server of `e` is behind with what it was sent.
     pub(super) fn keep_pace(&self, shared: &Shared, e: &HistEntry) {
         let at = origin(e);

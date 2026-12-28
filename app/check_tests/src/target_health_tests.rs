@@ -148,7 +148,8 @@ fn scan_a_server_that_works_afterwards(each: std::time::Duration) -> Vec<String>
         if target == "/item?id=1" {
             std::thread::sleep(wait.max(std::time::Duration::from_millis(2)));
         }
-        let text = "<a href=/item?id=1>item</a>";
+        let links = (1..=12).map(|n| format!("<a href=/page{n}>page</a>"));
+        let text = format!("<a href=/item?id=1>item</a>{}", links.collect::<String>());
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
             text.len()

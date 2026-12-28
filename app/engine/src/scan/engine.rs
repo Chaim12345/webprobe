@@ -2448,6 +2448,8 @@ fn audit_items(
         // #2224: a form's one-time token is renewed as the audit goes.
         let _tokens = crate::form_tokens::learn(shared, &mut e);
         let again = e.clone();
+        // Items that end before the first look at the server add up as well.
+        health.keep_pace(shared, &again);
         health.learn(shared, &again);
         crate::tasks::ItemErrors::begin(shared);
         let oob = pooled_oob(shared, &e.req_raw);
