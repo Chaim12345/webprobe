@@ -67,6 +67,54 @@ fn menu_action(ui: &mut Ui, label: &str) -> bool {
     picked
 }
 
+/// The commands of a row that stands for one exchange, the same as in its
+/// views; what was picked goes to [`ask`].
+pub fn row_items(ui: &mut Ui, has_response: bool) -> Option<&'static str> {
+    let mut picked = None;
+    for (label, cmd) in SEND_TO {
+        if label.is_empty() {
+            ui.separator();
+        } else if *cmd == "comparer" {
+            if menu_action(ui, "Send to Comparer (request)") {
+                picked = Some("cmp_req");
+            }
+            if has_response && menu_action(ui, "Send to Comparer (response)") {
+                picked = Some("cmp_resp");
+            }
+        } else if menu_action(ui, label) {
+            picked = Some(cmd);
+        }
+    }
+    ui.separator();
+    for (label, cmd) in COPY {
+        // The row has the message, no part of it.
+        if *cmd != "copy_file" && menu_action(ui, label) {
+            picked = Some(cmd);
+        }
+    }
+    picked
+}
+
+/// Have `cmd` done on `entry` in this frame's end.
+pub fn ask(
+    app: &mut App,
+    ctx: &egui::Context,
+    entry: net::HistEntry,
+    tool: &'static str,
+    cmd: &'static str,
+) {
+    app.detail.asked = Some(Asked {
+        picked: Picked {
+            cmd,
+            response: false,
+            selection: None,
+        },
+        entry,
+        tool,
+    });
+    ctx.request_repaint();
+}
+
 /// The menu of one exchange's two views. Draw them with [`pane`],
 /// then call [`ViewMenu::finish`].
 pub struct ViewMenu<'a> {

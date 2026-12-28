@@ -2161,6 +2161,8 @@ fn project_results_of(
             reflected: row.reflected.clone(),
             first_byte_ms: row.first_byte_ms,
             why: row.why.clone(),
+            comment: row.comment.clone(),
+            highlight: row.highlight,
             redirects: (row.redirects.iter())
                 .map(|r| project::ProjectIntruderRedirect {
                     response_b64: webprobe_core::util::b64_encode(&r.response),
@@ -2218,6 +2220,8 @@ fn restored_run(
             reflected: r.reflected.clone(),
             first_byte_ms: r.first_byte_ms,
             why: r.why.clone(),
+            comment: r.comment.clone(),
+            highlight: r.highlight.filter(|k| *k < 9),
             redirects: (r.redirects.iter())
                 .map(|r| webprobe_core::intruder_run::Redirected {
                     response: b64(&r.response_b64),

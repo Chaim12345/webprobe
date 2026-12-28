@@ -1926,6 +1926,10 @@ pub struct ProjectIntruderResult {
     /// The redirections that were followed, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<ProjectIntruderRedirect>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<u8>,
 }
 
 /// A redirection an attack followed: the response that asked for it, and the
@@ -6033,6 +6037,8 @@ mod tests {
                     first_byte_ms: None,
                     why: String::new(),
                     redirects: Vec::new(),
+                    comment: String::new(),
+                    highlight: None,
                 }],
                 ..Default::default()
             },
