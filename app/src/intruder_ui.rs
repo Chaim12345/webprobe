@@ -9,6 +9,7 @@ use crate::view_menu::{ViewMenu, exchange};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
+use webprobe_core::redirect_follow::FollowMode;
 
 use crate::sync::Mutex;
 
@@ -1705,7 +1706,7 @@ pub fn attack_window(
     let screen = ctx.content_rect();
     let size = egui::vec2(
         980.0f32.min(screen.width() - 40.0),
-        640.0f32.min(screen.height() - 100.0),
+        760.0f32.min(screen.height() - 100.0),
     );
     // An attack's results stay open beside the work: a floating panel.
     crate::dialog::panel(title)
@@ -1794,8 +1795,8 @@ pub fn attack_window(
                     let w = match i {
                         0 => 70.0,
                         _ if l.starts_with("Payload") && !l.ends_with("reflected") => 200.0,
-                        // "Response received" is clipped at the default width.
-                        _ if l == "Response received" => 135.0,
+                        // Clipped at the default width.
+                        _ if l.starts_with("Response ") || l == "Redirects followed" => 135.0,
                         _ => 95.0,
                     };
                     crate::table::Column::new(intern(l), w)
@@ -1840,6 +1841,8 @@ pub fn attack_window(
             crate::table::keyboard_select(ui.ctx(), &order, &mut w.row_sel, &mut st, 12, |&i| {
                 rows.get(i).map_or(usize::MAX, |r| r.number)
             });
+            // The rest is for the selected row's messages.
+            let table_height = (ui.available_height() * 0.42).clamp(120.0, 420.0);
             let sel = w.row_sel;
             let mut pick = None;
             let mut action: Option<(usize, u8)> = None;
@@ -1851,7 +1854,7 @@ pub fn attack_window(
                 &order,
                 &mut st,
                 19.0,
-                260.0,
+                table_height,
                 &mut |&i, ui| {
                     let Some(r) = rows.get(i) else { return };
                     let rr = egui::Rect::from_min_size(
@@ -2052,7 +2055,6 @@ pub mod attack_config {
     use eframe::egui::{self, RichText};
     use serde::{Deserialize, Serialize};
     use webprobe_core::project::ProjectIntruder;
-    use webprobe_core::redirect_follow::FollowMode;
 
     use crate::App;
     use crate::dialog::WindowExt as _;

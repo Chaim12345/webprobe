@@ -985,13 +985,19 @@ pub struct ResultRow {
     pub redirects: Vec<Redirected>,
 }
 
+/// Where a request goes: host, port and TLS.
+pub type Target = (String, u16, bool);
+
+/// A request, where it went and its response.
+pub type Exchange<'a> = (&'a Target, &'a [u8], Option<&'a [u8]>);
+
 /// A redirection an attack followed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Redirected {
     /// The response that asked for it.
     pub response: Vec<u8>,
-    /// Where it led: host, port and TLS.
-    pub to: (String, u16, bool),
+    /// Where it led.
+    pub to: Target,
     pub request: Vec<u8>,
 }
 
@@ -1015,11 +1021,7 @@ impl From<usize> for Shape {
 impl ResultRow {
     /// Exchange `n` of the row, 0 for the attack's own request: where it
     /// went, the request and its response.
-    pub fn exchange<'a>(
-        &'a self,
-        n: usize,
-        target: &'a (String, u16, bool),
-    ) -> (&'a (String, u16, bool), &'a [u8], Option<&'a [u8]>) {
+    pub fn exchange<'a>(&'a self, n: usize, target: &'a Target) -> Exchange<'a> {
         let n = n.min(self.redirects.len());
         let (to, request) = match n.checked_sub(1).map(|at| &self.redirects[at]) {
             Some(r) => (&r.to, &r.request[..]),
@@ -1837,7 +1839,7 @@ fn execute_probe(
     };
     let bytes = webprobe_support::util::update_content_length(&converted);
     let t0 = Instant::now();
-    let send = |(host, port, https): &(String, u16, bool), bytes: &[u8], expanded: bool| {
+    let send = |(host, port, https): &Target, bytes: &[u8], expanded: bool| {
         let ctx = net::SendContext::capture().with_expanded_tags(expanded);
         if *https {
             net::send_tls_raw_with(shared, &ctx, host, *port, bytes, None)
@@ -1910,7 +1912,7 @@ fn follow_redirects(
     request: &[u8],
     resp: &mut Option<Vec<u8>>,
     why: &mut String,
-    send: &dyn Fn(&(String, u16, bool), &[u8]) -> net::Upstream,
+    send: &dyn Fn(&Target, &[u8]) -> net::Upstream,
 ) -> Vec<Redirected> {
     let Redirects {
         follow,
@@ -2759,7 +2761,7 @@ mod tests {
         let csv = results_csv(&[Arc::new(r), row(2, "x", "404", 3)], 1, &cfg);
         assert_eq!(
             csv,
-            "Request,Payload,Status code,Response received,Error,Length,error\r\n1,\"a,\"\"b\"\"\n\",200,7,,12,1\r\n2,x,404,7,,3,\r\n"
+            "Request,Payload,Status code,Response received,Response completed,Error,Length,error\r\n1,\"a,\"\"b\"\"\n\",200,7,7,,12,1\r\n2,x,404,7,7,,3,\r\n"
         );
         assert_eq!(
             result_columns(2, &AttackSettings::default())[1..3],
@@ -2802,7 +2804,7 @@ mod tests {
         ];
         let cfg = AttackSettings::default();
         assert_eq!(
-            sort_order(&rows, 1, &cfg, 5, true),
+            sort_order(&rows, 1, &cfg, 6, true),
             [1, 2, 0],
             "length 9 < 20 < 100"
         );

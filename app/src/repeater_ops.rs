@@ -71,12 +71,6 @@ impl Service {
         self.port == if self.https { 443 } else { 80 }
     }
 
-    /// The same host, port and protocol; host names have no case.
-    pub fn is_same(&self, other: &Service) -> bool {
-        (self.port, self.https) == (other.port, other.https)
-            && self.host.eq_ignore_ascii_case(&other.host)
-    }
-
     /// The Host header value: the port only when it is not the default.
     pub fn authority(&self) -> String {
         // net::split_h_p and absolute-URL parsing may store IPv6 literals

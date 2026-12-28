@@ -3344,10 +3344,16 @@ mod save_restore_tests {
                 request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"HTTP/1.1 200 OK\r\n\r\nerror".to_vec()),
                 matches: vec![true],
-                extracts: Vec::new(),
-                reflected: Vec::new(),
+                first_byte_ms: Some(3),
+                why: "said".into(),
+                redirects: vec![webprobe_core::intruder_run::Redirected {
+                    response: b"HTTP/1.1 302 Found\r\n\r\n\xff".to_vec(),
+                    to: ("other.test".into(), 8443, true),
+                    request: b"GET /next HTTP/1.1\r\n\r\n".to_vec(),
+                }],
                 ..Default::default()
             }));
+        let before = run.snapshot_rows()[0].clone();
         app.intr.x.run = Some(run);
         app.intr.x.settings = editor.clone();
         app.intr.target = "http://h.test:80".into();
@@ -3380,6 +3386,9 @@ mod save_restore_tests {
             .as_ref()
             .expect("saved attack results restored");
         assert_eq!(restored.settings.grep_match.items, ["error"]);
+        let after = restored.snapshot_rows()[0].clone();
+        assert_eq!(after.redirects, before.redirects);
+        assert_eq!((after.first_byte_ms, &after.why), (Some(3), &before.why));
         let cols = result_columns(restored.shape(), &restored.settings);
         let cells = restored.snapshot_rows()[0].cells(restored.shape(), &restored.settings);
         let at = cols

@@ -6030,6 +6030,9 @@ mod tests {
                     matches: vec![true],
                     extracts: vec![None],
                     reflected: vec![true, false],
+                    first_byte_ms: None,
+                    why: String::new(),
+                    redirects: Vec::new(),
                 }],
                 ..Default::default()
             },

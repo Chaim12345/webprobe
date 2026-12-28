@@ -1261,7 +1261,7 @@ mod tests {
         // Search matches labels, groups and keywords, case-insensitively.
         assert_eq!(
             labels("COOKIE", 0),
-            ["Proxy", "Repeater", "Tasks", "Sessions"]
+            ["Proxy", "Intruder", "Repeater", "Tasks", "Sessions"]
         );
         assert_eq!(labels("listeners", 0), ["Proxy"]);
         assert_eq!(
@@ -1275,7 +1275,7 @@ mod tests {
                 "Embedded browser"
             ]
         );
-        assert_eq!(labels("cookie", 1), ["Repeater"]);
+        assert_eq!(labels("cookie", 1), ["Intruder", "Repeater"]);
         assert!(labels("no-such-setting", 0).is_empty());
         // And the names of the controls (#2060).
         assert_eq!(labels("Robots.txt", 0), ["Tasks"]);
