@@ -17,7 +17,7 @@ fn gql_start(cx: &ScanCtx, issue: &str) -> Option<GqlStyle> {
     if cx.stopped() || !cx.runs(issue) || !crate::scan_config::run_extra_checks(&cx.shared) {
         return None;
     }
-    graphql_exchange(cx)
+    graphql_exchange(cx, issue)
 }
 
 /// GraphQL query batching enabled: a JSON array of two operations
@@ -61,12 +61,12 @@ impl RequestCheck for GraphqlBatching {
             return;
         };
         if batch_answered(status_body(&resp).1, 2) {
-            cx.report(vec![graphql_issue(
+            report_graphql(
                 cx,
                 self.issue(),
                 "The GraphQL endpoint executes a JSON array of operations in one request: two operations were sent as an array and two results came back. Batching lets one request carry many operations, which defeats rate limits and lockouts counted per request.".into(),
                 vec![ScanEvidence::new(&req, Some(&resp))],
-            )]);
+            );
         }
     }
 }
@@ -130,7 +130,7 @@ impl RequestCheck for GraphqlDepth {
                 && m.get("data").is_some_and(|d| d.get(&path.0).is_some())
         });
         if answered {
-            cx.report(vec![graphql_issue(
+            report_graphql(
                 cx,
                 self.issue(),
                 format!(
@@ -139,7 +139,7 @@ impl RequestCheck for GraphqlDepth {
                     util::html_encode(&path.2)
                 ),
                 vec![ScanEvidence::new(&req, Some(&resp))],
-            )]);
+            );
         }
     }
 }
@@ -249,7 +249,7 @@ impl RequestCheck for GraphqlDebug {
         let Some(trace) = graphql_response(&resp).and_then(|m| debug_detail(&m)) else {
             return;
         };
-        cx.report(vec![graphql_issue(
+        report_graphql(
             cx,
             self.issue(),
             format!(
@@ -257,7 +257,7 @@ impl RequestCheck for GraphqlDebug {
                 util::html_encode(&trace)
             ),
             vec![ScanEvidence::new(&req, Some(&resp))],
-        )]);
+        );
     }
 }
 
