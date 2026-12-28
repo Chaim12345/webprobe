@@ -2444,6 +2444,7 @@ fn audit_items(
         // #2224: a form's one-time token is renewed as the audit goes.
         let _tokens = crate::form_tokens::learn(shared, &mut e);
         let again = e.clone();
+        health.learn(shared, &again);
         crate::tasks::ItemErrors::begin(shared);
         let oob = pooled_oob(shared, &e.req_raw);
         let smtp = pooled_smtp(shared, &e.req_raw);
@@ -2465,6 +2466,9 @@ fn audit_items(
                     return true;
                 }
             }
+        }
+        if !shared.scan.run().stop.load(Ordering::SeqCst) {
+            health.catch_up(shared, &again);
         }
         let found = (shared.issues.lock().iter().skip(known))
             .any(|i| super::audit_queue::worth_following(i, &again));

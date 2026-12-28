@@ -1,0 +1,3 @@
+# A scan waits for a target that falls behind
+
+Some servers answer a request at once and do its work afterwards. A fast scan gave such a server more than it could do: its other pages took longer and longer, delay checks measured the queue, and in the end it ran out of memory (OWASP Juice Shop, after about half an hour). After each item the scanner now times the page of the server that takes the most work. If that answer comes later than the requests in flight explain, the scan waits up to a minute for the server to catch up, and the event log says so. A server that keeps up costs two more requests an item.

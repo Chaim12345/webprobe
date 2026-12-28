@@ -457,6 +457,17 @@ pub fn fetch(shared: &Shared, e: &net::HistEntry, raw: Vec<u8>) -> Option<Vec<u8
     send(shared, &o, raw)
 }
 
+/// How long the server takes to answer `e`'s request, without the time it
+/// waits here for its turn. `None` without an answer, and over HTTP/2.
+pub(crate) fn answer_time(shared: &Shared, e: &net::HistEntry) -> Option<std::time::Duration> {
+    let raw = with_session(shared, e.req_raw.to_vec(), &e.host, e.https);
+    let ctx =
+        crate::net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
+    let up = crate::resource_pool::pooled_with(shared, &ctx, e.https, &e.host, e.port, &raw);
+    up.resp.filter(|r| !r.is_empty())?;
+    Some(std::time::Duration::from_nanos(up.timing?.end_nanos?))
+}
+
 /// scanner.audit_optimization.maintain_session: send `e`'s request with
 /// the session once more; true when the answer is a login page, so the
 /// session was lost during its audit.

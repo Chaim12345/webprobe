@@ -1,18 +1,35 @@
-//! Whether the target still answers. An audit of a server that has stopped
-//! only collects connection errors and then looks complete.
+//! Whether the target still answers, and keeps up. An audit of a server that
+//! has stopped only collects connection errors and then looks complete. One
+//! that answers at once and does its work afterwards is given more than it can
+//! do: its other pages get slower and slower, until it runs out of memory.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::net::{HistEntry, Shared};
-use webprobe_support::diagnostics::Level;
+use webprobe_support::diagnostics::{Field, Level};
 use webprobe_support::sync::Mutex;
 
 /// Seconds between the tries for a server that does not answer.
 const WAITS: [u64; 6] = [1, 2, 4, 8, 15, 30];
 
+/// A page slower than this at its best is no gauge.
+const GAUGE_AT_MOST: Duration = Duration::from_millis(500);
+/// A page that takes less is not late, however fast it was before.
+const LATE_AT_LEAST: Duration = Duration::from_secs(1);
+/// The longest wait for a server to catch up.
+const CATCH_UP_FOR: Duration = Duration::from_secs(60);
+
 type Origin = (bool, String, u16);
+
+/// The page of a server that takes it the most work, with the least time it
+/// took: a page the server gives out as it is stays fast whatever waits.
+#[derive(Clone)]
+struct Gauge {
+    page: HistEntry,
+    best: Duration,
+}
 
 /// What a look at an item's server found.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,11 +45,78 @@ pub(super) struct TargetHealth {
     /// Origins given up on. Held while one is waited for, so that the other
     /// workers wait with it instead of sending.
     down: Mutex<HashSet<Origin>>,
+    gauges: Mutex<HashMap<Origin, Gauge>>,
+}
+
+/// Whether an answer that took `took` says that the server has more to do
+/// than the requests in flight, `at_once` of them, each as much work as the
+/// gauge.
+fn late(took: Duration, best: Duration, at_once: usize) -> bool {
+    let in_flight = best * u32::try_from(at_once).unwrap_or(u32::MAX).max(4) * 2;
+    took > in_flight.max(LATE_AT_LEAST)
 }
 
 impl TargetHealth {
     pub(super) fn is_down(&self, e: &HistEntry) -> bool {
         self.down.lock().contains(&origin(e))
+    }
+
+    /// Before an item is attacked: how long its page takes.
+    pub(super) fn learn(&self, shared: &Shared, e: &HistEntry) {
+        if e.method != "GET" {
+            return;
+        }
+        let Some(took) =
+            crate::crawl_login::answer_time(shared, e).filter(|took| *took <= GAUGE_AT_MOST)
+        else {
+            return;
+        };
+        let mut gauges = self.gauges.lock();
+        if gauges.get(&origin(e)).is_none_or(|g| g.best < took) {
+            let page = e.clone();
+            gauges.insert(origin(e), Gauge { page, best: took });
+        }
+    }
+
+    /// After an item: wait while its server is behind with what it was sent.
+    pub(super) fn catch_up(&self, shared: &Shared, e: &HistEntry) {
+        let at = origin(e);
+        // The other workers wait with this one before their next item.
+        let _hold = self.down.lock();
+        let Some(Gauge { page, best }) = self.gauges.lock().get(&at).cloned() else {
+            return;
+        };
+        let at_once = crate::resource_pool::run_concurrency(shared);
+        let Some(took) = crate::crawl_login::answer_time(shared, &page) else {
+            return;
+        };
+        if !late(took, best, at_once) {
+            if let Some(g) = self.gauges.lock().get_mut(&at) {
+                g.best = g.best.min(took);
+            }
+            return;
+        }
+        shared.event(
+            Level::Info,
+            "scan.target.behind",
+            "Scanner: the target is behind with the requests it was sent; waiting for it",
+            &[Field::Count("milliseconds", took.as_millis() as u64)],
+        );
+        let since = Instant::now();
+        while since.elapsed() < CATCH_UP_FOR {
+            let run = shared.scan.run();
+            if run.stop.sleep(Duration::from_secs(1)) || run.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let Some(took) = crate::crawl_login::answer_time(shared, &page) else {
+                return;
+            };
+            if took <= (best * 3).max(LATE_AT_LEAST / 4) {
+                return;
+            }
+        }
+        // The page got slower for good.
+        self.gauges.lock().remove(&at);
     }
 
     /// After an item with failed requests: ask its server for a page, and go
@@ -79,4 +163,19 @@ impl TargetHealth {
 
 fn origin(e: &HistEntry) -> Origin {
     (e.https, e.host.clone(), e.port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_late_when_the_requests_in_flight_do_not_explain_it() {
+        let ms = Duration::from_millis;
+        // A page of 20 ms behind a hundred others like it.
+        assert!(!late(ms(2_000), ms(20), 100));
+        assert!(late(ms(6_000), ms(20), 100));
+        assert!(!late(ms(300), ms(1), 10));
+        assert!(late(ms(1_200), ms(1), 10));
+    }
 }
