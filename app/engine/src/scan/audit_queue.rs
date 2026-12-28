@@ -64,7 +64,7 @@ fn parameter_names(e: &HistEntry) -> Vec<String> {
 }
 
 /// The folder of `e`'s path, and its last part with numbers blanked.
-fn folder_and_tail(e: &HistEntry) -> (String, String) {
+pub(super) fn folder_and_tail(e: &HistEntry) -> (String, String) {
     let path = e.path.split('?').next().unwrap_or_default();
     let path = path.strip_suffix('/').unwrap_or(path);
     let (folder, tail) = path.rsplit_once('/').unwrap_or(("", path));

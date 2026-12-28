@@ -404,7 +404,7 @@ fn sign_pass(
         }
         // Never the settings themselves: they hold the secrets.
         let say = |text: String| {
-            shared.log(&text);
+            shared.log_seldom(&text);
             trace.note(&text);
         };
         let Some(signing) = &rule.sign else {
@@ -638,7 +638,7 @@ fn apply_rules(
     let trace = shared.session.tracer.follow(tool, &host, req);
     // To the event log, and to the tracer while it is open.
     let say = |text: String| {
-        shared.log(&text);
+        shared.log_seldom(&text);
         trace.note(&text);
     };
     let from_jar = |rule: &SessionRule, out: &[u8]| {

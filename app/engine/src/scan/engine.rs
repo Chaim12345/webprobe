@@ -1,6 +1,7 @@
 // Split from scan.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use super::session_watch::SessionWatch;
 use super::target_health::{Answer, TargetHealth};
 use super::*;
 use webprobe_scan_state::scan_run::Counting;
@@ -2407,6 +2408,8 @@ fn audit_items(
             };
         });
     }
+    // #2257: a session the scan cannot renew is watched.
+    let watch = SessionWatch::new(shared, &audited, !listed);
     let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
     let fetched = webprobe_support::sync::Mutex::new(fetched);
     let health = TargetHealth::default();
@@ -2469,7 +2472,7 @@ fn audit_items(
             crate::tasks::audit_item_done(shared, task);
             return true;
         }
-        if health.is_down(&e) {
+        if health.is_down(&e) || watch.refuses(shared, &e) {
             stopped_item(e.id);
             crate::tasks::audit_item_done(shared, task);
             return true;
@@ -2526,6 +2529,7 @@ fn audit_items(
         outcomes
             .lock()
             .record(shared, shared.scan.current_task(), &again);
+        watch.check(shared, &again);
         if let Some(creds) = session
             && !shared.scan.run().stop.load(Ordering::SeqCst)
             && crate::crawl_login::session_lost(shared, &again, &creds)
@@ -2638,7 +2642,7 @@ fn audit_items(
             if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
                 return false;
             }
-            if health.is_down(&e) {
+            if health.is_down(&e) || watch.refuses(shared, &e) {
                 stopped_item(e.id);
                 continue;
             }
@@ -2654,6 +2658,7 @@ fn audit_items(
             if shared.scan.run().errors.load(Ordering::SeqCst) > errors {
                 health.check(shared, &again);
             }
+            watch.check(shared, &again);
             outcomes.record_retry(shared, &again);
         }
     }
