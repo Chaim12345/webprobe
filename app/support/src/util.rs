@@ -1198,6 +1198,12 @@ mod end_child_tests {
         super::own_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let mut out = child.stdout.take().unwrap();
+        if cfg!(windows) {
+            // `ping` runs once it has written something. Before that `cmd` can
+            // be ended while it starts it, and nothing ties the two together
+            // (#2263).
+            std::io::Read::read_exact(&mut out, &mut [0]).unwrap();
+        }
         let t0 = std::time::Instant::now();
         super::end_child(&mut child, None, std::time::Duration::from_millis(200));
         // The pipe closes once the last process that holds it is gone.
