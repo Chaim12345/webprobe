@@ -489,33 +489,6 @@ pub(crate) fn has_password_form(page: &str) -> bool {
         .any(|f| !f.passwords.is_empty())
 }
 
-/// The answer to `raw`, a request to `e`'s server, with the scan's session or,
-/// not `signed_in`, as written. Cookies the answer sets are not kept: it is
-/// asked to learn whether the session still works.
-pub(crate) fn ask(
-    shared: &Shared,
-    e: &net::HistEntry,
-    raw: Vec<u8>,
-    signed_in: bool,
-) -> Option<Vec<u8>> {
-    let ctx = net::SendContext::capture();
-    // The page may hand out a form's token: it takes its turn like any load.
-    let turns = crate::form_tokens::kept(shared, e.https, &e.host, e.port, &raw)
-        .map(|form| form.turns.clone())
-        .or_else(|| crate::form_tokens::turns_of_look(shared, e.https, &e.host, e.port, &raw));
-    let _turn = turns.as_ref().map(|t| t.lock());
-    let up = if signed_in {
-        crate::resource_pool::pooled_with(shared, &ctx, e.https, &e.host, e.port, &raw)
-    } else {
-        let bare = ctx.clone().as_written();
-        let up = crate::resource_pool::pooled_with(shared, &bare, e.https, &e.host, e.port, &raw);
-        // Sent under no tool, and still the scan's traffic.
-        net::log_tool_exchange(shared, &ctx, &e.host, e.port, e.https, &raw, &up);
-        up
-    };
-    up.resp.map(webprobe_codec::codec::readable_response)
-}
-
 /// Whether the server of `e` answers a plain GET at all, whatever the
 /// status. It asks for the start page, or for `e`'s own path without the
 /// query when the scope leaves the start page out.
