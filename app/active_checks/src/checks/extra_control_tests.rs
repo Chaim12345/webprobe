@@ -390,6 +390,29 @@ fn a_login_that_knows_admin_tells_which_accounts_exist() {
 #[test]
 fn a_login_that_treats_every_name_alike_is_not_reported() {
     assert!(!usernames_told_apart(|_| page("200 OK", "Invalid login")));
+    // "user", which is tried too, is a part of the message.
+    assert!(!usernames_told_apart(|_| {
+        page("200 OK", "Invalid username or password")
+    }));
+    // Shows the name, and a number of its own for each request.
+    assert!(!usernames_told_apart(|req| {
+        let name = req.split("\"username\":\"").nth(1).unwrap_or_default();
+        let name = name.split('"').next().unwrap_or_default();
+        let text = format!(
+            "Wrong password for user {name} ({:016x})",
+            rand::random::<u64>()
+        );
+        page("200 OK", &text)
+    }));
+    // Has had enough tries with one of the names.
+    assert!(!usernames_told_apart(|req| {
+        let text = if req.contains("\"admin\"") {
+            "Too many attempts, try again later"
+        } else {
+            "Invalid login"
+        };
+        page("200 OK", text)
+    }));
     // Locks everybody out after five tries.
     let tries = AtomicUsize::new(0);
     assert!(!usernames_told_apart(move |_| {

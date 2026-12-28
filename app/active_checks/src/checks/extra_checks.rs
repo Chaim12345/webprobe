@@ -282,14 +282,15 @@ fn with_body_field(raw: &str, json: bool, name: &str, value: &str) -> Option<Str
     )
 }
 
-/// What a login or reset answer says, with the submitted values and
-/// per-request ids (runs of six or more hex digits) taken out: status,
-/// Location and body.
+/// What a login or reset answer says, with the values `sent`, in this order,
+/// and per-request ids (runs of six or more hex digits) taken out: status,
+/// Location and body. Answers to be compared need every value taken out that
+/// one of them does: "user" is also in "Invalid username".
 fn login_answer(resp: &[u8], sent: &[&str]) -> (u16, String, String) {
     let p = util::parse_http(resp);
     let mut loc = util::get_header(&p.headers, "Location").unwrap_or_default();
     let mut body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned();
-    for s in sent.iter().filter(|s| s.len() > 2) {
+    for s in sent.iter().filter(|s| !s.is_empty()) {
         body = body.replace(*s, "");
         body = body.replace(&util::encode_url_param(s), "");
         loc = loc.replace(*s, "");
@@ -378,6 +379,15 @@ impl RequestCheck for UsernameEnumeration {
             Some(domain) => format!("{account}@{domain}"),
             None => account.to_string(),
         };
+        let mut names = vec![known.clone()];
+        for account in COMMON_ACCOUNTS.iter().map(|account| named(account)) {
+            if account != known {
+                names.push(account);
+            }
+        }
+        // A name that is part of another comes after it.
+        let mut taken_out: Vec<&str> = names.iter().map(String::as_str).collect();
+        taken_out.sort_by_key(|name| std::cmp::Reverse(name.len()));
         // What a name is answered with, and the exchange.
         let ask = |name: &str| {
             if cx.stopped() {
@@ -385,8 +395,9 @@ impl RequestCheck for UsernameEnumeration {
             }
             let req = with_body_field(&base, json, &ufield, name)?;
             let resp = cx.send(req.as_bytes())?;
-            let says = login_answer(&resp, &[name, &bad_pw]);
-            (says.0 != 429).then_some((says, req, resp))
+            let says = login_answer(&resp, &[&[name, &bad_pw][..], &taken_out[..]].concat());
+            // A limit on requests says nothing about the name.
+            (!throttle_answer(&resp)).then_some((says, req, resp))
         };
         let (Some(nobody), Some(nobody_else)) = (ask(&unknown), ask(&named(&rnd_letters(5))))
         else {
@@ -396,20 +407,19 @@ impl RequestCheck for UsernameEnumeration {
             return;
         }
         let mut found = None;
-        let others = COMMON_ACCOUNTS.iter().map(|account| named(account));
-        for name in std::iter::once(known.clone()).chain(others.filter(|n| *n != known)) {
-            let Some(first) = ask(&name) else { return };
+        for name in &names {
+            let Some(first) = ask(name) else { return };
             if first.0 == nobody.0 {
                 continue;
             }
             let letters = name.split('@').next().unwrap_or_default().chars().count();
             let (Some(again), Some(control)) =
-                (ask(&name), ask(&named(&rnd_letters(letters.max(3)))))
+                (ask(name), ask(&named(&rnd_letters(letters.max(3)))))
             else {
                 return;
             };
             if again.0 == first.0 && control.0 == nobody.0 {
-                found = Some((name, first));
+                found = Some((name.clone(), first));
                 break;
             }
         }
