@@ -132,7 +132,7 @@ fn dropped_payloads_do_not_stop_the_audit() {
 
 /// A server that answers at once and works afterwards: each attack request
 /// adds `each` to what a page of its database waits for.
-fn scan_a_server_that_works_afterwards(each: std::time::Duration) -> Vec<String> {
+fn scan_a_server_that_works_afterwards(each: std::time::Duration, delay: bool) -> Vec<String> {
     crate::test_checks();
     webprobe_core::register_runtime();
     let shared = crate::net::Shared::in_memory();
@@ -158,6 +158,13 @@ fn scan_a_server_that_works_afterwards(each: std::time::Duration) -> Vec<String>
     let mut cfg = crate::scan_config::ScanConfig::default();
     cfg.crawl.strategy = "faster".into();
     *crate::scan_config::shared_config(&shared).lock() = cfg;
+    webprobe_core::resource_pool::pool_state(&shared).set_options(
+        webprobe_core::resource_pool::PoolOptions {
+            throttle_interval_enabled: delay,
+            throttle_interval_millis: 1,
+            ..Default::default()
+        },
+    );
     crate::scan::crawl_and_audit(&shared, &[format!("http://127.0.0.1:{port}/")], false);
     shared.events.lock().iter().map(|l| l.to_string()).collect()
 }
@@ -165,10 +172,13 @@ fn scan_a_server_that_works_afterwards(each: std::time::Duration) -> Vec<String>
 #[test]
 fn a_target_that_falls_behind_is_waited_for() {
     let waited = |events: &[String]| events.iter().any(|l| l.contains("scan.target.behind"));
-    let slow = scan_a_server_that_works_afterwards(std::time::Duration::from_millis(8));
+    let slow = scan_a_server_that_works_afterwards(std::time::Duration::from_millis(8), false);
     assert!(waited(&slow), "{slow:?}");
-    let quick = scan_a_server_that_works_afterwards(std::time::Duration::from_micros(20));
+    let quick = scan_a_server_that_works_afterwards(std::time::Duration::from_micros(20), false);
     assert!(!waited(&quick), "{quick:?}");
+    // With a delay between requests the tester sets the pace.
+    let paced = scan_a_server_that_works_afterwards(std::time::Duration::from_millis(8), true);
+    assert!(!waited(&paced), "{paced:?}");
 }
 
 /// A server that never answered is most likely a wrong address: the scan
