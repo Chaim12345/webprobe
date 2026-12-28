@@ -2373,6 +2373,11 @@ fn audit_items(
     }
     let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
     let fetched = webprobe_support::sync::Mutex::new(fetched);
+    let health = TargetHealth::default();
+    if listed {
+        let attacked = audited.iter().filter(|(_, attacked)| *attacked);
+        health.settle(shared, attacked.map(|(e, _)| e));
+    }
     // #2259: the next item is picked from what is known so far.
     let queue = webprobe_support::sync::Mutex::new(super::audit_queue::AuditQueue::new(
         audited,
@@ -2390,7 +2395,6 @@ fn audit_items(
     // this waits for it before the batch returns.
     let _beside =
         checks_registered().then(|| (active_checks_registered().defer_beside_checks)(shared));
-    let health = TargetHealth::default();
     let stopped_item = |id| {
         records.update(id, |r| r.active = Some(super::audit_record::Phase::Stopped));
     };
@@ -2452,7 +2456,14 @@ fn audit_items(
         let errors = shared.scan.run().errors.load(Ordering::SeqCst);
         start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
-        shared.scan.wait_idle(None);
+        while !shared
+            .scan
+            .wait_idle(Some(super::target_health::LOOK_EVERY))
+        {
+            if !shared.scan.held() {
+                health.keep_pace(shared, &again);
+            }
+        }
         let run = shared.scan.run();
         if run.item_failed.load(Ordering::SeqCst) || run.errors.load(Ordering::SeqCst) > errors {
             match health.check(shared, &again) {
@@ -2468,9 +2479,6 @@ fn audit_items(
             }
         } else {
             health.answered(&again);
-        }
-        if !shared.scan.run().stop.load(Ordering::SeqCst) {
-            health.catch_up(shared, &again);
         }
         let found = (shared.issues.lock().iter().skip(known))
             .any(|i| super::audit_queue::worth_following(i, &again));
