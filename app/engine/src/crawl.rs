@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use webprobe_scan_state::scan_run::Counting;
 
+mod redirects;
 pub(crate) mod sign_up;
 
 pub use crate::cdp::CdpError;
@@ -1868,9 +1869,28 @@ pub struct SeenRequest {
     pub resp_head: Option<String>,
     pub resp_body: Option<Vec<u8>>,
     finished: bool,
+    /// The end of a redirect the browser did not report
+    /// ([`redirects`]).
+    pub(crate) landed: bool,
 }
 
 impl SeenRequest {
+    /// A request the browser left out of what it reported, under the `id` of
+    /// the one it led to.
+    pub(crate) fn unreported(sent: crate::crawl_confine::Forwarded, id: String) -> SeenRequest {
+        SeenRequest {
+            method: sent.method,
+            url: sent.url,
+            headers: sent.headers,
+            body: Some(sent.body).filter(|body| !body.is_empty()),
+            id,
+            resp_head: None,
+            resp_body: None,
+            finished: true,
+            landed: false,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(method: &str, url: &str, body: Option<String>) -> SeenRequest {
         SeenRequest {
@@ -1882,6 +1902,7 @@ impl SeenRequest {
             resp_head: None,
             resp_body: None,
             finished: false,
+            landed: false,
         }
     }
 }
@@ -1896,6 +1917,8 @@ pub(crate) struct Cdp {
     dom_route: Option<DomRoute>,
     /// What the crawl may load ([`Gate`]).
     gate: Option<Gate>,
+    /// Puts back the requests the browser does not report.
+    redirects: Option<redirects::Redirects>,
     /// Whose stopped scan ends every wait here (#1988): the browser crawl's.
     ends_with: Option<Arc<Shared>>,
     /// The connection has ended: the browser is gone.
@@ -2369,6 +2392,7 @@ impl Cdp {
             seen: Vec::new(),
             dom_route: None,
             gate: None,
+            redirects: None,
             ends_with: None,
             closed: false,
             loaded: false,
@@ -2488,12 +2512,12 @@ impl Cdp {
             let id = v["params"]["requestId"].as_str().unwrap_or("");
             let url = r["url"].as_str().unwrap_or("");
             let method = r["method"].as_str().unwrap_or("GET");
-            // Obscura delivers each event twice; a redirect hop keeps its id
-            // but changes the URL, so only an exact repeat is dropped.
-            if self
-                .seen
-                .iter()
-                .any(|s| s.id == id && s.url == url && s.method == method && !s.finished)
+            // Obscura delivers each event twice, the second time after the
+            // request has finished; a redirect hop keeps its id but changes
+            // the URL, so only an exact repeat is dropped. The method of one
+            // that a redirect led to was put right meanwhile.
+            if (self.seen.iter())
+                .any(|s| s.id == id && s.url == url && (s.landed || s.method == method))
             {
                 return;
             }
@@ -2506,6 +2530,7 @@ impl Cdp {
                 resp_head: None,
                 resp_body: None,
                 finished: false,
+                landed: false,
             });
         } else if v["method"] == "Network.responseReceivedExtraInfo" {
             let id = v["params"]["requestId"].as_str().unwrap_or("");
@@ -2641,6 +2666,18 @@ impl Cdp {
     /// [`SETTLE_QUIET_MS`]. Never shorter than [`SETTLE_MIN_MS`] nor longer
     /// than `max_ms`, the fixed wait this replaces.
     pub(crate) fn settle(&mut self, max_ms: u64, after_navigation: bool) {
+        self.wait_settled(max_ms, after_navigation);
+        self.put_back();
+    }
+
+    /// Complete what the browser told of so far.
+    fn put_back(&mut self) {
+        if let Some(redirects) = &mut self.redirects {
+            redirects.put_back(&mut self.seen);
+        }
+    }
+
+    fn wait_settled(&mut self, max_ms: u64, after_navigation: bool) {
         let start = std::time::Instant::now();
         let deadline = start + std::time::Duration::from_millis(max_ms);
         let first = self.mark;
@@ -3448,6 +3485,7 @@ fn crawl_in<P: CrawlPage>(
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura, any_certificate)
         .map_err(|e| e.to_string())?;
+    let confine = Arc::new(confine);
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
@@ -3455,6 +3493,7 @@ fn crawl_in<P: CrawlPage>(
     let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
     let run = |cdp: &mut Cdp| {
         cdp.ends_with = Some(shared.clone());
+        cdp.redirects = obscura.then(|| redirects::Redirects::new(confine.clone()));
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
         crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });
@@ -3592,6 +3631,7 @@ fn crawl_in<P: CrawlPage>(
             {
                 break;
             }
+            cdp.put_back();
             let first_request = cdp.seen.len();
             if cdp
                 .call("Page.navigate", serde_json::json!({"url": url}))
@@ -3804,9 +3844,19 @@ fn crawl_in<P: CrawlPage>(
                     let counts = (pages, queue.waiting.len());
                     let led_to =
                         page_loaded(cdp, shared, &queue, &result, first_request, action, counts);
-                    // The page the submission leads to: its links join the
-                    // queue (a "thanks, see your comment" page is often the
-                    // only way to the page that shows what was stored).
+                    // The page a POST redirects to joins the queue: the next
+                    // step may be a form there. So do the links of any page
+                    // a form leads to (a "thanks, see your comment" page is
+                    // often the only way to the page that shows what was
+                    // stored).
+                    if let Some(page) = &led_to
+                        && !f.method.eq_ignore_ascii_case("get")
+                        && cdp.seen[first_request..].iter().any(|r| {
+                            r.method == "GET" && crate::crawled_pages::same_address(&r.url, page)
+                        })
+                    {
+                        queue.offer(page, depth + 1, Way::Form, &here);
+                    }
                     let revealed: Vec<String> = eval_json(cdp, LINKS_JS).unwrap_or_default();
                     for l in revealed {
                         match &led_to {
@@ -3970,6 +4020,9 @@ fn crawl_in<P: CrawlPage>(
             );
         }
         let refused = cdp.gate.take().map(|g| g.refused).unwrap_or_default();
+        if let Some(redirects) = cdp.redirects.take() {
+            redirects.finish(&mut cdp.seen);
+        }
         scope.report();
         let out: Vec<SeenRequest> = cdp
             .seen
@@ -4362,6 +4415,7 @@ mod no_implicit_replay_tests {
             resp_head: head.map(str::to_string),
             resp_body: body,
             finished: true,
+            landed: false,
         }
     }
 

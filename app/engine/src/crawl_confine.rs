@@ -51,6 +51,43 @@ pub struct Forwarded {
     pub body: String,
 }
 
+/// A forwarded request that was answered with a redirect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Redirect {
+    pub sent: Forwarded,
+    /// The absolute address it leads to.
+    pub to: String,
+    /// The method the browser asks for that with.
+    pub method: String,
+}
+
+impl Redirect {
+    /// The redirect in the answer `resp` to `sent`, if it is one.
+    pub fn of(sent: Forwarded, resp: &[u8]) -> Option<Redirect> {
+        use webprobe_support::{ext::HttpService, redirect, util};
+        let parts = util::parse_http(resp);
+        let method = match parts.status.trim() {
+            "307" | "308" => sent.method.clone(),
+            "301" | "302" if sent.method != "POST" => sent.method.clone(),
+            "303" if sent.method == "HEAD" => sent.method.clone(),
+            "301" | "302" | "303" => "GET".to_string(),
+            _ => return None,
+        };
+        let location = util::get_header(&parts.headers, "location")?;
+        let https = sent.url.starts_with("https://");
+        let (_, rest) = sent.url.split_once("://")?;
+        let authority = rest.split(['/', '?']).next()?;
+        let (host, port) = crate::net::split_h_p(authority, if https { 443 } else { 80 });
+        let from = HttpService::new(&host, port, https);
+        let (to, path) = redirect::resolve(&from, &sent.url, &location)?;
+        Some(Redirect {
+            to: crate::crawled_pages::row_address(to.secure, &to.host, to.port, &path),
+            method,
+            sent,
+        })
+    }
+}
+
 /// Headers that belong to one hop, or that the request rebuilds itself.
 pub fn hop_header(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -79,6 +116,8 @@ pub struct Confine {
     /// Why it last was not.
     failed: Mutex<Option<String>>,
     forwarded: Mutex<Vec<Forwarded>>,
+    /// Those requests that were answered with a redirect, until taken.
+    redirects: Mutex<Vec<Redirect>>,
 }
 
 /// `host:port` of an absolute URL's authority, with the scheme's default
@@ -141,6 +180,7 @@ impl Confine {
             reached: AtomicBool::new(false),
             failed: Mutex::new(None),
             forwarded: Mutex::new(Vec::new()),
+            redirects: Mutex::new(Vec::new()),
         })
     }
 
@@ -157,6 +197,11 @@ impl Confine {
     /// The requests forwarded so far, oldest first.
     pub fn forwarded(&self) -> Vec<Forwarded> {
         self.forwarded.lock().clone()
+    }
+
+    /// The redirects the target answered with since this was last asked.
+    pub fn take_redirects(&self) -> Vec<Redirect> {
+        std::mem::take(&mut self.redirects.lock())
     }
 
     /// Why nothing the browser asked for reached the target, when nothing did.
@@ -334,6 +379,11 @@ impl Confine {
             return false;
         };
         self.reached.store(true, Ordering::SeqCst);
+        // Before the browser has the answer, and tells of what it leads to.
+        if !self.any_port && util::parse_http(&resp).status.starts_with('3') {
+            let redirect = Redirect::of(forwarded(https, authority, req), &resp);
+            self.redirects.lock().extend(redirect);
+        }
         resource_pool::run_pool_state(&self.shared).observe(&resp);
         // The browser speaks HTTP/1.1 here, whatever the site spoke (#2077).
         let resp = crate::net::response_as_http1(&resp);
@@ -371,27 +421,31 @@ impl Confine {
     /// DevTools report it whole (Chromium, which may reach any port).
     fn remember(&self, https: bool, authority: &str, req: &[u8]) {
         let mut log = self.forwarded.lock();
-        if self.any_port || log.len() >= MAX_FORWARDED {
-            return;
+        if !self.any_port && log.len() < MAX_FORWARDED {
+            log.push(forwarded(https, authority, req));
         }
-        let req = webprobe_codec::codec::normalize_request(req);
-        let parts = util::parse_http(&req);
-        let path = parts.first.split(' ').nth(1).unwrap_or("/");
-        let (scheme, port) = if https {
-            ("https", ":443")
-        } else {
-            ("http", ":80")
-        };
-        let authority = authority.strip_suffix(port).unwrap_or(authority);
-        log.push(Forwarded {
-            method: parts.method.clone(),
-            url: format!("{scheme}://{authority}{path}"),
-            headers: (parts.headers.iter())
-                .filter(|(k, _)| !hop_header(k))
-                .cloned()
-                .collect(),
-            body: String::from_utf8_lossy(&req[parts.head_len.min(req.len())..]).into_owned(),
-        });
+    }
+}
+
+/// The request `req` to `authority`, as [`Confine::forwarded`] tells it.
+fn forwarded(https: bool, authority: &str, req: &[u8]) -> Forwarded {
+    let req = webprobe_codec::codec::normalize_request(req);
+    let parts = util::parse_http(&req);
+    let path = parts.first.split(' ').nth(1).unwrap_or("/");
+    let (scheme, port) = if https {
+        ("https", ":443")
+    } else {
+        ("http", ":80")
+    };
+    let authority = authority.strip_suffix(port).unwrap_or(authority);
+    Forwarded {
+        method: parts.method.clone(),
+        url: format!("{scheme}://{authority}{path}"),
+        headers: (parts.headers.iter())
+            .filter(|(k, _)| !hop_header(k))
+            .cloned()
+            .collect(),
+        body: String::from_utf8_lossy(&req[parts.head_len.min(req.len())..]).into_owned(),
     }
 }
 
@@ -616,6 +670,44 @@ mod tests {
                 body: "k=v".into(),
             }]
         );
+        assert!(confine.take_redirects().is_empty());
+    }
+
+    /// Obscura tells only where a redirect ends (crawl/redirects.rs).
+    #[test]
+    fn redirects_the_target_answers_with_are_kept() {
+        let (l, port) = origin();
+        let start = format!("http://127.0.0.1:{port}/");
+        let shared = crate::net::Shared::in_memory();
+        let confine = Confine::new(&shared, &start, false, true).unwrap();
+        let proxy = confine.port();
+        std::thread::scope(|s| {
+            s.spawn(|| confine.serve());
+            s.spawn(move || {
+                let (mut c, _) = l.accept().unwrap();
+                read_request(&mut c).unwrap();
+                c.write_all(b"HTTP/1.1 302 Found\r\nLocation: note\r\nContent-Length: 0\r\n\r\n")
+                    .unwrap();
+            });
+            let resp = send(
+                proxy,
+                &format!(
+                    "POST {start}address HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 3\r\n\r\nk=v"
+                ),
+            );
+            assert!(resp.starts_with("HTTP/1.1 302"), "{resp}");
+            confine.stop();
+        });
+        let kept = confine.take_redirects();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].sent, confine.forwarded()[0]);
+        assert_eq!(kept[0].method, "GET");
+        let note = format!("{start}note");
+        assert!(
+            crate::crawled_pages::same_address(&kept[0].to, &note),
+            "{kept:?}"
+        );
+        assert!(confine.take_redirects().is_empty());
     }
 
     /// #1828: an upstream proxy gets the plain request in its own form and
