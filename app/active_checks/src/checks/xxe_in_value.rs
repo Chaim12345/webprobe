@@ -132,6 +132,56 @@ impl PointCheck for XxeInValue {
     }
 }
 
+/// XML entity expansion in such a value: a few short nested entities, whose
+/// expanded text comes back.
+pub struct ExpansionInValue;
+
+impl PointCheck for ExpansionInValue {
+    fn id(&self) -> &'static str {
+        "active.xml-entity-expansion-in-value"
+    }
+    fn issue(&self) -> &'static str {
+        XmlEntityExpansion.issue()
+    }
+    fn applies_to(&self, ip: &InsertionPoint) -> bool {
+        XxeInValue.applies_to(ip)
+    }
+    fn server_side(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        let ip = pt.ip;
+        let document = ip.decoded_value();
+        if !is_document(&document) || cx.stopped() {
+            return;
+        }
+        let name = format!("xee{}", rnd_letters(5).to_ascii_lowercase());
+        let seed = rnd_letters(8).to_ascii_lowercase();
+        let rec = Recorder::default();
+        let send = |payload: &str| -> Option<String> {
+            if cx.stopped() {
+                return None;
+            }
+            let resp = rec.send(cx, payload, inject_payload(&cx.req, ip, payload).as_bytes())?;
+            Some(String::from_utf8_lossy(status_body(&resp).1).into_owned())
+        };
+        if let Some((probe, _)) = run_entity_expansion_check(&document, &name, &seed, send) {
+            cx.report(vec![
+                mk_point(
+                    self.issue(),
+                    "medium",
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    "The value is an XML document, and its parser expands entities that the document declares: a short random text came back 4 times from two levels of nested entities and 8 times from three. With more levels, a small request can use up the server's memory or processor time. Only this harmless amount was sent.".to_string(),
+                )
+                .with_evidence(evidence([rec.last(&probe)])),
+            ]);
+        }
+        cx.progress();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,19 +205,31 @@ mod tests {
     /// Audit one request against a parser that reads local files, or shows
     /// nothing. The documents that reached it, and the issues.
     fn scan(kind: &str, body: &str, shows: bool) -> (Arc<Shared>, Vec<String>) {
+        scan_with(XxeInValue.id(), kind, body, move |document| {
+            if shows && document.contains("SYSTEM \"file:///etc/passwd\"") {
+                "root:x:0:0:root:/root:/bin/sh\n".to_string()
+            } else {
+                "saved".to_string()
+            }
+        })
+    }
+
+    /// Audit one request with the check `only`; `answer` is what the
+    /// application says to a document.
+    fn scan_with(
+        only: &str,
+        kind: &str,
+        body: &str,
+        answer: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (Arc<Shared>, Vec<String>) {
         crate::test_checks();
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = seen.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = super::super::tests::lab_serve(listener, move |_, _, raw| {
             let document = document_of(raw);
-            let reads = shows && document.contains("SYSTEM \"file:///etc/passwd\"");
+            let answer = answer(&document);
             log.lock().unwrap().push(document);
-            let answer = if reads {
-                "root:x:0:0:root:/root:/bin/sh\n"
-            } else {
-                "saved"
-            };
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                 answer.len()
@@ -176,7 +238,7 @@ mod tests {
         let shared = crate::net::Shared::in_memory();
         let mut cfg = crate::scan_config::ScanConfig::default();
         for (id, ..) in crate::scan::check_catalogue() {
-            if id != XxeInValue.id() {
+            if id != only {
                 cfg.disabled_checks.insert(id.into());
             }
         }
@@ -263,6 +325,48 @@ mod tests {
             .match_interactions(&[super::super::named_vuln_tests::lookup("tok0")]);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].name, XxeFileRead.issue());
+    }
+
+    /// What a parser makes of the element text of `document`: every entity
+    /// the document declares, replaced by its value until none is left.
+    fn expanded(document: &str) -> String {
+        let (declared, mut text) = match document.split_once("]>") {
+            Some((d, t)) => (d, t.to_string()),
+            None => return document.to_string(),
+        };
+        let entities: Vec<(&str, &str)> = (declared.split("<!ENTITY ").skip(1))
+            .filter_map(|e| {
+                let (name, rest) = e.split_once(" \"")?;
+                Some((name, rest.split_once('"')?.0))
+            })
+            .collect();
+        for _ in 0..=entities.len() {
+            for (name, value) in &entities {
+                text = text.replace(&format!("&{name};"), value);
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn entities_a_document_declares_are_expanded() {
+        let id = ExpansionInValue.id();
+        let body = "doc=%3Cbook%3Ex%3C%2Fbook%3E";
+        let count = |shared: &Shared| {
+            (shared.issues.lock().iter())
+                .filter(|i| i.name == XmlEntityExpansion.issue())
+                .count()
+        };
+        let (shared, sent) = scan_with(id, FORM, body, expanded);
+        assert_eq!(count(&shared), 1, "{sent:?}");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        // An application that repeats the document as it came expands nothing.
+        let (shared, sent) = scan_with(id, FORM, body, |d| d.to_string());
+        assert!(!sent.is_empty());
+        assert_eq!(count(&shared), 0, "{sent:?}");
+        // No document, no probe.
+        let (_, sent) = scan_with(id, FORM, "doc=book", expanded);
+        assert!(sent.is_empty(), "{sent:?}");
     }
 
     #[test]

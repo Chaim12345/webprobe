@@ -47,6 +47,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &SsrfInBand,
     // Last, so no existing check changes its place in the order.
     &XxeInValue,
+    &ExpansionInValue,
 ];
 
 /// Request-level and host-level checks, in run order.
