@@ -6112,12 +6112,9 @@ fn os_command_output_is_found_and_an_echo_is_not() {
 
     // What `cmd /c "echo pinging <value>"` prints: `&` starts a new
     // command and the caret escape is dropped.
+    let read = |text: &str| text.replace("^^", "\0").replace('^', "").replace('\0', "^");
     let cmd = |value: &str| {
-        let out: String = value
-            .split('&')
-            .map(|part| part.replace('^', ""))
-            .collect::<Vec<_>>()
-            .join("\r\n");
+        let out: String = value.split('&').map(read).collect::<Vec<_>>().join("\r\n");
         Some((value.as_bytes().to_vec(), page(&format!("pinging {out}"))))
     };
     let (payload, _, _) = os_cmd_output_hit("localhost", cmd).expect("found on cmd.exe");
@@ -6133,6 +6130,22 @@ fn os_command_output_is_found_and_an_echo_is_not() {
     );
     let ignore = |value: &str| Some((value.as_bytes().to_vec(), page("ok")));
     assert!(os_cmd_output_hit("localhost", ignore).is_none());
+    let drops_carets = |value: &str| echo(&value.replace('^', ""));
+    assert!(
+        os_cmd_output_hit("localhost", drops_carets).is_none(),
+        "a filter is not execution"
+    );
+    // Behind a pipe cmd.exe reads the command twice, and only its output is
+    // shown.
+    let piped = |value: &str| {
+        let out = value
+            .rsplit_once("|echo ")
+            .map(|(_, text)| read(&read(text)));
+        let out = out.filter(|_| !value.contains('&'));
+        Some((value.as_bytes().to_vec(), page(&out.unwrap_or_default())))
+    };
+    let (payload, _, _) = os_cmd_output_hit("localhost", piped).expect("found behind a pipe");
+    assert!(payload.contains("|echo "), "{payload}");
 
     // A first payload the server gives no answer to does not end the check
     // (#1837).

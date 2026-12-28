@@ -139,6 +139,18 @@ impl Hold {
         Ok(running)
     }
 
+    /// End the shared browser of `engine`, which no later crawl is expected
+    /// to ask for. One that does gets a new one.
+    pub fn end(&self, engine: &Engine) {
+        let mut held = self.0.lock();
+        let (ended, kept) = std::mem::take(&mut held.running)
+            .into_iter()
+            .partition::<Vec<_>, _>(|r| r.engine == *engine);
+        held.running = kept;
+        drop(held);
+        drop(ended);
+    }
+
     /// `lost` has ended or answers no more: the next crawl gets another.
     /// Crawls that are still in it keep it.
     pub fn forget(&self, lost: &Arc<Running>) {
