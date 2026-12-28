@@ -1131,7 +1131,7 @@ fn end_group(
         loop {
             let done = done() || t0.elapsed() >= grace;
             // A group that is gone gets no signal: its number is free again.
-            if test_kill_process_group(group).is_err() {
+            if test_kill_process_group(group).is_err() || !alive_in_group(pid) {
                 break;
             }
             if done {
@@ -1144,6 +1144,47 @@ fn end_group(
     if let Some(m) = marker {
         kill_marked(m);
     }
+}
+
+/// Whether a process of the group still runs. One that has ended and that
+/// nobody collects, as in a container whose first process does not, still
+/// takes signals. Where that cannot be told, the group is taken for alive.
+#[cfg(unix)]
+fn alive_in_group(group: u32) -> bool {
+    // The group's first process is the likely one, and one file to read.
+    if group_and_state(group).is_some_and(|(of, state)| of == group && !ended(state)) {
+        return true;
+    }
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    let mut known = false;
+    for (of, state) in all
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter_map(group_and_state)
+    {
+        known = true;
+        if of == group && !ended(state) {
+            return true;
+        }
+    }
+    !known
+}
+
+#[cfg(unix)]
+fn ended(state: char) -> bool {
+    matches!(state, 'Z' | 'X')
+}
+
+/// The process group and the state of a process, from Linux's `/proc`.
+#[cfg(unix)]
+fn group_and_state(pid: u32) -> Option<(u32, char)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "pid (name) state parent group …"; the name can hold anything.
+    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    Some((fields.nth(1)?.parse().ok()?, state))
 }
 
 /// [`kill_process_tree`] for a child of this process, which is waited for.
@@ -1312,14 +1353,17 @@ mod process_tree_tests {
         let dir = std::env::temp_dir().join(format!("wp-ended-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let tidy = |name: &str| {
+        let tidy = |name: &str, after: &str| {
             format!(
-                "trap 'sleep 0.3; touch {0}; exit' TERM; touch {0}.on; while :; do sleep 0.05; done",
+                "trap 'sleep {after}; touch {0}; exit' TERM; touch {0}.on; while :; do sleep 0.05; done",
                 dir.join(name).display()
             )
         };
         let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-c", &format!("({}) & {}", tidy("helper"), tidy("main"))]);
+        cmd.args([
+            "-c",
+            &format!("({}) & {}", tidy("helper", "0.9"), tidy("main", "0.3")),
+        ]);
         super::own_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let there = |name: &str| dir.join(name).exists();

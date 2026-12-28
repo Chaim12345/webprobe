@@ -274,7 +274,8 @@ fn a_stop_ends_the_crawl_and_the_browser_against_live_browser() {
     assert_eq!(pid(&shared), None);
 }
 
-/// A site whose pages are its paths' own: `start` links to all of them.
+/// A site whose pages are its paths' own. Its start page links to all but
+/// those under `/in/`.
 fn crawled_by_each_engine(
     pages: &'static [(&'static str, &'static str)],
 ) -> Vec<(&'static str, Duration, Vec<String>)> {
@@ -284,7 +285,10 @@ fn crawled_by_each_engine(
     ];
     let page = move |first: &str| {
         let path = first.split(' ').nth(1).unwrap_or("");
-        let links = || pages.iter().map(|(p, _)| format!("<a href='{p}'>{p}</a>"));
+        let links = || {
+            let linked = pages.iter().filter(|(p, _)| !p.starts_with("/in/"));
+            linked.map(|(p, _)| format!("<a href='{p}'>{p}</a>"))
+        };
         match pages.iter().find(|(p, _)| *p == path) {
             Some((_, body)) => format!("<p>{path}</p>{body}"),
             None if path == "/" => links().collect(),
@@ -319,15 +323,25 @@ fn a_page_that_runs_something_is_waited_for() {
             "/handler",
             "<body onload=\"setTimeout(() => fetch('/late-handler'), 300)\">",
         ),
-        ("/frame", "<iframe src='/framed'></iframe>"),
         (
-            "/framed",
+            "/removed",
+            "<script>document.body.innerHTML = 'Text'; \
+             setTimeout(() => fetch('/late-removed'), 300)</script>",
+        ),
+        ("/frame", "<iframe src='/in/framed'></iframe>"),
+        (
+            "/in/framed",
             "<script>setTimeout(() => fetch('/late-framed'), 300)</script>",
         ),
         ("/plain", "<b>Nothing runs here.</b>"),
     ];
     for (engine, _, log) in crawled_by_each_engine(pages) {
-        for late in ["/late-script", "/late-handler", "/late-framed"] {
+        for late in [
+            "/late-script",
+            "/late-handler",
+            "/late-removed",
+            "/late-framed",
+        ] {
             let asked = log.iter().any(|line| line.contains(late));
             assert!(asked, "{engine}, {late}: {log:?}");
         }
@@ -377,7 +391,7 @@ fn a_page_that_runs_nothing_is_not_waited_for() {
             assert!(asked, "{engine}, {path}: {log:?}");
         }
         assert!(
-            took < before,
+            *took + Duration::from_secs(1) < *before,
             "{engine}: {took:?} without scripts, {before:?} with"
         );
     }

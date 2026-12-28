@@ -1015,6 +1015,115 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
     }
 
+    /// How long a crawl waits for a page that asks for nothing after it has
+    /// loaded, from a browser that answers at once.
+    fn waited_for(head: &'static str, body: &'static str) -> std::time::Duration {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            while let Ok(message) = ws.read() {
+                let tungstenite::Message::Text(text) = message else {
+                    continue;
+                };
+                let asked: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                let id = &asked["id"];
+                let of = |method: &str, more: serde_json::Value| {
+                    let mut params = serde_json::json!({"requestId": "1"});
+                    params
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(more.as_object().unwrap().clone());
+                    serde_json::json!({"method": method, "params": params})
+                };
+                let told = match asked["method"].as_str().unwrap() {
+                    "Page.navigate" => vec![
+                        of(
+                            "Network.requestWillBeSent",
+                            serde_json::json!({"request": {"url": "http://h/", "method": "GET"}}),
+                        ),
+                        of(
+                            "Network.responseReceivedExtraInfo",
+                            serde_json::json!({"headersText": head}),
+                        ),
+                        serde_json::json!({"id": id, "result": {}}),
+                        of("Network.loadingFinished", serde_json::json!({})),
+                        serde_json::json!({"method": "Page.loadEventFired", "params": {}}),
+                    ],
+                    "Network.getResponseBody" => {
+                        vec![serde_json::json!({"id": id, "result": {"body": body}})]
+                    }
+                    other => panic!("{other}"),
+                };
+                for one in told {
+                    ws.send(tungstenite::Message::text(one.to_string()))
+                        .unwrap();
+                }
+            }
+        });
+        let mut cdp = super::Cdp::connect(&format!("ws://127.0.0.1:{port}/devtools")).unwrap();
+        cdp.looks_for_still_pages = true;
+        cdp.call("Page.navigate", serde_json::json!({"url": "http://h/"}))
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        cdp.settle(20_000, true);
+        let took = t0.elapsed();
+        drop(cdp);
+        browser.join().unwrap();
+        took
+    }
+
+    #[test]
+    fn only_a_page_that_runs_nothing_is_left_at_once() {
+        const HTML: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+        let least = std::time::Duration::from_millis(super::SETTLE_MIN_MS);
+        // The best of a few: another test can hold this one up.
+        let still = (0..10).any(|_| waited_for(HTML, "<p>Text</p>") < least);
+        assert!(still);
+        for (head, body) in [
+            (HTML, "<script src=/app.js></script>"),
+            (
+                "HTTP/1.1 200 OK\r\nRefresh: 1; url=/next\r\n\r\n",
+                "<p>Text</p>",
+            ),
+        ] {
+            assert!(waited_for(head, body) >= least, "{head}{body}");
+        }
+    }
+
+    #[test]
+    fn what_a_document_can_run_is_read_from_its_text() {
+        for still in [
+            "",
+            "<p>Turn it on, once or twice</p>",
+            "<a href=/on?x=1>A</a><img src=a.png>",
+            "{\"a\": 1}",
+        ] {
+            assert!(super::runs_nothing(still.as_bytes()), "{still}");
+        }
+        for runs in [
+            "<SCRIPT>x()</SCRIPT>",
+            "<body onload=x()>",
+            "<svg/onload=x()>",
+            "<img src=\"a\"onerror = x()>",
+            "<iframe src=/a>",
+            "<frameset><frame src=/a></frameset>",
+            "<object data=/a>",
+            "<meta http-equiv=refresh content=0>",
+            "<template shadowrootmode=open><script>x()</script></template>",
+            "<\0s\0c\0r\0i\0p\0t\0>",
+        ] {
+            assert!(!super::runs_nothing(runs.as_bytes()), "{runs}");
+        }
+        assert!(super::runs_nothing_by_header(
+            "HTTP/1.1 200 OK\r\nA: b\r\n\r\n"
+        ));
+        for head in ["refresh: 0", "Content-Type: application/xhtml+xml"] {
+            let head = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n");
+            assert!(!super::runs_nothing_by_header(&head), "{head}");
+        }
+    }
+
     #[test]
     fn dom_request_size_limits_cover_path_and_headers() {
         assert!(super::dom_request_prefix_fits("GET", "/", "example.test"));
@@ -1925,6 +2034,10 @@ pub(crate) struct Cdp {
     closed: bool,
     /// The page's load event fired since the last [`Cdp::settle`] began.
     loaded: bool,
+    /// When it did.
+    loaded_at: std::time::Instant,
+    /// The last of the two that [`Cdp::mark`] tells of was a navigation.
+    navigated: bool,
     /// When the last network event arrived.
     last_net: std::time::Instant,
     /// Requests that finished or failed, by id.
@@ -2398,6 +2511,8 @@ impl Cdp {
             ends_with: None,
             closed: false,
             loaded: false,
+            loaded_at: std::time::Instant::now(),
+            navigated: false,
             last_net: std::time::Instant::now(),
             settled: std::collections::HashSet::new(),
             mark: 0,
@@ -2491,8 +2606,9 @@ impl Cdp {
         }
 
         let method = v["method"].as_str().unwrap_or("");
-        if method == "Page.loadEventFired" {
+        if method == "Page.loadEventFired" && !self.loaded {
             self.loaded = true;
+            self.loaded_at = std::time::Instant::now();
         }
         if method.starts_with("Network.") {
             self.last_net = std::time::Instant::now();
@@ -2552,6 +2668,23 @@ impl Cdp {
         }
     }
 
+    /// The body the browser received for the request `id`, if it still has it.
+    fn body_of(&mut self, id: &str) -> Option<Vec<u8>> {
+        let answer = self
+            .call(
+                "Network.getResponseBody",
+                serde_json::json!({"requestId": id}),
+            )
+            .ok()?;
+        let text = answer["body"].as_str()?;
+        if answer["base64Encoded"].as_bool().unwrap_or(false) {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.decode(text).ok()
+        } else {
+            Some(text.as_bytes().to_vec())
+        }
+    }
+
     /// Fetch the bodies of finished requests while their page is still loaded
     /// (DevTools drops them on navigation). Redirect chains share one request
     /// id and keep no per-hop body, so they are left to be replayed.
@@ -2572,21 +2705,7 @@ impl Cdp {
             if self.stopped() {
                 return;
             }
-            let body = self
-                .call(
-                    "Network.getResponseBody",
-                    serde_json::json!({"requestId": id}),
-                )
-                .ok()
-                .and_then(|b| {
-                    let text = b["body"].as_str()?.to_string();
-                    if b["base64Encoded"].as_bool().unwrap_or(false) {
-                        use base64::Engine;
-                        base64::engine::general_purpose::STANDARD.decode(text).ok()
-                    } else {
-                        Some(text.into_bytes())
-                    }
-                });
+            let body = self.body_of(&id);
             if let Some(r) = self.seen.iter_mut().find(|r| r.id == id) {
                 match body {
                     Some(b) => r.resp_body = Some(b),
@@ -2633,6 +2752,7 @@ impl Cdp {
         if method == "Page.navigate" || method == "Runtime.evaluate" {
             // What [`Cdp::settle`] waits for starts here.
             self.loaded = false;
+            self.navigated = method == "Page.navigate";
             self.mark = self.seen.len();
         }
         let msg = self.frame(id, method, params);
@@ -2705,12 +2825,15 @@ impl Cdp {
             {
                 break;
             }
-            if self.looks_for_still_pages && after_navigation && quiet >= STILL_QUIET_MS {
-                // Asked once: nothing on such a page changes it.
-                let still = *still.get_or_insert_with(|| self.is_still());
-                if still && self.last_net.elapsed().as_millis() as u64 >= STILL_QUIET_MS {
-                    break;
-                }
+            let since_load = now.duration_since(self.loaded_at).as_millis() as u64;
+            if self.looks_for_still_pages
+                && after_navigation
+                && quiet.min(since_load) >= STILL_QUIET_MS
+                // Asked once: what the server sent stays what it is.
+                && *still.get_or_insert_with(|| self.is_still(first))
+                && self.last_net.elapsed().as_millis() as u64 >= STILL_QUIET_MS
+            {
+                break;
             }
         }
         self.read_for(crate::cdp::READ_SLICE);
@@ -2721,18 +2844,22 @@ impl Cdp {
         self.ws.get_ref().set_read_timeout(Some(slice)).ok();
     }
 
-    /// Whether the page has nothing that could still do something by itself.
-    /// The question is no action of the page: what [`Cdp::settle`] waits for
-    /// stays as it was.
-    fn is_still(&mut self) -> bool {
-        let (loaded, mark) = (self.loaded, self.mark);
-        let answer = self.call(
-            "Runtime.evaluate",
-            serde_json::json!({"expression": STILL_JS, "returnByValue": true}),
-        );
-        self.loaded |= loaded;
-        self.mark = mark;
-        answer.is_ok_and(|v| v.pointer("/result/value") == Some(&serde_json::Value::Bool(true)))
+    /// Whether the page navigated to can do nothing by itself, now or later.
+    /// The document the server sent tells: a script that ran may have taken
+    /// itself out of the page. It is the first of the requests from `first`
+    /// on; one that is not known is taken for a page that runs something.
+    fn is_still(&mut self, first: usize) -> bool {
+        let Some(id) = self.seen.get(first).map(|r| r.id.clone()) else {
+            return false;
+        };
+        // The hops of a redirect share the id; the last is the document.
+        let head = (self.seen[first..].iter().rev())
+            .find(|r| r.id == id)
+            .and_then(|r| r.resp_head.clone());
+        let Some(head) = head.filter(|_| self.navigated) else {
+            return false;
+        };
+        runs_nothing_by_header(&head) && self.body_of(&id).is_some_and(|b| runs_nothing(&b))
     }
 
     /// Keep collecting events for `ms` milliseconds (the page settles).
@@ -2750,20 +2877,37 @@ impl Cdp {
 const SETTLE_MIN_MS: u64 = 600;
 /// How long the network must stay quiet before a page counts as settled.
 const SETTLE_QUIET_MS: u64 = 400;
-/// The same for a page that runs nothing: a redirect by header has begun.
+/// The same, and since it has loaded, for a page that runs nothing.
 const STILL_QUIET_MS: u64 = 100;
 /// How often a page that settles is looked at.
 const SETTLE_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// JavaScript: whether the page has no script, frame, plug-in, event handler
-/// or refresh, and so asks for nothing more by itself.
-const STILL_JS: &str = r#"(() => {
-  if (document.querySelector('script, iframe, frame, object, embed, meta[http-equiv="refresh" i]')) return false;
-  for (const e of document.querySelectorAll('*'))
-    for (const a of e.attributes)
-      if (/^on/i.test(a.name)) return false;
-  return true;
-})()"#;
+/// Whether a document with this response head cannot go on by itself: it is
+/// not sent on by a `Refresh` header, and is no XML, whose scripts can have
+/// any prefix.
+fn runs_nothing_by_header(head: &str) -> bool {
+    head.lines().skip(1).all(|line| {
+        let (name, value) = line.split_once(':').unwrap_or((line, ""));
+        let name = name.trim();
+        !(name.eq_ignore_ascii_case("refresh")
+            || name.eq_ignore_ascii_case("content-type")
+                && value.to_ascii_lowercase().contains("xml"))
+    })
+}
+
+/// Whether nothing in this document can run or load another one: no script,
+/// frame, plug-in, event handler or refresh. Read from the text, so what only
+/// looks like one counts too. Neither does text in an encoding that would
+/// hide one pass (UTF-16, ISO-2022).
+fn runs_nothing(body: &[u8]) -> bool {
+    static RUNS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(
+            r#"(?i-u)<(?:script|i?frame|object|embed|applet|portal|fencedframe)|http-equiv|[\s/"']on[a-z]+\s*=|[\x00\x1b]"#,
+        )
+        .expect("a fixed pattern")
+    });
+    !RUNS.is_match(body)
+}
 
 /// JavaScript run in each rendered page: absolute URLs of every link,
 /// including Angular/React router links and hash routes.
