@@ -281,9 +281,6 @@ impl WsState {
 mod closed_tests {
     use super::*;
 
-    /// #650 item 6: a closed connection keeps its upgrade request within a
-    /// byte budget; over it, the oldest go first and the TLS flag and port
-    /// stay.
     /// Clear history leaves what an open connection's next messages need.
     #[test]
     fn a_cleared_history_keeps_the_upgrade_of_an_open_connection() {
@@ -318,6 +315,9 @@ mod closed_tests {
         assert!(ws.annotation(3).notes.is_empty());
     }
 
+    /// #650 item 6: a closed connection keeps its upgrade request within a
+    /// byte budget; over it, the oldest go first and the TLS flag and port
+    /// stay.
     #[test]
     fn a_closed_connection_keeps_its_upgrade_request_within_a_byte_budget() {
         let ws = WsState::default();

@@ -95,6 +95,15 @@ fn patience(best: Duration, at_once: usize) -> Duration {
     in_flight.clamp(LATE_AT_LEAST, LATE_AT_MOST)
 }
 
+/// Whether the scan may send its timing requests, which go past the resource
+/// pool. A tester who set a delay between requests, or fewer at once than the
+/// default, said how much the target is to get, and such a scan is no flood.
+fn may_time(shared: &Shared) -> bool {
+    let options = crate::resource_pool::run_pool_state(shared).options();
+    let at_once = crate::resource_pool::run_concurrency(shared);
+    !options.throttle_interval_enabled && at_once >= crate::net::DEFAULT_SCAN_CONCURRENCY
+}
+
 /// How long `page` takes. From `patience` on, the pool is held until the
 /// answer is here: a server that is far behind takes longer to answer than it
 /// takes the scan to fill it up.
@@ -124,6 +133,9 @@ impl TargetHealth {
     /// take. The crawl may have left the server with work to do, so a page
     /// that is slow is asked again for as long as it gets faster.
     pub(super) fn settle<'a>(&self, shared: &Shared, items: impl Iterator<Item = &'a HistEntry>) {
+        if !may_time(shared) {
+            return;
+        }
         let mut asked = HashSet::new();
         let since = Instant::now();
         for e in items.filter(|e| gives_out_no_token(e) && crate::crawl::auditable(e)) {
@@ -161,7 +173,7 @@ impl TargetHealth {
         let time = |page: &HistEntry| {
             crate::crawl_login::answer_time(shared, page).filter(|took| *took <= GAUGE_AT_MOST)
         };
-        if !gives_out_no_token(e) {
+        if !gives_out_no_token(e) || !may_time(shared) {
             return;
         }
         let Some(took) = time(e) else { return };
@@ -185,9 +197,12 @@ impl TargetHealth {
         }
     }
 
-    /// Before an item is attacked and while it is: hold every request of the pool while the
-    /// server of `e` is behind with what it was sent.
+    /// Before an item is attacked and while it is: hold every request of the
+    /// pool while the server of `e` is behind with what it was sent.
     pub(super) fn keep_pace(&self, shared: &Shared, e: &HistEntry) {
+        if !may_time(shared) {
+            return;
+        }
         let at = origin(e);
         let Some(Gauge { page, best }) = self.gauges.lock().get(&at).cloned() else {
             return;
