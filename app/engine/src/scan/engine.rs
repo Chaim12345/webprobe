@@ -1366,6 +1366,7 @@ fn crawl_run(
     let _wanted = shared.oob.want();
     if !audit_only {
         crate::site_graph::forget(shared, start_urls);
+        crate::form_paths::forget(shared, start_urls);
     }
     // scanner.audit_optimization.maximum_crawl_and_audit_time: the run's
     // deadline, which the crawl's limits and the audit loop read; cleared
@@ -2498,6 +2499,13 @@ fn audit_items(
         let attacked = audited.iter().filter(|(_, attacked)| *attacked);
         health.settle(shared, attacked.map(|(e, _)| e));
     }
+    // #2259: a request that only works after a form gets that form before it
+    // each time. Any other item could undo that, or do it unasked, so these are
+    // told apart before the audit and come after the others, one at a time.
+    let over = || shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared);
+    let steps = super::page_path::find(shared, &audited, over);
+    let (audited, stepwise): (Vec<_>, Vec<_>) =
+        (audited.into_iter()).partition(|(e, _)| !steps.contains_key(&e.id));
     // #2259: the next item is picked from what is known so far.
     let queue = webprobe_support::sync::Mutex::new(super::audit_queue::AuditQueue::new(
         audited,
@@ -2641,6 +2649,7 @@ fn audit_items(
             };
             if !audit_one(e) {
                 let left = queue.lock().drain();
+                let left = left.into_iter().chain(stepwise.into_iter().map(|(e, _)| e));
                 report_unaudited(shared, left, collect_gen);
                 return false;
             }
@@ -2701,7 +2710,20 @@ fn audit_items(
         });
         if cut_short.load(Ordering::SeqCst) {
             let left = queue.lock().drain();
+            let left = left.into_iter().chain(stepwise.into_iter().map(|(e, _)| e));
             report_unaudited(shared, left, collect_gen);
+            return false;
+        }
+    }
+    let path_of = |e: &HistEntry| {
+        let steps = steps.get(&e.id).cloned()?;
+        Some(super::page_path::keep(shared, e, steps))
+    };
+    let mut stepwise = stepwise.into_iter();
+    while let Some((e, attacked)) = stepwise.next() {
+        let _path = path_of(&e);
+        if !audit_one((e, attacked)) {
+            report_unaudited(shared, stepwise.map(|(e, _)| e), collect_gen);
             return false;
         }
     }
@@ -2728,6 +2750,7 @@ fn audit_items(
                 continue;
             }
             let mut e = e;
+            let _path = path_of(&e);
             let _tokens = crate::form_tokens::learn(shared, &mut e);
             let again = e.clone();
             crate::tasks::ItemErrors::begin(shared);

@@ -80,6 +80,7 @@ mod engine;
 mod hooks;
 mod late_items;
 pub mod moved_params;
+mod page_path;
 mod session_watch;
 mod state;
 mod target_health;

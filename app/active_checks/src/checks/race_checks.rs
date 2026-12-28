@@ -148,6 +148,7 @@ impl RequestCheck for RaceCondition {
     }
     fn run(&self, cx: &ScanCtx) {
         if cx.stopped()
+            || cx.needs_steps()
             || !cx.runs(self.issue())
             || !crate::scan_config::run_extra_checks(&cx.shared)
             || !matches!(

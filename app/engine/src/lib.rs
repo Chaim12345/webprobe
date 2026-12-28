@@ -38,6 +38,7 @@ mod ext_send_pool;
 mod ext_ws;
 pub mod fast_send;
 pub mod forbidden_bypass;
+mod form_paths;
 mod form_tokens;
 pub mod fuzz;
 pub mod host_probe_state;
