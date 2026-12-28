@@ -71,6 +71,7 @@ mod time_checks;
 mod tls_protocol_checks;
 mod upload_checks;
 mod xxe_collaborator;
+mod xxe_in_value;
 
 pub use access_checks::*;
 pub use api_checks::*;

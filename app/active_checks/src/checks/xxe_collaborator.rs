@@ -7,7 +7,7 @@
 use super::*;
 
 /// The Collaborator slot of each way, and how a report calls it.
-const WAYS: [(&str, XxeFetch, &str); 3] = [
+pub(super) const WAYS: [(&str, XxeFetch, &str); 3] = [
     ("#xxe:parameter", XxeFetch::Parameter, "a parameter entity"),
     ("#xxe:general", XxeFetch::General, "an external entity"),
     ("#xxe:dtd", XxeFetch::Dtd, "an external DTD"),
@@ -32,6 +32,14 @@ pub(super) fn slots(
         return Vec::new();
     }
     WAYS.iter().map(|(slot, ..)| slot.to_string()).collect()
+}
+
+/// The report's text for a parser that looked up the name in `url`.
+pub(super) fn fetch_issue(url: &str, called: &str) -> String {
+    format!(
+        "The document names the Collaborator address <b>{}</b> as {called}, and the XML parser of the application tried to load it. File contents did not come back in the response. An attacker can use such a parser to send requests from the server to internal systems and, with a DTD of their own, to read files from it. Switch off document type declarations in the parser, or at least external entities, parameter entities and external DTDs.",
+        util::html_encode(url)
+    )
 }
 
 /// Send the document once in each way there is a Collaborator name for.
@@ -60,10 +68,7 @@ pub(super) fn probe(cx: &ScanCtx, entity: &str) {
             "Firm",
             &cx.entry,
             "(XML body)",
-            format!(
-                "The document names the Collaborator address <b>{}</b> as {called}, and the XML parser of the application tried to load it. File contents did not come back in the response. An attacker can use such a parser to send requests from the server to internal systems and, with a DTD of their own, to read files from it. Switch off document type declarations in the parser, or at least external entities, parameter entities and external DTDs.",
-                util::html_encode(&url)
-            ),
+            fetch_issue(&url, called),
         )
         .with_evidence(vec![ScanEvidence::new(&request, resp.as_deref())]);
         issue.insertion_point = "XML body".into();
