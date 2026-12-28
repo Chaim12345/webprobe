@@ -57,6 +57,7 @@ pub mod param_discovery;
 pub mod param_issues;
 pub mod port_scan;
 pub mod recon;
+pub mod redirect_follow;
 pub mod reflection;
 pub mod render_page;
 pub mod resource_pool;

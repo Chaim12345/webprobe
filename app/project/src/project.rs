@@ -1917,6 +1917,27 @@ pub struct ProjectIntruderResult {
     pub extracts: Vec<Option<String>>,
     /// Payload-reflection verdict per position.
     pub reflected: Vec<bool>,
+    /// Milliseconds until the response began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_byte_ms: Option<u64>,
+    /// Why there is no response.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// The redirections that were followed, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirects: Vec<ProjectIntruderRedirect>,
+}
+
+/// A redirection an attack followed: the response that asked for it, and the
+/// request made of it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProjectIntruderRedirect {
+    pub response_b64: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub https: bool,
+    pub request_b64: String,
 }
 
 /// Intruder configuration and results as persisted with the project.
@@ -6009,6 +6030,9 @@ mod tests {
                     matches: vec![true],
                     extracts: vec![None],
                     reflected: vec![true, false],
+                    first_byte_ms: None,
+                    why: String::new(),
+                    redirects: Vec::new(),
                 }],
                 ..Default::default()
             },

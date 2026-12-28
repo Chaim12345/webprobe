@@ -2159,6 +2159,17 @@ fn project_results_of(
             matches: row.matches.clone(),
             extracts: row.extracts.clone(),
             reflected: row.reflected.clone(),
+            first_byte_ms: row.first_byte_ms,
+            why: row.why.clone(),
+            redirects: (row.redirects.iter())
+                .map(|r| project::ProjectIntruderRedirect {
+                    response_b64: webprobe_core::util::b64_encode(&r.response),
+                    host: r.to.0.clone(),
+                    port: r.to.1,
+                    https: r.to.2,
+                    request_b64: webprobe_core::util::b64_encode(&r.request),
+                })
+                .collect(),
         })
         .collect()
 }
@@ -2205,6 +2216,15 @@ fn restored_run(
             matches: r.matches.clone(),
             extracts: r.extracts.clone(),
             reflected: r.reflected.clone(),
+            first_byte_ms: r.first_byte_ms,
+            why: r.why.clone(),
+            redirects: (r.redirects.iter())
+                .map(|r| webprobe_core::intruder_run::Redirected {
+                    response: b64(&r.response_b64),
+                    to: (r.host.clone(), r.port, r.https),
+                    request: b64(&r.request_b64),
+                })
+                .collect(),
         })
         .collect();
     let settings = p.run_settings.clone().unwrap_or_else(|| editor.clone());
