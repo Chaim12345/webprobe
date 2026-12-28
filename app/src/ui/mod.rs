@@ -35,6 +35,7 @@ mod repeater;
 pub(crate) use repeater::*;
 
 mod decoder;
+mod decoder_part;
 pub(crate) use decoder::*;
 
 mod actions;

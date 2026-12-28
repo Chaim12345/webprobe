@@ -751,6 +751,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                                     .step
                                     .as_ref()
                                     .map(webprobe_core::steps::Step::saved_op),
+                                part: stage.part,
                             };
                             prev = text;
                             step
@@ -1844,6 +1845,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         project::ProjectDecoder::decode(&data.decoder.input, data.decoder.input_b64.as_deref());
     app.decoder.output =
         project::ProjectDecoder::decode(&data.decoder.output, data.decoder.output_b64.as_deref());
+    app.decoder.made_from.clone_from(&app.decoder.input);
+    app.decoder.selected = None;
     app.decoder.hex_edit.clear();
     app.decoder.form = None;
     // A message, a half-run recipe and what the saved lists said are about
@@ -1861,6 +1864,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             bytes: project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
             hex: s.hex,
             step: (s.op.as_deref()).map(webprobe_core::steps::Step::from_saved_op),
+            part: s.part,
         })
         .collect();
     // Organizer.

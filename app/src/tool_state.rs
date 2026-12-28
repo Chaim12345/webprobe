@@ -381,6 +381,8 @@ pub struct DecoderStage {
     pub hex: bool,
     /// What made it. None for a stage of an older project.
     pub step: Option<Step>,
+    /// The bytes of the stage above that it was applied to. None for all.
+    pub part: Option<(usize, usize)>,
 }
 
 /// The Hex view's text of a Decoder stage while it is edited.
@@ -409,6 +411,12 @@ pub struct DecoderState {
     /// page sets it; None (a test) has no stored key.
     pub keys: Option<webprobe_core::jwt_keys::JwtKeyStore>,
     pub input: Vec<u8>,
+    /// The input the stages were made from. When `input` is another one, a tool
+    /// sent it here.
+    pub made_from: Vec<u8>,
+    /// The stage with selected text, and its bytes: what an operation is
+    /// applied to.
+    pub selected: Option<(usize, (usize, usize))>,
     pub results: Vec<(String, String)>,
     /// Latest Decoder output (P-07).
     pub output: Vec<u8>,

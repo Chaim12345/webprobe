@@ -1,6 +1,7 @@
 // Split from ui.rs (L5, issue #35). Item bodies unchanged; visibility
 // promoted to pub(crate) where siblings across the split need access.
 
+use super::decoder_part::{Part, Shown, on_part, part_after_edit};
 use super::*;
 use crate::saved_items_ui::Act;
 use webprobe_core::arg_ops::BUILT_IN;
@@ -19,8 +20,9 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     let mut filled: Option<(usize, Step)> = None;
     let mut smart: Option<usize> = None;
     let mut clear: Option<usize> = None;
-    // #1674: a stage was typed in this frame.
-    let mut edited = false;
+    // #1674: a stage was typed in this frame: which, and what it held.
+    let mut edited: Option<(usize, Vec<u8>)> = None;
+    input_from_elsewhere(&mut app.decoder);
     // An operation can take its key from the key store by name.
     app.decoder.keys = Some(webprobe_core::jwt_keys::store(&app.shared));
     egui::ScrollArea::vertical().id_salt("decoder_stages").auto_shrink([false, false]).show(ui, |ui| {
@@ -29,11 +31,13 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
             .on_hover_text("The operations below, saved to run on another input");
         for k in 0..app.decoder.chain.len() + 1 {
             if k > 0 && let Some(step) = &app.decoder.chain[k - 1].step {
-                ui.label(RichText::new(format!("{k}. {}", step_heading(step))).strong());
+                let part = if app.decoder.chain[k - 1].part.is_some() { ", of the selection" } else { "" };
+                ui.label(RichText::new(format!("{k}. {}{part}", step_heading(step))).strong());
             }
             ui.horizontal_top(|ui| {
                 let w = (ui.available_width() - 230.0).max(200.0);
                 let hex = if k == 0 { app.decoder.hex } else { app.decoder.chain[k - 1].hex };
+                let applied = app.decoder.chain.get(k).and_then(|s| Some((s.part?, part_colour(s.step.as_ref()))));
                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).fill(theme::surface()).show(ui, |ui| {
                     ui.set_width(w);
                     let bytes: &mut Vec<u8> = if k == 0 { &mut app.decoder.input } else { &mut app.decoder.chain[k - 1].bytes };
@@ -43,21 +47,18 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                     // as hex pairs.
                     if hex {
                         let edit = hex_edit(&mut app.decoder.hex_edit, k, bytes);
-                        let buf = &mut edit.text;
-                        if ui.add(egui::TextEdit::multiline(buf).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed()
+                        if stage_text(ui, k, &mut edit.text, true, &mut app.decoder.selected, applied, w)
+                            && let Some(parsed) = parse_hex_pairs(&edit.text)
                         {
-                            edited = true;
-                            if let Some(parsed) = parse_hex_pairs(buf) {
-                                edit.of.clone_from(&parsed);
-                                *bytes = parsed;
-                            }
+                            edit.of.clone_from(&parsed);
+                            edited = Some((k, std::mem::replace(bytes, parsed)));
                         }
                     } else {
                         app.decoder.hex_edit.remove(&k);
                         let mut text = byte_text::from_wire(bytes);
-                        if ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed() {
-                            edited = true;
-                            *bytes = byte_text::to_bytes(&text).into_owned();
+                        if stage_text(ui, k, &mut text, false, &mut app.decoder.selected, applied, w) {
+                            let typed = byte_text::to_bytes(&text).into_owned();
+                            edited = Some((k, std::mem::replace(bytes, typed)));
                         }
                     }
                 });
@@ -70,7 +71,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                         if ui.radio(h, "Hex").clicked() { h = true; }
                         if k == 0 { app.decoder.hex = h; } else { app.decoder.chain[k - 1].hex = h; }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let _ = ui.add(egui::Button::new(RichText::new(theme::icon::QUESTION).size(15.0)).frame(false)).on_hover_text("Transform the data with the menus below; each result opens a new panel underneath.");
+                            let _ = ui.add(egui::Button::new(RichText::new(theme::icon::QUESTION).size(15.0)).frame(false)).on_hover_text("Transform the data, or the part you select, with the menus below; each result opens a new panel underneath, and follows when you edit the data.");
                         });
                     });
                     for (label, ops) in [
@@ -120,8 +121,8 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(&app.decoder.error).size(12.5).color(theme::issue_colour("high")));
         }
     });
-    if edited {
-        input_edited(&mut app.decoder);
+    if let Some((k, old)) = edited {
+        stage_edited(&mut app.decoder, k, &old);
     }
     if let Some(k) = clear {
         clear_stage(&mut app.decoder, k);
@@ -134,8 +135,143 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     } else if let Some((k, step)) = apply {
         app.decoder.form = None;
         app.decoder.pending.clear();
-        push_stage(&mut app.decoder, k, step);
+        let part = selection(&app.decoder, k);
+        push_part(&mut app.decoder, k, step, part);
     }
+}
+
+/// The editor of a stage. The text that an operation was applied to is
+/// coloured, and the selection stays visible while a menu is used. Whether
+/// the text was edited.
+fn stage_text(
+    ui: &mut Ui,
+    k: usize,
+    text: &mut String,
+    hex: bool,
+    selected: &mut Option<(usize, Part)>,
+    applied: Option<(Part, egui::Color32)>,
+    width: f32,
+) -> bool {
+    let id = ui.make_persistent_id(("decoder stage", k));
+    let mut marks: Vec<_> = applied.into_iter().collect();
+    // The editor itself paints the selection while it has the focus.
+    if let Some((stage, part)) = *selected
+        && stage == k
+        && applied.is_none_or(|(done, _)| done != part)
+        && !ui.memory(|m| m.has_focus(id))
+    {
+        marks.push((part, ui.visuals().selection.bg_fill));
+    }
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+        let text = text.as_str();
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let mut job = Shown { text, hex }.job(font, ui.visuals().text_color(), &marks);
+        job.wrap.max_width = wrap;
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let out = egui::TextEdit::multiline(text)
+        .id(id)
+        .font(egui::TextStyle::Monospace)
+        .layouter(&mut layouter)
+        .desired_rows(6)
+        .desired_width(width - 8.0)
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
+        .show(ui);
+    if let Some(range) = out.cursor_range.filter(|_| out.response.has_focus()) {
+        let range = range.as_sorted_char_range();
+        let part = Shown { text, hex }.part_of(range.start.into()..range.end.into());
+        if part.is_some() || selected.is_some_and(|(stage, _)| stage == k) {
+            *selected = part.map(|part| (k, part));
+        }
+    }
+    out.response.changed()
+}
+
+/// The colour of the text that `step` was applied to.
+fn part_colour(step: Option<&Step>) -> egui::Color32 {
+    use crate::decoder_ops::Op;
+    let op = step.map(|s| crate::decoder_ops::parse_op(&s.op));
+    let colour = match op {
+        Some(Some(op)) if op_label(op).ends_with("encode") || op == Op::GzipEncode => theme::warn(),
+        Some(Some(op)) if op_label(op).ends_with("decode") || op == Op::GzipDecode => theme::good(),
+        _ => theme::accent(),
+    };
+    colour.gamma_multiply(0.4)
+}
+
+/// The selected bytes of stage `k`, when some and not all of it are.
+fn selection(state: &crate::tool_state::DecoderState, k: usize) -> Option<Part> {
+    let (_, part) = state.selected.filter(|(stage, _)| *stage == k)?;
+    let len = stage_bytes(state, k).len();
+    (part.1 <= len && part != (0, len)).then_some(part)
+}
+
+/// Another tool sent the input: the stages of the last one are not of it.
+fn input_from_elsewhere(state: &mut crate::tool_state::DecoderState) {
+    if state.input != state.made_from {
+        state.chain.clear();
+        state.hex_edit.clear();
+        state.pending.clear();
+        state.error.clear();
+        state.form = None;
+        state.selected = None;
+        state.made_from.clone_from(&state.input);
+    }
+}
+
+/// Stage `k`, which held `old`, was edited: run the operations below it again.
+/// One that fails keeps its place, empty, until the text is one it can read.
+fn stage_edited(state: &mut crate::tool_state::DecoderState, k: usize, old: &[u8]) {
+    input_edited(state);
+    if k == 0 {
+        state.made_from.clone_from(&state.input);
+    }
+    let keys = state.keys.clone();
+    let mut old = old.to_vec();
+    for i in k..state.chain.len() {
+        let new = stage_bytes(state, i);
+        let stage = &mut state.chain[i];
+        let Some(step) = stage.step.clone() else {
+            // An older project does not say what made it.
+            state.chain.truncate(i);
+            break;
+        };
+        if let Some(part) = stage.part {
+            let Some(part) = part_after_edit(&old, &new, part) else {
+                state.chain.truncate(i);
+                break;
+            };
+            stage.part = Some(part);
+        }
+        let label = step_label(&step).to_string();
+        let ran = if arguments_missing(&step) {
+            Err(DecodeError(
+                "apply it again, its fields were not saved".into(),
+            ))
+        } else {
+            on_part(&new, stage.part, |b| {
+                step.run_with(b, &|name| stored_key(keys.as_ref(), name))
+            })
+        };
+        let made = match ran {
+            Ok((made, _)) => made,
+            Err(e) => {
+                if state.error.is_empty() {
+                    state.error = format!("{label}: {e}");
+                }
+                Vec::new()
+            }
+        };
+        old = std::mem::replace(&mut stage.bytes, made);
+    }
+    if let Some(last) = state.chain.last() {
+        state.output.clone_from(&last.bytes);
+    }
+}
+
+/// Whether `step` comes from a project, which has no arguments, and takes some.
+fn arguments_missing(step: &Step) -> bool {
+    webprobe_core::arg_ops::find(&step.op).is_some_and(|i| step.args.len() < BUILT_IN[i].max)
 }
 
 /// The saved recipes: run one on the input, or save the operations shown.
@@ -166,6 +302,12 @@ fn recipe_of(state: &crate::tool_state::DecoderState) -> Result<Recipe, String> 
     if state.chain.is_empty() {
         return Err("Apply an operation first: a recipe is the operations shown here".into());
     }
+    if state.chain.iter().any(|s| s.part.is_some()) {
+        return Err(
+            "An operation here is of a selection only, and a recipe runs on all of its input"
+                .into(),
+        );
+    }
     let steps: Option<Vec<&Step>> = state.chain.iter().map(|s| s.step.as_ref()).collect();
     let steps = steps.ok_or("A stage from an older project does not say its operation")?;
     Recipe::of(steps).map_err(|e| e.to_string())
@@ -181,6 +323,8 @@ pub(crate) fn run_recipe(
     state.form = None;
     state.pending.clear();
     state.error.clear();
+    // It runs on all of the stage, also after its form was filled in.
+    state.selected = None;
     let mut steps = steps.into_iter();
     while let Some(next) = steps.next() {
         let mut step = Step {
@@ -220,7 +364,8 @@ pub(crate) fn run_recipe(
 /// Apply the operation whose arguments were filled in, and what is left of
 /// the recipe that asked for them.
 fn push_filled(state: &mut crate::tool_state::DecoderState, stage: usize, step: Step) {
-    push_stage(state, stage, step);
+    let part = selection(state, stage);
+    push_part(state, stage, step, part);
     if state.error.is_empty() && !state.pending.is_empty() {
         let rest = std::mem::take(&mut state.pending);
         run_recipe(state, stage + 1, rest);
@@ -348,6 +493,7 @@ pub(crate) fn input_edited(state: &mut crate::tool_state::DecoderState) {
 pub(crate) fn clear_stage(state: &mut crate::tool_state::DecoderState, stage: usize) {
     state.hex_edit.clear();
     state.form = None;
+    state.selected = None;
     if stage == 0 {
         state.input.clear();
         state.chain.clear();
@@ -420,13 +566,27 @@ fn stage_bytes(state: &crate::tool_state::DecoderState, stage: usize) -> Vec<u8>
 /// Apply one transform under stage `k`. A failure stays in `error` and leaves
 /// the chain as it was.
 pub(crate) fn push_stage(state: &mut crate::tool_state::DecoderState, stage: usize, step: Step) {
+    push_part(state, stage, step, None);
+}
+
+/// [`push_stage`] on a part of the stage. Gives where its result is in the new
+/// one.
+fn push_part(
+    state: &mut crate::tool_state::DecoderState,
+    stage: usize,
+    step: Step,
+    part: Option<Part>,
+) -> Option<Part> {
     let keys = state.keys.clone();
-    let ran = step.run_with(&stage_bytes(state, stage), &|name| {
-        stored_key(keys.as_ref(), name)
+    let ran = on_part(&stage_bytes(state, stage), part, |bytes| {
+        step.run_with(bytes, &|name| stored_key(keys.as_ref(), name))
     });
     match ran {
-        Ok(out) => {
+        Ok((out, made)) => {
             state.error.clear();
+            if stage == 0 {
+                state.made_from.clone_from(&state.input);
+            }
             state.hex_edit.retain(|k, _| *k <= stage);
             state.chain.truncate(stage);
             state.output = out.clone();
@@ -434,15 +594,25 @@ pub(crate) fn push_stage(state: &mut crate::tool_state::DecoderState, stage: usi
                 bytes: out,
                 hex: false,
                 step: Some(step),
+                part,
             });
+            Some(made)
         }
-        Err(e) => state.error = e.to_string(),
+        Err(e) => {
+            state.error = e.to_string();
+            None
+        }
     }
 }
 
-/// Undo every encoding Smart decode sees under stage `k`, one stage for each.
+/// Undo every encoding Smart decode sees in stage `k`, or in what is selected
+/// of it, one stage for each.
 pub(crate) fn smart_decode(state: &mut crate::tool_state::DecoderState, stage: usize) {
-    let bytes = stage_bytes(state, stage);
+    let mut bytes = stage_bytes(state, stage);
+    let mut part = selection(state, stage);
+    if let Some((from, to)) = part {
+        bytes = bytes[from..to].to_vec();
+    }
     let layers = crate::decoder_ops::smart_layers(&String::from_utf8_lossy(&bytes));
     if layers.is_empty() {
         state.error = if bytes.is_empty() {
@@ -452,11 +622,10 @@ pub(crate) fn smart_decode(state: &mut crate::tool_state::DecoderState, stage: u
         };
     }
     for (i, (op, _)) in layers.into_iter().enumerate() {
-        push_stage(
-            state,
-            stage + i,
-            Step::plain(crate::decoder_ops::op_name(op)),
-        );
+        let step = Step::plain(crate::decoder_ops::op_name(op));
+        let made = push_part(state, stage + i, step, part);
+        // The next layer is in what this one gave.
+        part = part.and(made);
     }
 }
 
@@ -610,6 +779,105 @@ mod tests {
         assert_eq!(shown(&mut app), "6e 65 7");
         app.decoder.input.clear();
         assert_eq!(shown(&mut app), "");
+    }
+
+    /// An operation on the selection leaves the rest as it is, and Smart decode
+    /// goes on inside it.
+    #[test]
+    fn an_operation_is_applied_to_the_selection() {
+        let mut state = crate::tool_state::DecoderState {
+            input: b"id=dXNlcj1hJTIwYg==;x=%41".to_vec(),
+            selected: Some((0, (3, 19))),
+            ..Default::default()
+        };
+        smart_decode(&mut state, 0);
+        let text = |state: &crate::tool_state::DecoderState| {
+            let texts = state.chain.iter().map(|s| s.bytes.clone());
+            texts
+                .map(|b| String::from_utf8(b).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text(&state), ["id=user=a%20b;x=%41", "id=user=a b;x=%41"]);
+        assert!(recipe_of(&state).is_err(), "it would run on all of it");
+        // The selection is of the first stage, so this is all of the second.
+        let part = selection(&state, 1);
+        push_part(&mut state, 1, Step::plain("uppercase"), part);
+        assert_eq!(text(&state)[1], "ID=USER=A%20B;X=%41");
+        // All selected is no part.
+        state.selected = Some((0, (0, state.input.len())));
+        assert_eq!(selection(&state, 0), None);
+    }
+
+    /// The stages below an edit follow it: they were what the old text gave.
+    #[test]
+    fn the_stages_below_follow_an_edit() {
+        let mut state = crate::tool_state::DecoderState {
+            input: b"id=QUJD;".to_vec(),
+            ..Default::default()
+        };
+        push_part(&mut state, 0, Step::plain("base64-decode"), Some((3, 7)));
+        push_stage(&mut state, 1, Step::plain("url-encode"));
+        push_stage(&mut state, 2, Step::plain("uppercase"));
+        let url = |s: &str| s.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+        let edit = |state: &mut crate::tool_state::DecoderState, new: &str| {
+            let old = std::mem::replace(&mut state.input, new.into());
+            stage_edited(state, 0, &old);
+            String::from_utf8(state.output.clone()).unwrap()
+        };
+        assert_eq!(edit(&mut state, "uid=QUJD;"), url("uid=ABC;"));
+        // Half a Base64 group: the stages wait for the rest of it.
+        assert_eq!(edit(&mut state, "uid=QUJDR;"), "");
+        assert!(
+            state.error.starts_with("Base64 decode: "),
+            "{}",
+            state.error
+        );
+        assert_eq!(state.chain.len(), 3);
+        assert_eq!(edit(&mut state, "uid=QUJDREVG;"), url("uid=ABCDEF;"));
+        assert_eq!(state.error, "");
+        // The part is gone, and what was made of it.
+        edit(&mut state, "ui;");
+        assert!(state.chain.is_empty());
+    }
+
+    /// A stage of a saved project whose fields were not saved is not made with
+    /// empty ones.
+    #[test]
+    fn an_operation_without_its_saved_fields_is_not_run_again() {
+        let mut state = crate::tool_state::DecoderState {
+            input: b"text".to_vec(),
+            ..Default::default()
+        };
+        let step = Step {
+            op: "hmac-sha256".into(),
+            args: vec!["decoder-test-key".into(), String::new()],
+        };
+        push_stage(&mut state, 0, step);
+        let saved = state.chain[0].step.as_ref().unwrap().saved_op();
+        state.chain[0].step = Some(Step::from_saved_op(&saved));
+        state.input = b"text2".to_vec();
+        stage_edited(&mut state, 0, b"text");
+        assert!(state.output.is_empty());
+        assert!(state.error.contains("apply it again"), "{}", state.error);
+    }
+
+    /// What another tool sends here is not shown above the results of what was
+    /// here before.
+    #[test]
+    fn data_from_another_tool_starts_anew() {
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        app.decoder.input = b"QUJD".to_vec();
+        push_stage(&mut app.decoder, 0, Step::plain("base64-decode"));
+        let show = |app: &mut crate::App| {
+            ctx.run_ui(Default::default(), |ui| decoder(app, ui))
+                .drop_without_applying_deltas();
+        };
+        show(&mut app);
+        assert_eq!(app.decoder.chain.len(), 1);
+        app.decoder.input = b"other".to_vec();
+        show(&mut app);
+        assert!(app.decoder.chain.is_empty());
     }
 
     /// #2095: Smart decode shows every layer as a stage of its own.
