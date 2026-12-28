@@ -1017,7 +1017,7 @@ mod tests {
 
     /// How long a crawl waits for a page that asks for nothing after it has
     /// loaded, from a browser that answers at once.
-    fn waited_for(head: &'static str, body: &'static str) -> std::time::Duration {
+    fn waited_for(headers: serde_json::Value, body: &'static str) -> std::time::Duration {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let browser = std::thread::spawn(move || {
@@ -1043,8 +1043,8 @@ mod tests {
                             serde_json::json!({"request": {"url": "http://h/", "method": "GET"}}),
                         ),
                         of(
-                            "Network.responseReceivedExtraInfo",
-                            serde_json::json!({"headersText": head}),
+                            "Network.responseReceived",
+                            serde_json::json!({"response": {"headers": headers}}),
                         ),
                         serde_json::json!({"id": id, "result": {}}),
                         of("Network.loadingFinished", serde_json::json!({})),
@@ -1075,20 +1075,12 @@ mod tests {
 
     #[test]
     fn only_a_page_that_runs_nothing_is_left_at_once() {
-        const HTML: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+        use serde_json::json;
         let least = std::time::Duration::from_millis(super::SETTLE_MIN_MS);
         // The best of a few: another test can hold this one up.
-        let still = (0..10).any(|_| waited_for(HTML, "<p>Text</p>") < least);
-        assert!(still);
-        for (head, body) in [
-            (HTML, "<script src=/app.js></script>"),
-            (
-                "HTTP/1.1 200 OK\r\nRefresh: 1; url=/next\r\n\r\n",
-                "<p>Text</p>",
-            ),
-        ] {
-            assert!(waited_for(head, body) >= least, "{head}{body}");
-        }
+        assert!((0..10).any(|_| waited_for(json!({"A": "b"}), "<p>Text</p>") < least));
+        assert!(waited_for(json!({}), "<script src=/app.js></script>") >= least);
+        assert!(waited_for(json!({"refresh": "1; url=/next"}), "<p>Text</p>") >= least);
     }
 
     #[test]
@@ -1115,13 +1107,15 @@ mod tests {
         ] {
             assert!(!super::runs_nothing(runs.as_bytes()), "{runs}");
         }
-        assert!(super::runs_nothing_by_header(
-            "HTTP/1.1 200 OK\r\nA: b\r\n\r\n"
+        let stays = |response: serde_json::Value| super::stays_by_head(&response);
+        assert!(stays(
+            serde_json::json!({"headers": {}, "mimeType": "text/html"})
         ));
-        for head in ["refresh: 0", "Content-Type: application/xhtml+xml"] {
-            let head = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n");
-            assert!(!super::runs_nothing_by_header(&head), "{head}");
-        }
+        assert!(!stays(serde_json::json!({"headers": {"Refresh": "0"}})));
+        assert!(!stays(
+            serde_json::json!({"headers": {}, "mimeType": "application/xhtml+xml"})
+        ));
+        assert!(!stays(serde_json::json!({})), "not known");
     }
 
     #[test]
@@ -2042,6 +2036,9 @@ pub(crate) struct Cdp {
     last_net: std::time::Instant,
     /// Requests that finished or failed, by id.
     settled: std::collections::HashSet<String>,
+    /// Those whose response head sends the page on to nothing
+    /// ([`stays_by_head`]), by id.
+    stays: std::collections::HashSet<String>,
     /// `seen.len()` when the last navigation or script evaluation was sent.
     mark: usize,
     /// Dialogs pages opened (`alert`, `confirm`, `prompt`, `beforeunload`),
@@ -2515,6 +2512,7 @@ impl Cdp {
             navigated: false,
             last_net: std::time::Instant::now(),
             settled: std::collections::HashSet::new(),
+            stays: std::collections::HashSet::new(),
             mark: 0,
             dialogs: 0,
             looks_for_still_pages: false,
@@ -2651,6 +2649,11 @@ impl Cdp {
                 finished: false,
                 landed: false,
             });
+        } else if v["method"] == "Network.responseReceived" {
+            let id = v["params"]["requestId"].as_str().unwrap_or("");
+            if stays_by_head(&v["params"]["response"]) {
+                self.stays.insert(id.to_string());
+            }
         } else if v["method"] == "Network.responseReceivedExtraInfo" {
             let id = v["params"]["requestId"].as_str().unwrap_or("");
             if let (Some(t), Some(r)) = (
@@ -2852,14 +2855,9 @@ impl Cdp {
         let Some(id) = self.seen.get(first).map(|r| r.id.clone()) else {
             return false;
         };
-        // The hops of a redirect share the id; the last is the document.
-        let head = (self.seen[first..].iter().rev())
-            .find(|r| r.id == id)
-            .and_then(|r| r.resp_head.clone());
-        let Some(head) = head.filter(|_| self.navigated) else {
-            return false;
-        };
-        runs_nothing_by_header(&head) && self.body_of(&id).is_some_and(|b| runs_nothing(&b))
+        self.navigated
+            && self.stays.contains(&id)
+            && self.body_of(&id).is_some_and(|body| runs_nothing(&body))
     }
 
     /// Keep collecting events for `ms` milliseconds (the page settles).
@@ -2882,17 +2880,18 @@ const STILL_QUIET_MS: u64 = 100;
 /// How often a page that settles is looked at.
 const SETTLE_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Whether a document with this response head cannot go on by itself: it is
-/// not sent on by a `Refresh` header, and is no XML, whose scripts can have
-/// any prefix.
-fn runs_nothing_by_header(head: &str) -> bool {
-    head.lines().skip(1).all(|line| {
-        let (name, value) = line.split_once(':').unwrap_or((line, ""));
-        let name = name.trim();
-        !(name.eq_ignore_ascii_case("refresh")
-            || name.eq_ignore_ascii_case("content-type")
-                && value.to_ascii_lowercase().contains("xml"))
-    })
+/// Whether a document with this head (DevTools' `Network.Response`) cannot go
+/// on by itself: no `Refresh` header sends it on, and it is no XML, whose
+/// scripts can have any prefix.
+fn stays_by_head(response: &serde_json::Value) -> bool {
+    let Some(headers) = response["headers"].as_object() else {
+        return false;
+    };
+    let kind = response["mimeType"].as_str().unwrap_or("");
+    !kind.to_ascii_lowercase().contains("xml")
+        && !headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("refresh"))
 }
 
 /// Whether nothing in this document can run or load another one: no script,
