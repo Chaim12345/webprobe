@@ -21,14 +21,14 @@ type Origin = (bool, String, u16);
 /// What tells a page from a sign-in page or a refusal. The text is left out:
 /// it changes by itself, and with what the audit stores.
 #[derive(Clone, PartialEq, Eq, Debug)]
-struct Sign {
+pub(crate) struct Sign {
     status: String,
     redirect: String,
     password_form: bool,
     title: Option<String>,
 }
 
-fn sign(resp: &[u8]) -> Sign {
+pub(crate) fn sign(resp: &[u8]) -> Sign {
     let head = util::parse_http(resp);
     let redirect = util::get_header(&head.headers, "Location").unwrap_or_default();
     let body = body_of(resp);

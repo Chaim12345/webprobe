@@ -162,12 +162,15 @@ impl ScanCtx {
             scan_conn: crate::net::scan_reuse::ScanConn::Own,
             ..crate::net::SendContext::capture()
         };
+        let steps = cx.steps();
+        let turn = steps.as_ref().map(|s| s.before(&cx.shared, &ctx));
         let fetch = || {
             cx.wait_for_page(cx.req.as_bytes(), &ctx);
             let _shared = cx.take_gate(Turn::Ordinary);
             cx.exchange_ungated(cx.req.as_bytes(), &ctx)
         };
         let (up, took) = cx.repeat_if_refused(cx.req.as_bytes(), fetch, |(up, _)| up);
+        drop(turn);
         let (resp, elapsed_ms) = (up.resp, took.as_millis() as u64);
         let raw = resp.clone().unwrap_or_default();
         let body = resp
@@ -185,6 +188,17 @@ impl ScanCtx {
             elapsed_ms,
         });
         cx
+    }
+
+    /// The forms that go before each request of this item (#2259).
+    fn steps(&self) -> Option<Arc<super::page_path::Steps>> {
+        super::page_path::kept(&self.shared, &self.entry)
+    }
+
+    /// Whether each request of this item needs others before it: requests
+    /// sent all at once cannot have them.
+    pub fn needs_steps(&self) -> bool {
+        self.steps().is_some()
     }
 
     /// The current run's dedup sets (#38).
@@ -214,7 +228,11 @@ impl ScanCtx {
     /// the page's turn comes, a few times at most (#2190). A check that looks
     /// for the 429 itself uses [`ScanCtx::exchange_once`].
     pub fn exchange(&self, raw: &[u8]) -> crate::net::Upstream {
-        self.repeat_if_refused(raw, || self.exchange_once(raw), |up| up)
+        let ctx = crate::net::SendContext::capture();
+        // A 429 did not use the steps up: they are not sent for the repeats.
+        let steps = self.steps();
+        let _turn = steps.as_ref().map(|s| s.before(&self.shared, &ctx));
+        self.repeat_if_refused(raw, || self.exchange_next(raw, &ctx), |up| up)
     }
 
     /// Do `send`, and again while its answer to `raw` is a 429 that may not be
@@ -383,12 +401,22 @@ impl ScanCtx {
             ..crate::net::SendContext::capture()
         };
         self.wait_for_page(raw, &ctx);
+        // Before the host's gate: the steps are not what is timed.
+        let steps = self.steps();
+        let _turn = steps.as_ref().map(|s| s.before(&self.shared, &ctx));
         let gate = self.take_gate(turn);
         let held = std::time::Instant::now();
-        if turn == Turn::TimedAlone && !self.let_it_catch_up(timeout) {
-            drop(gate);
-            crate::net::check_stats::waits(&self.shared).add_timed(true, held.elapsed());
-            return None;
+        if turn == Turn::TimedAlone {
+            let behind = self.shared.scan.timing_gate.given_up(&self.gate_key()) > 0;
+            if !self.let_it_catch_up(timeout) {
+                drop(gate);
+                crate::net::check_stats::waits(&self.shared).add_timed(true, held.elapsed());
+                return None;
+            }
+            // Asking whether it has caught up took the steps of this probe.
+            if let Some(steps) = steps.as_ref().filter(|_| behind) {
+                steps.again(&self.shared, &ctx);
+            }
         }
         let (up, elapsed) = self.exchange_ungated(raw, &ctx);
         let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
@@ -413,6 +441,13 @@ impl ScanCtx {
     /// [`ScanCtx::exchange`] under an explicit context (a probe that needs
     /// its own SNI).
     pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
+        let steps = self.steps();
+        let _turn = steps.as_ref().map(|s| s.before(&self.shared, ctx));
+        self.exchange_next(raw, ctx)
+    }
+
+    /// [`ScanCtx::exchange_with`] in the turn the request already has.
+    fn exchange_next(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
         self.wait_for_page(raw, ctx);
         // Shares the host with other ordinary requests; waits for a timed
         // probe in flight there.
@@ -500,11 +535,16 @@ impl ScanCtx {
     pub fn send_following(&self, raw: &str) -> Vec<(String, Option<Vec<u8>>)> {
         let mut out = Vec::new();
         let mut req = raw.to_string();
+        // The steps go before the first request; the others follow from it.
+        let steps = self.steps();
+        let ctx = crate::net::SendContext::capture();
+        let _turn = steps.as_ref().map(|s| s.before(&self.shared, &ctx));
         for _ in 0..=max_redirects(&self.shared) {
             if self.stopped() {
                 break;
             }
-            let resp = self.send(req.as_bytes());
+            let send = || self.exchange_next(req.as_bytes(), &ctx);
+            let resp = self.repeat_if_refused(req.as_bytes(), send, |up| up).resp;
             let next = resp
                 .as_deref()
                 .and_then(active_checks::redirect_location)

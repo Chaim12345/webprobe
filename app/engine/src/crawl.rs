@@ -2981,6 +2981,15 @@ fn page_loaded(
         eval_json(cdp, &js).unwrap_or_default();
     let counts = (pages, queued, cdp.seen.len());
     crate::crawl_live::page(shared, &url, &title, action, counts);
+    // #2259: a form that was posted, whatever it led to. What the page it led
+    // to sends by itself comes after it.
+    let sent = (cdp.seen[first..].first())
+        .filter(|r| next.way == Way::Form && r.method != "GET")
+        .filter(|r| same_origin(&r.url, queue.origin))
+        .map(|r| (r.method.clone(), r.url.clone()));
+    if let Some((method, address)) = &sent {
+        crate::form_paths::led(shared, ("GET", &next.from), (method, address));
+    }
     // Led out of the crawl, or an error page of the browser's own: that is no
     // page of the site map.
     let of_the_crawl = same_origin(&url, queue.origin) && queue.scope.follows(&url);
@@ -3013,6 +3022,9 @@ fn page_loaded(
     }
     crate::site_graph::reached(shared, &page.from, "GET", &url, page.way);
     let refused = cdp.gate.as_ref().map(|gate| &gate.refused);
+    if let Some(sent) = &sent {
+        crate::form_paths::led(shared, (&sent.0, &sent.1), ("GET", &url));
+    }
     for r in &cdp.seen[first..] {
         crate::site_graph::reached(shared, &url, &r.method, &r.url, Way::Script);
     }

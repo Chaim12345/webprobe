@@ -272,7 +272,7 @@ fn with_cookies(raw: Vec<u8>, resp: &[u8], base: &Cookies) -> Vec<u8> {
 
 /// Whether the answer to the stale request differs from the answer to a fresh
 /// one by more than two fresh ones differ from each other.
-fn refused(fresh: &[u8], fresh_again: &[u8], stale: &[u8]) -> bool {
+pub(crate) fn refused(fresh: &[u8], fresh_again: &[u8], stale: &[u8]) -> bool {
     // Clocks, counters and record numbers aside, do the fresh ones agree?
     let words = |resp: &[u8]| {
         let p = util::parse_http(resp);

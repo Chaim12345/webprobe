@@ -106,6 +106,8 @@ pub(crate) fn go_on(
                     // #2259: how far from the start its answer is.
                     let method = &form.spec.method;
                     crate::site_graph::reached(shared, &at, method, action, Way::Form);
+                    let to = url_of(&answer, &answer.path);
+                    crate::form_paths::led_to(shared, &items[i], &answer.method, &to);
                     submitted += 1;
                     items.push(answer);
                 }
@@ -118,6 +120,8 @@ pub(crate) fn go_on(
                     };
                     have.insert(location_id(&form.spec.method, https, &host, port, &target));
                     if let Ok(answer) = send(&raw) {
+                        let to = url_of(&answer, &answer.path);
+                        crate::form_paths::led_to(shared, &items[i], &answer.method, &to);
                         submitted += 1;
                         items.push(answer);
                     }
@@ -131,9 +135,16 @@ pub(crate) fn go_on(
             let Some(resp) = &page.resp_raw else { continue };
             expanded.insert(location(page));
             let from = url_of(page, &page.path);
+            let moved_on = page.status.starts_with('3');
             for link in crawl_links(&origin, &page.path, resp) {
                 let id = location_id("GET", page.https, &page.host, page.port, &link);
-                if !audited.contains(&id) && have.insert(id) {
+                let new = !audited.contains(&id) && have.insert(id);
+                // Where a form leads, or what only its answer shows.
+                if page.method != "GET" && (new || moved_on) {
+                    let to = url_of(page, &link);
+                    crate::form_paths::led_to(shared, page, "GET", &to);
+                }
+                if new {
                     links.push((link, from.clone()));
                 }
             }

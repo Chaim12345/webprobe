@@ -31,7 +31,7 @@ fn slot(shared: &Shared) -> Slot {
 }
 
 /// The name of a place: method, origin, path and the names of its parameters.
-fn key(method: &str, url: &str) -> Arc<str> {
+pub(crate) fn key(method: &str, url: &str) -> Arc<str> {
     let url = url.split('#').next().unwrap_or_default();
     let origin = crate::net::origin_key(url);
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -101,11 +101,17 @@ pub fn reached(shared: &Shared, from: &str, method: &str, url: &str, way: Way) {
 /// Forget the places on the servers of `starts`: a new crawl begins there, and
 /// what an earlier one was given to start from may be deep in this one.
 pub(crate) fn forget(shared: &Shared, starts: &[String]) {
-    let origins: Vec<String> = (starts.iter())
-        .map(|url| format!(" {}/", crate::net::origin_key(url)))
-        .collect();
     let slot = slot(shared);
-    (slot.0.lock()).retain(|place, _| !origins.iter().any(|o| place.contains(o.as_str())));
+    (slot.0.lock()).retain(|place, _| !on_server_of(place, starts));
+}
+
+/// Whether a place ([`key`]) is on the server of one of `urls`.
+pub(crate) fn on_server_of(place: &str, urls: &[String]) -> bool {
+    let at = place.split_once(' ').map_or(place, |(_, at)| at);
+    (urls.iter()).any(|url| {
+        at.strip_prefix(crate::net::origin_key(url).as_str())
+            .is_some_and(|path| path.starts_with('/'))
+    })
 }
 
 /// What is known of `method url`.

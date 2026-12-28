@@ -50,6 +50,8 @@ mod jwt_tests;
 #[cfg(test)]
 mod late_links_tests;
 #[cfg(test)]
+mod page_path_tests;
+#[cfg(test)]
 mod redirected_form_tests;
 #[cfg(test)]
 mod self_register_tests;

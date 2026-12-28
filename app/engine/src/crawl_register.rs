@@ -134,6 +134,12 @@ impl Site<'_> {
     }
 }
 
+/// Whether an address says that one signs up there.
+pub(crate) fn says_sign_up(address: &str) -> bool {
+    let address = address.to_ascii_lowercase();
+    SIGN_UP_WORDS.iter().any(|w| address.contains(w))
+}
+
 /// A form that makes an account: it names someone and sets a password, either
 /// twice or on a page or to an address that says it registers. A form that
 /// asks for the old password changes one instead.
@@ -151,10 +157,7 @@ fn is_sign_up(path: &str, form: &PageForm) -> bool {
     let names_someone = fields
         .iter()
         .any(|f| matches!(f.kind.as_str(), "text" | "email" | "tel"));
-    let says = [path, form.spec.action.as_str()].iter().any(|s| {
-        let s = s.to_ascii_lowercase();
-        SIGN_UP_WORDS.iter().any(|w| s.contains(w))
-    });
+    let says = says_sign_up(path) || says_sign_up(&form.spec.action);
     names_someone && (passwords.len() >= 2 || says)
 }
 
