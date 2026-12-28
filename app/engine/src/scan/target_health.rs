@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::net::{HistEntry, Shared};
 use webprobe_support::diagnostics::{Field, Level};
 use webprobe_support::sync::Mutex;
+use webprobe_support::util;
 
 /// Seconds between the tries for a server that does not answer.
 const WAITS: [u64; 6] = [1, 2, 4, 8, 15, 30];
@@ -67,6 +68,25 @@ pub(super) struct TargetHealth {
     answered: Mutex<HashSet<Origin>>,
 }
 
+/// Whether `e` can be loaded while forms are attacked: a page with a form that
+/// posts may hand out a new one-time token, which ends the one in use.
+fn gives_out_no_token(e: &HistEntry) -> bool {
+    if e.method != "GET" {
+        return false;
+    }
+    let Some(page) = e.resp_raw.as_ref().map(|r| r.to_vec()) else {
+        return true;
+    };
+    let p = util::parse_http(&page);
+    let kind = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
+    if !kind.to_ascii_lowercase().contains("html") {
+        return true;
+    }
+    let text = String::from_utf8_lossy(page.get(p.head_len..).unwrap_or_default());
+    let forms = webprobe_support::html_forms::forms(&text, &text.to_ascii_lowercase());
+    !forms.iter().any(|form| form.method_post)
+}
+
 /// How long the gauge may take, which took `best`, before the server has more
 /// to do than the requests in flight, `at_once` of them, each as much work as
 /// the gauge.
@@ -106,7 +126,7 @@ impl TargetHealth {
     pub(super) fn settle<'a>(&self, shared: &Shared, items: impl Iterator<Item = &'a HistEntry>) {
         let mut asked = HashSet::new();
         let since = Instant::now();
-        for e in items.filter(|e| e.method == "GET" && crate::crawl::auditable(e)) {
+        for e in items.filter(|e| gives_out_no_token(e) && crate::crawl::auditable(e)) {
             if asked.len() >= SETTLE_PAGES || !asked.insert((origin(e), e.path.split('?').next())) {
                 continue;
             }
@@ -141,7 +161,7 @@ impl TargetHealth {
         let time = |page: &HistEntry| {
             crate::crawl_login::answer_time(shared, page).filter(|took| *took <= GAUGE_AT_MOST)
         };
-        if e.method != "GET" {
+        if !gives_out_no_token(e) {
             return;
         }
         let Some(took) = time(e) else { return };
