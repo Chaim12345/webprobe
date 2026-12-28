@@ -430,6 +430,8 @@ pub enum InterceptKind {
 pub struct ReqState {
     pub edited: bool,
     pub held: bool,
+    /// The user asked for its response to be held as well.
+    pub hold_response: bool,
 }
 
 /// Burp's "Response interception rules" (Proxy settings): the master
@@ -592,6 +594,10 @@ pub struct InterceptItem {
     /// own bytes say them.
     pub method: String,
     pub url: String,
+    /// "Do intercept > Response to this request": of a held request, whether
+    /// its response is held whatever the rules say. The thread that waits
+    /// with the request reads it when the request goes out.
+    pub hold_response: Arc<AtomicBool>,
 }
 
 impl InterceptItem {
@@ -615,6 +621,7 @@ impl InterceptItem {
             ts: util::now_secs(),
             method: String::new(),
             url: String::new(),
+            hold_response: Arc::default(),
         }
     }
 

@@ -55,6 +55,7 @@ pub(crate) use views::*;
 mod search;
 pub(crate) use search::*;
 
+mod held_menu;
 pub(crate) mod title_bar;
 mod tool_tabs;
 

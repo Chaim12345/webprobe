@@ -2,24 +2,7 @@
 //! `webprobe_core::body_convert`.
 
 use crate::feedback::{Level, toast};
-use eframe::egui::Ui;
 use webprobe_core::body_convert::{self, BodyFormat};
-
-/// The submenu for an editor that is not the Repeater menu table.
-pub(crate) fn menu(ui: &mut Ui, picked: &mut Option<BodyFormat>) {
-    ui.menu_button("Convert body", |ui| {
-        for (label, to) in [
-            ("URL-encoded form", BodyFormat::Form),
-            ("JSON", BodyFormat::Json),
-            ("XML", BodyFormat::Xml),
-        ] {
-            if ui.button(label).clicked() {
-                *picked = Some(to);
-                ui.close();
-            }
-        }
-    });
-}
 
 /// Convert the request in an editor, or say why it was left as it is.
 /// Returns whether the text changed.
