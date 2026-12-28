@@ -7,6 +7,7 @@ fn sent(method: &str, path: &str, body: &str) -> Forwarded {
         url: format!("http://t:81{path}"),
         headers: vec![("X-Sent".into(), path.into())],
         body: body.into(),
+        answer: None,
     }
 }
 
