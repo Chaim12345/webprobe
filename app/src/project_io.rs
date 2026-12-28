@@ -215,6 +215,7 @@ pub(crate) struct Recorded {
     crawl_items: webprobe_core::history::Shot,
     websockets: Vec<net::WsRow>,
     ws_services: std::collections::HashMap<u64, (bool, u16)>,
+    ws_annotations: Vec<project::ProjectWsAnnotation>,
     issues: std::sync::Arc<Vec<crate::scan::ScanIssue>>,
     organizer: Vec<crate::organizer::OrganizerItem>,
     /// Each Repeater tab's response and < > history, in tab order.
@@ -241,6 +242,7 @@ impl Recorded {
             crawl_items: app.shared.crawl.items.shot(),
             websockets: app.shared.ws.history.every_row(),
             ws_services: app.shared.ws.known_services(),
+            ws_annotations: project::ProjectWsAnnotation::capture(&app.shared),
             issues: app.shared.issues.snapshot(),
             organizer: app.shared.organizer().lock().items.clone(),
             repeater: (app.shared.repeaters.lock().iter())
@@ -271,6 +273,7 @@ impl Recorded {
             .map(|e| project::ProjectWebsocket::from_entry(e))
             .collect();
         data.websocket_services = project::ws_services_of(&self.ws_services, &data.websockets);
+        data.websocket_annotations = self.ws_annotations;
         data.issues = (self.issues.iter())
             .map(project::ProjectIssue::from_issue)
             .collect();
@@ -1304,6 +1307,7 @@ pub(crate) fn apply_project_with(
                 .collect(),
             &project::ws_service_tuples(&data.websocket_services),
         );
+        project::ProjectWsAnnotation::restore(&app.shared, &data.websocket_annotations);
     }
     let listen = &app.shared.listen;
     let was = (

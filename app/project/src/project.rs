@@ -1711,6 +1711,44 @@ pub struct ProjectWsService {
     pub port: u16,
 }
 
+/// The notes and the highlight of one saved WebSocket message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWsAnnotation {
+    /// The message's id.
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// The place of the colour in the Highlight menu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<u8>,
+}
+
+impl ProjectWsAnnotation {
+    pub fn capture(shared: &crate::net::Shared) -> Vec<Self> {
+        let all = shared.ws.annotations.lock();
+        let mut saved: Vec<Self> = (all.iter())
+            .filter(|(_, a)| !a.notes.is_empty() || a.highlight.is_some())
+            .map(|(id, a)| ProjectWsAnnotation {
+                id: *id,
+                notes: a.notes.clone(),
+                highlight: a.highlight,
+            })
+            .collect();
+        saved.sort_unstable_by_key(|a| a.id);
+        saved
+    }
+
+    /// Once the messages of the project are in the history.
+    pub fn restore(shared: &crate::net::Shared, saved: &[Self]) {
+        for one in saved {
+            shared.ws.annotate(one.id, |a| {
+                a.notes.clone_from(&one.notes);
+                a.highlight = one.highlight.filter(|c| *c < 9);
+            });
+        }
+    }
+}
+
 /// `(socket, tls, port)` for [`crate::net::WsState::replace_history_with`].
 pub fn ws_service_tuples(services: &[ProjectWsService]) -> Vec<(u64, bool, u16)> {
     services.iter().map(|s| (s.socket, s.tls, s.port)).collect()
@@ -3465,6 +3503,10 @@ pub struct ProjectData {
     /// absent in older files, whose rows then fall back to the defaults.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub websocket_services: Vec<ProjectWsService>,
+    /// The notes and highlights of the messages in `websockets`; absent in
+    /// older files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub websocket_annotations: Vec<ProjectWsAnnotation>,
     #[serde(default)]
     pub logger: Vec<ProjectLoggerEntry>,
     #[serde(default)]
@@ -3681,6 +3723,7 @@ impl Default for ProjectData {
             audit_log: Vec::new(),
             websockets: Vec::new(),
             websocket_services: Vec::new(),
+            websocket_annotations: Vec::new(),
             logger: Vec::new(),
             organizer: Vec::new(),
             organizer_collections: Vec::new(),
@@ -4604,6 +4647,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .collect(),
         websockets,
         websocket_services,
+        websocket_annotations: ProjectWsAnnotation::capture(shared),
         cookie_jar: Some(ProjectCookieJar::from_jar(
             &shared.session.cookie_jar.lock(),
         )),
@@ -4651,6 +4695,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         crawled_pages: now.crawled_pages,
         websockets: now.websockets,
         websocket_services: now.websocket_services,
+        websocket_annotations: now.websocket_annotations,
         cookie_jar: now.cookie_jar,
         api_client: now.api_client,
         burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
@@ -4922,6 +4967,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
             .collect(),
         &ws_service_tuples(&data.websocket_services),
     );
+    ProjectWsAnnotation::restore(shared, &data.websocket_annotations);
     recount_ids(shared);
 }
 
@@ -5971,6 +6017,11 @@ mod tests {
                     socket: 7,
                 }),
             ],
+            websocket_annotations: vec![ProjectWsAnnotation {
+                id: 1,
+                notes: "seen".into(),
+                highlight: Some(2),
+            }],
             websocket_services: vec![ProjectWsService {
                 socket: 3,
                 tls: true,

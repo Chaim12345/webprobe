@@ -197,6 +197,7 @@ mod ui_prefs_ui;
 mod undo;
 mod update_check;
 mod widgets;
+mod ws_menu;
 mod ws_rows;
 use webprobe_core::upstream;
 use webprobe_core::util;
@@ -328,6 +329,9 @@ fn autosave_signature(app: &mut App) -> (usize, usize, usize, u64) {
         (items.stamp(), items.shown_edits()).hash(h);
     }
     shared.ws.history.stamp().hash(h);
+    for a in webprobe_core::project::ProjectWsAnnotation::capture(shared) {
+        (a.id, a.notes, a.highlight).hash(h);
+    }
     shared.issues.rev().hash(h);
     shared.organizer().lock().rev().hash(h);
     let mut messages = 0;
@@ -344,6 +348,11 @@ fn autosave_signature(app: &mut App) -> (usize, usize, usize, u64) {
     {
         let done = run.done.load(std::sync::atomic::Ordering::SeqCst);
         (std::sync::Arc::as_ptr(run).addr(), done).hash(h);
+        for row in run.snapshot_rows().iter() {
+            if !row.comment.is_empty() || row.highlight.is_some() {
+                (row.number, &row.comment, row.highlight).hash(h);
+            }
+        }
     }
     let (items, issues) = (shared.history.len(), shared.issues.lock().len());
     (items, issues, messages, h.finish())

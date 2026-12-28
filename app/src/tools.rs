@@ -2963,6 +2963,7 @@ mod save_restore_tests {
             host: "h.test".into(),
             ..Default::default()
         });
+        app.shared.ws.annotate(5, |a| a.highlight = Some(4));
         app.decoder.input = "a".into();
         let stages = vec![
             crate::tool_state::DecoderStage {
@@ -3028,6 +3029,7 @@ mod save_restore_tests {
         assert_eq!(logger[0].hist_id, Some(5));
         assert_eq!(logger[1].source, "repeater", "derived from the tool");
         assert_eq!(fresh.decoder.chain, stages);
+        assert_eq!(fresh.shared.ws.annotation(5).highlight, Some(4));
         let run = fresh
             .intr
             .x
