@@ -1085,23 +1085,20 @@ fn unix_pid(pid: u32) -> Option<rustix::process::Pid> {
 /// End a process group started with `own_process_group` (SIGTERM, then
 /// SIGKILL after `grace`), plus any stragglers that still carry `marker` in
 /// their command line (a browser's unique --user-data-dir), which catches
-/// helpers that moved to another group. On Windows the process and those it
-/// started are ended at once.
+/// helpers that moved to another group. The rest get no more time once the
+/// process itself has ended. On Windows the process and those it started are
+/// ended at once.
 pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Duration) {
     #[cfg(unix)]
     {
-        use rustix::process::{Signal, kill_process_group, test_kill_process_group};
-        if let Some(group) = unix_pid(pid) {
-            let _ = kill_process_group(group, Signal::TERM);
-            let t0 = std::time::Instant::now();
-            while t0.elapsed() < grace && test_kill_process_group(group).is_ok() {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-        if let Some(m) = marker {
-            kill_marked(m);
-        }
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        // Left for the one that waits for it: until then the group is there,
+        // and a wait for its end would always last the whole time.
+        let ended = || {
+            let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            unix_pid(pid).is_some_and(|pid| matches!(waitid(WaitId::Pid(pid), look), Ok(Some(_))))
+        };
+        end_group(pid, marker, grace, ended);
     }
     #[cfg(windows)]
     {
@@ -1118,13 +1115,52 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
     let _ = (pid, marker, grace);
 }
 
+/// SIGTERM to a process group, and SIGKILL to what is left of it after
+/// `grace` or when `done` says so; then the stragglers with `marker`.
+#[cfg(unix)]
+fn end_group(
+    pid: u32,
+    marker: Option<&str>,
+    grace: std::time::Duration,
+    mut done: impl FnMut() -> bool,
+) {
+    use rustix::process::{Signal, kill_process_group, test_kill_process_group};
+    if let Some(group) = unix_pid(pid) {
+        let _ = kill_process_group(group, Signal::TERM);
+        let t0 = std::time::Instant::now();
+        loop {
+            let done = done() || t0.elapsed() >= grace;
+            // A group that is gone gets no signal: its number is free again.
+            if test_kill_process_group(group).is_err() {
+                break;
+            }
+            if done {
+                let _ = kill_process_group(group, Signal::KILL);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    if let Some(m) = marker {
+        kill_marked(m);
+    }
+}
+
 /// [`kill_process_tree`] for a child of this process, which is waited for.
-/// The child itself is killed in any case, so the wait ends.
+/// The child itself is killed in any case, so the wait ends. The processes it
+/// started have all of `grace` to end, also after it.
 pub fn end_child(
     child: &mut std::process::Child,
     marker: Option<&str>,
     grace: std::time::Duration,
 ) {
+    // Waited for as soon as it has ended: until then its group is there.
+    #[cfg(unix)]
+    end_group(child.id(), marker, grace, || {
+        let _ = child.try_wait();
+        false
+    });
+    #[cfg(not(unix))]
     kill_process_tree(child.id(), marker, grace);
     let _ = child.kill();
     let _ = child.wait();
@@ -1247,6 +1283,55 @@ mod process_tree_tests {
                 pgrp == pgid && state != "Z"
             })
             .count()
+    }
+
+    /// It ends at the first signal, so nothing waits for the rest of `grace`:
+    /// each closed browser of a crawl cost two seconds.
+    #[test]
+    fn a_child_that_ends_when_asked_is_not_waited_for() {
+        let start = |script: &str| {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", script]);
+            super::own_process_group(&mut cmd);
+            cmd.spawn().unwrap()
+        };
+        let long = std::time::Duration::from_secs(60);
+        let t0 = std::time::Instant::now();
+        super::end_child(&mut start("sleep 300"), None, long);
+        // Its helper ends with it.
+        super::end_child(&mut start("sleep 300 & sleep 300"), None, long);
+        let mut child = start("sleep 300");
+        super::kill_process_tree(child.id(), None, long);
+        let _ = child.wait();
+        assert!(t0.elapsed() < long / 2, "{:?}", t0.elapsed());
+    }
+
+    /// One that takes its time to end has it, and so has its helper.
+    #[test]
+    fn a_child_has_the_time_to_end() {
+        let dir = std::env::temp_dir().join(format!("wp-ended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tidy = |name: &str| {
+            format!(
+                "trap 'sleep 0.3; touch {0}; exit' TERM; touch {0}.on; while :; do sleep 0.05; done",
+                dir.join(name).display()
+            )
+        };
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", &format!("({}) & {}", tidy("helper"), tidy("main"))]);
+        super::own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let there = |name: &str| dir.join(name).exists();
+        let t0 = std::time::Instant::now();
+        while !(there("helper.on") && there("main.on")) {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        super::end_child(&mut child, None, std::time::Duration::from_secs(30));
+        let ended = (there("main"), there("helper"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ended, (true, true));
     }
 
     #[test]
