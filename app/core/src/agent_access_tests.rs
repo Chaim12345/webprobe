@@ -29,6 +29,10 @@ fn api(keys: &[&str], insecure_mode: bool) -> ApiConfig {
 
 /// A running API over a session with nothing set up.
 fn server(config: &ApiConfig) -> (Arc<Shared>, u16) {
+    // The catalog is the process's: another test that adds these tools must
+    // not do so between an answer and the look at what it should have been.
+    #[cfg(feature = "agent")]
+    crate::agent_tools::register();
     let shared = Shared::in_memory();
     let address = crate::rest_api::start(&shared, config, Vec::new()).unwrap();
     (shared, address.port())

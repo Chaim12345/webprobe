@@ -318,8 +318,8 @@ impl PointCheck for CodeInjectionTime {
 }
 
 /// Server-side JavaScript code injection (Burp `Zg_v`): busy-wait payloads
-/// chosen by the value's kind, confirmed by 2 s / 22 s pairs. Burp's ladder
-/// here is 1, 3 or 6 pairs by accuracy (the other timing checks use 2, 3, 6).
+/// chosen by the value's kind, confirmed by pairs of a short and a longer
+/// delay. Burp's ladder here is 1, 3 or 6 pairs by accuracy (the other timing checks use 2, 3, 6).
 pub struct ServerSideJsInjection;
 
 impl PointCheck for ServerSideJsInjection {
@@ -352,15 +352,8 @@ impl PointCheck for ServerSideJsInjection {
         let list = ssjs::payloads(&ip.value, speed, kind);
         let mut sender = PointSender::new(cx, ip, &cfg);
         let mut canary = ssjs::random_canary;
-        if let Outcome::Hit(hit) = run_ssjs_check(
-            &mut sender,
-            &ip.value,
-            &list,
-            &ssjs::FIRST,
-            &ssjs::CONFIRM,
-            &cfg,
-            &mut canary,
-        ) {
+        if let Outcome::Hit(hit) = run_ssjs_check(&mut sender, &ip.value, &list, &cfg, &mut canary)
+        {
             let text = ssjs_detail(
                 hit.context,
                 &ip.describe_short(true),
