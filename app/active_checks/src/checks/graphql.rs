@@ -1325,7 +1325,8 @@ impl PointCheck for OsCommandInjection {
 /// answers `AB`, so finding `AB` in the response is proof and an echo of the
 /// payload is not. `send` gets the value to inject and returns the request
 /// sent and the response. Unix shells, then cmd.exe (`echo A^B`, where the
-/// caret is dropped).
+/// caret is dropped). An application that drops carets itself also answers
+/// `AB`, so there the caret is escaped next, which cmd.exe prints as one.
 pub fn os_cmd_output_hit(
     value: &str,
     mut send: impl FnMut(&str) -> Option<(Vec<u8>, Vec<u8>)>,
@@ -1333,6 +1334,7 @@ pub fn os_cmd_output_hit(
     let (a, b) = (rnd_letters(8), rnd_letters(8));
     let joined = format!("{a}{b}");
     let run = format!("echo {a}$(echo {b})");
+    let caret = format!("{a}^{b}");
     let payloads = [
         // Substituted where the value stands, also inside double quotes.
         format!("{value}$({run})"),
@@ -1346,21 +1348,38 @@ pub fn os_cmd_output_hit(
         format!("{value}';{run};'"),
         // Windows cmd.exe: the caret is its escape character and is dropped,
         // so `A^B` prints AB. A Unix shell prints the caret, which is no hit.
-        format!("{value}&echo {a}^{b}&"),
-        format!("{value}|echo {a}^{b}"),
-        format!("{value}\"&echo {a}^{b}&\""),
+        format!("{value}&echo {caret}&"),
+        format!("{value}|echo {caret}"),
+        format!("{value}\"&echo {caret}&\""),
     ];
+    let shows = |response: &[u8], text: &str| {
+        let parts = util::parse_http(response);
+        let body = &response[parts.head_len.min(response.len())..];
+        body.windows(text.len()).any(|w| w == text.as_bytes())
+    };
     for payload in payloads {
         // One payload the server gives no answer to says nothing about the
         // next (#1837).
         let Some((request, response)) = send(&payload) else {
             continue;
         };
-        let parts = util::parse_http(&response);
-        let body = &response[parts.head_len.min(response.len())..];
-        if body.windows(joined.len()).any(|w| w == joined.as_bytes()) {
-            return Some((payload, request, response));
+        if !shows(&response, &joined) {
+            continue;
         }
+        if payload.contains(&caret) {
+            // cmd.exe reads what stands behind a pipe twice.
+            let escaped = if payload.contains("|echo ") {
+                "^^^^"
+            } else {
+                "^^"
+            };
+            let (a, b) = (rnd_letters(8), rnd_letters(8));
+            let again = payload.replace(&caret, &format!("{a}{escaped}{b}"));
+            if !send(&again).is_some_and(|(_, answer)| shows(&answer, &format!("{a}^{b}"))) {
+                continue;
+            }
+        }
+        return Some((payload, request, response));
     }
     None
 }
