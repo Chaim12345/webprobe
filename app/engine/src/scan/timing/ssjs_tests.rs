@@ -82,13 +82,16 @@ fn the_where_member_goes_before_every_closing_brace_outside_strings() {
     assert_eq!(add_where(""), None);
 }
 
+/// Milliseconds for the n-th request, which carries this payload.
+type Extra = Box<dyn Fn(usize, &str) -> u64>;
+
 /// A target that evaluates the busy-wait when `accepts` likes the text,
 /// waiting the milliseconds in `b-a<N`; it logs every probe. A canary it has
 /// set stays set, as a global variable does outside strict mode.
 struct Target<F: Fn(&str) -> bool> {
     accepts: F,
     /// What the n-th request takes on top.
-    extra: Box<dyn Fn(usize, &str) -> u64>,
+    extra: Extra,
     /// Never answers a payload.
     drops: bool,
     sent: Vec<String>,
