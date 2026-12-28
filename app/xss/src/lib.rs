@@ -339,7 +339,13 @@ pub fn xss_templates(context: u8) -> Vec<XssTemplate> {
             xt("{M}><script>{P}</script>{M2}", "><script>"),
             xt("{M} onload={P} {M2}", " onload="),
         ],
-        8..=11 => vec![xt("javascript:{P}//{M}", "javascript:")],
+        // A URL is an attribute value too, and `javascript:` helps only where
+        // it begins.
+        8..=11 => {
+            let mut all = vec![xt("javascript:{P}//{M}", "javascript:")];
+            all.extend(xss_templates(context - 4));
+            all
+        }
         12 => vec![xt("{M}\" onclick={P} x=\"{M2}", "\" onclick=")],
         13 => vec![xt("{M}' onclick={P} x='{M2}", "' onclick=")],
         14 => vec![xt("{M}` onclick={P} x=`{M2}", "` onclick=")],
@@ -366,6 +372,9 @@ pub struct XssHit {
     /// The markup came back in another letter case (`<SCRIPT>`). It is markup
     /// all the same: names in HTML have no case.
     pub other_case: bool,
+    /// The payload ends a string of the script an attribute holds
+    /// ([`attribute_script`]); its quotes can have come back as entities.
+    pub in_attribute_script: bool,
 }
 
 /// burp.Zcyd chain: a payload is tried raw, then %xx (Zw9s mode 1), then
@@ -460,6 +469,44 @@ fn begins_url(body: &str, at: usize, context: u8) -> bool {
     body[..at]
         .trim_end_matches(|c: char| c <= ' ')
         .ends_with(opened_by)
+}
+
+/// The script a quoted attribute holds, an event handler or a URL that begins
+/// `javascript:`: what stands before `at` in it, and from there to its end.
+/// Both as the script engine gets them, which is after the browser has decoded
+/// the entities of the attribute.
+fn attribute_script(body: &str, at: usize) -> Option<(String, String)> {
+    let context = classify(body, at);
+    let quote = match context {
+        8 | 12 => '"',
+        9 | 13 => '\'',
+        10 | 14 => '`',
+        _ => return None,
+    };
+    let from = body[..at].rfind(quote)? + 1;
+    let to = body[at..].find(quote).map_or(body.len(), |n| at + n);
+    let decode = webprobe_support::util::html_decode;
+    let (mut before, after) = (decode(&body[from..at]), decode(&body[at..to]));
+    if context < 12 {
+        const SCHEME: &str = "javascript:";
+        let url = before.trim_start_matches(|c: char| c <= ' ');
+        let scheme = url.get(..SCHEME.len())?;
+        if !scheme.eq_ignore_ascii_case(SCHEME) {
+            return None;
+        }
+        before = url[SCHEME.len()..].to_string();
+    }
+    Some((before, after))
+}
+
+/// The quote that ends the string `script` stops in, if it does in one.
+fn open_string(script: &str) -> Option<char> {
+    match js_context(script, script.len()) {
+        16 => Some('"'),
+        17 => Some('\''),
+        26 => Some('`'),
+        _ => None,
+    }
 }
 
 /// How many places of one value are looked at whatever the page's size.
@@ -578,8 +625,20 @@ pub fn run_xss_check_again<F: FnMut(&str) -> Option<Vec<u8>>>(
                 }
             }
         }
-        if !other_case && let Some(hit) = past_a_filter(&mut probe, &attempts) {
-            return Some(hit);
+        if !other_case {
+            let mut strings: Vec<char> = places(&body, &marker)
+                .filter_map(|at| open_string(&attribute_script(&body, at)?.0))
+                .collect();
+            strings.sort_unstable();
+            strings.dedup();
+            for quote in strings {
+                if let Some(hit) = probe.ends_the_string(quote) {
+                    return Some(hit);
+                }
+            }
+            if let Some(hit) = past_a_filter(&mut probe, &attempts) {
+                return Some(hit);
+            }
         }
     }
     None
@@ -619,11 +678,10 @@ struct Probe<'a, F> {
 }
 
 impl<F: FnMut(&str) -> Option<Vec<u8>>> Probe<'_, F> {
-    /// Sends `payload`; a hit when `expected`, which ends with a random word,
-    /// comes back in a place of `made_for`.
-    fn comes_back(&mut self, payload: &str, expected: &str, made_for: &[u8]) -> Option<XssHit> {
-        let v = format!("{}{payload}", self.value);
-        let mut r = (self.send)(&v)?;
+    /// Sends `v`, which holds `expected` in some spelling, and gives the body
+    /// of the answer if a browser shows it.
+    fn answer(&mut self, v: &str, expected: &str) -> Option<String> {
+        let mut r = (self.send)(v)?;
         // The letters of the payload pass every filter that let the marker
         // through: without them this is another's answer, or the payload was
         // refused.
@@ -633,13 +691,39 @@ impl<F: FnMut(&str) -> Option<Vec<u8>>> Probe<'_, F> {
                 break;
             }
             self.again.payloads -= 1;
-            let Some(next) = (self.send)(&v) else { break };
+            let Some(next) = (self.send)(v) else { break };
             r = next;
         }
-        if !renders_as_markup(&r) {
-            return None;
-        }
-        let mut body = body_of(&r);
+        renders_as_markup(&r).then(|| body_of(&r))
+    }
+
+    /// Sends what ends a string of an attribute's script with `quote`; a hit
+    /// when the script the browser would run has it so.
+    fn ends_the_string(&mut self, quote: char) -> Option<XssHit> {
+        let expected = fill(&format!("{{M}}{quote}-{{P}}-{quote}{{M2}}"), XSS_POCS[0]);
+        let v = format!("{}{expected}", self.value);
+        let body = self.answer(&v, &expected)?;
+        let word = expected.split(quote).next()?;
+        let at = places(&body, word).find(|at| {
+            attribute_script(&body, *at).is_some_and(|(before, after)| {
+                open_string(&before) == Some(quote) && after.starts_with(&expected)
+            })
+        })?;
+        Some(XssHit {
+            payload: v,
+            context: classify(&body, at),
+            other_case: false,
+            in_attribute_script: true,
+        })
+    }
+
+    /// Sends `payload`; a hit when `expected`, which ends with a random word,
+    /// comes back in a place of `made_for`.
+    fn comes_back(&mut self, payload: &str, expected: &str, made_for: &[u8]) -> Option<XssHit> {
+        let v = format!("{}{payload}", self.value);
+        let mut body = self.answer(&v, expected)?;
+        // Elsewhere in a URL it is a part of the address.
+        let is_url = expected.starts_with("javascript:");
         let mut expected = expected.to_string();
         if self.other_case {
             body.make_ascii_lowercase();
@@ -650,11 +734,14 @@ impl<F: FnMut(&str) -> Option<Vec<u8>>> Probe<'_, F> {
                 [only] => (at, *only),
                 _ => (at, classify(&body, at)),
             })
-            .find(|(at, context)| made_for.contains(context) && begins_url(&body, *at, *context))?;
+            .find(|(at, context)| {
+                made_for.contains(context) && (!is_url || begins_url(&body, *at, *context))
+            })?;
         Some(XssHit {
             payload: v,
             context,
             other_case: self.other_case,
+            in_attribute_script: false,
         })
     }
 }
@@ -1171,6 +1258,56 @@ mod tests {
         assert!(run_xss_check("/cart", |v| link(redirect, "", v)).is_none());
         // Without a place to go to, the page is shown.
         assert!(run_xss_check("/cart", |v| link("302 Found", "", v)).is_some());
+    }
+
+    /// Only `javascript:` was tried in a URL.
+    #[test]
+    fn a_value_inside_a_url_can_end_the_attribute() {
+        let page = |html: String| Some(format!("HTTP/1.1 200 OK\r\n\r\n{html}").into_bytes());
+        for before in ["", "/go?next="] {
+            let form = |v: &str| page(format!("<form action=\"{before}{v}\"></form>"));
+            let hit = run_xss_check("/cart", |v| form(&v.replace("javascript:", ""))).unwrap();
+            assert!(hit.payload.contains("\"><script>"), "{}", hit.payload);
+            let encoded = |v: &str| form(&v.replace('"', "&quot;").replace("javascript:", ""));
+            assert!(run_xss_check("/cart", encoded).is_none());
+        }
+        let hit = run_xss_check("x", |v| page(format!("<a href='/a/{v}'>x</a>"))).unwrap();
+        assert!(hit.payload.contains("'><script>"), "{}", hit.payload);
+    }
+
+    /// The browser decodes an attribute before it runs the script in it.
+    #[test]
+    fn an_encoded_quote_ends_a_string_in_an_event_handler() {
+        let encode = |v: &str| {
+            (v.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"))
+            .replace('"', "&#34;")
+            .replace('\'', "&#39;")
+        };
+        let found = |before: &str, after: &str, encode: &dyn Fn(&str) -> String| {
+            let html = |v: &str| format!("HTTP/1.1 200 OK\r\n\r\n{before}{}{after}", encode(v));
+            run_xss_check("a", |v| Some(html(v).into_bytes()))
+        };
+        for (before, after, payload) in [
+            ("<b onclick=\"go('", "')\">x</b>", "'-alert(1)-'"),
+            ("<b onclick='go(\"", "\")'>x</b>", "\"-alert(1)-\""),
+            (
+                "<b onclick=\"go(&quot;",
+                "&quot;)\">x</b>",
+                "\"-alert(1)-\"",
+            ),
+            ("<a href=\"javascript:go('", "')\">x</a>", "'-alert(1)-'"),
+        ] {
+            let hit = found(before, after, &encode).expect(before);
+            assert!(hit.in_attribute_script);
+            assert!(hit.payload.contains(payload), "{before}: {}", hit.payload);
+        }
+        // Escaped for the script first, or in no string, or in no script.
+        let escaped = |v: &str| encode(&v.replace('\\', "\\\\").replace('\'', "\\'"));
+        assert!(found("<b onclick=\"go('", "')\">x</b>", &escaped).is_none());
+        assert!(found("<b title=\"go('", "')\">x</b>", &encode).is_none());
+        assert!(found("<a href=\"/go('", "')\">x</a>", &encode).is_none());
     }
 
     /// #2183: a value shown in upper case is still markup. Script is not:

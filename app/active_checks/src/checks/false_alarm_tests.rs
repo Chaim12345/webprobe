@@ -115,18 +115,16 @@ fn an_echo_of_the_injected_header_is_not_a_refusal() {
     ));
 }
 
-/// The DOM probe's findings on a page that puts `q` into a quoted attribute.
-fn dom_findings(encode: bool) -> usize {
+/// The reflected XSS findings, and those of the DOM probe, on a page that puts
+/// what `show` makes of `q` into a quoted attribute.
+fn attribute_findings(show: fn(&str) -> String) -> (usize, usize) {
     crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, move |_method, path, _raw| {
         let q = path
             .split_once("q=")
             .map_or("", |(_, v)| v.split('&').next().unwrap_or(""));
-        let mut q = String::from_utf8_lossy(&pct_decode(q)).into_owned();
-        if encode {
-            q = q.replace('"', "&quot;").replace('<', "&lt;");
-        }
+        let q = show(&String::from_utf8_lossy(&pct_decode(q)));
         let body = format!("<html><body><input value=\"{q}\"></body></html>");
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -152,17 +150,19 @@ fn dom_findings(encode: bool) -> usize {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let issues = shared.issues.lock();
-    issues
-        .iter()
-        .filter(|i| {
-            i.name
-                .contains("DOM-based cross-site scripting (reflected)")
-        })
-        .count()
+    let named = |name: &str| issues.iter().filter(|i| i.name.starts_with(name)).count();
+    (
+        named("Cross-site scripting (reflected)"),
+        named("Active probe: DOM-based cross-site scripting (reflected)"),
+    )
 }
 
 #[test]
-fn the_dom_probe_reports_a_raw_quote_and_not_an_encoded_one() {
-    assert_eq!(dom_findings(false), 1);
-    assert_eq!(dom_findings(true), 0);
+fn the_dom_probe_reports_a_raw_quote_that_no_payload_of_the_xss_check_showed() {
+    assert_eq!(attribute_findings(|q| q.to_string()), (1, 0));
+    // The quote ends the value, but none of the payloads passes as it is.
+    let filtered = attribute_findings(|q| q.replace(['<', '=', '(', '`'], ""));
+    assert_eq!(filtered, (0, 1));
+    let encoded = attribute_findings(|q| q.replace('"', "&quot;").replace('<', "&lt;"));
+    assert_eq!(encoded, (0, 0));
 }
