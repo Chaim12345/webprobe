@@ -280,6 +280,38 @@ fn websocket_rules_change_the_autosave_signature() {
     assert_ne!(autosave_signature(&mut app), http_scoped, "HTTP rules");
 }
 
+/// A note or a highlight comes with no new traffic either.
+#[test]
+fn notes_and_highlights_change_the_autosave_signature() {
+    use webprobe_core::intruder_run::{ResultRow, RunState};
+    let mut app = App::new(net::Shared::in_memory());
+    let run = RunState::restored(
+        webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
+        webprobe_core::intruder::AttackType::Sniper,
+        ("h.test".into(), 80, false),
+        Default::default(),
+        vec![ResultRow {
+            number: 1,
+            ..Default::default()
+        }],
+    );
+    app.intr.x.run = Some(run.clone());
+    let mut seen = vec![autosave_signature(&mut app)];
+    let mut changed = |app: &mut App| {
+        let now = autosave_signature(app);
+        let new = !seen.contains(&now);
+        seen.push(now);
+        new
+    };
+    assert!(!changed(&mut app), "nothing changed");
+    app.shared.ws.annotate(4, |a| a.notes = "seen".into());
+    assert!(changed(&mut app), "a WebSocket message's notes");
+    app.shared.ws.annotate(4, |a| a.highlight = Some(2));
+    assert!(changed(&mut app), "its highlight");
+    run.annotate(1, |row| row.comment = "odd one".into());
+    assert!(changed(&mut app), "an attack result's comment");
+}
+
 /// #704 item 7, #705 item 5: a settings change with no new traffic is a
 /// change the minute autosave sees (scope, streaming responses, HTTP
 /// options), and the same settings give the same signature.
