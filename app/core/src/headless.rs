@@ -444,15 +444,69 @@ pub fn register_browser_crawl() {
 /// Register the reader of the API definitions a crawl finds.
 pub fn register_definition_reader() {
     crate::scan::register_definition_reader(|text, url| {
+        if text.contains("\"__schema\"") {
+            return graphql_operations(text, url);
+        }
         let requests = crate::api_defs::requests_at(text, url)
             .map_err(|why| crate::scan::Unreadable(why.into()))?;
         let operation = |r: crate::api_defs::ApiRequest| crate::scan::Operation {
             name: r.name,
             https: r.https,
             raw: r.raw,
+            changes_data: false,
         };
         Ok(requests.into_iter().map(operation).collect())
     });
+}
+
+/// How deep the selection sets of a scan's GraphQL requests go.
+const GRAPHQL_DEPTH: usize = 2;
+
+/// The queries and mutations of an introspection answer that came from `url`.
+fn graphql_operations(
+    text: &str,
+    url: &str,
+) -> Result<Vec<crate::scan::Operation>, crate::scan::Unreadable> {
+    use crate::graphql::{Endpoint, OperationKind, Schema};
+    let unreadable = |why: crate::graphql::GraphqlError| crate::scan::Unreadable(why.into());
+    let schema = Schema::from_json(text.as_bytes()).map_err(unreadable)?;
+    let endpoint = Endpoint::from_url(url).map_err(unreadable)?;
+    let wanted = |kind| kind != OperationKind::Subscription;
+    let mut out = Vec::new();
+    for op in schema.operations().iter().filter(|op| wanted(op.kind)) {
+        let built = (schema.build(op.kind, &op.name, GRAPHQL_DEPTH)).map_err(unreadable)?;
+        out.push(crate::scan::Operation {
+            name: format!("{} {}", op.kind.keyword(), op.name),
+            https: endpoint.https,
+            raw: endpoint.request(&built),
+            changes_data: changes_data(op.kind == OperationKind::Mutation, &op.name),
+        });
+    }
+    Ok(out)
+}
+
+/// Whether the name of a GraphQL operation says that it deletes something or,
+/// for a mutation, changes what is there, as DELETE, PUT and PATCH do.
+fn changes_data(mutation: bool, name: &str) -> bool {
+    // "deleteAllPastes" and "delete_all_pastes" are "delete all pastes".
+    let mut words = String::new();
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            words.push(' ');
+        }
+        words.push(if c == '_' {
+            ' '
+        } else {
+            c.to_ascii_lowercase()
+        });
+    }
+    let changes = |w: &str| {
+        matches!(
+            w,
+            "update" | "edit" | "modify" | "patch" | "replace" | "change" | "set" | "purge"
+        )
+    };
+    webprobe_crawl::crawl::destructive(&words) || mutation && words.split(' ').any(changes)
 }
 
 pub fn pick(name: Option<&str>) -> Option<Box<dyn HeadlessBrowser>> {

@@ -79,23 +79,6 @@ pub fn graphql_issue(cx: &ScanCtx, name: &str, detail: String, ev: Vec<ScanEvide
     i
 }
 
-/// The paths Burp probes for a GraphQL endpoint (burp.Zeuo.Zc, decoded).
-pub const GRAPHQL_PATHS: [&str; 13] = [
-    "/graphql",
-    "/api",
-    "/api/graphql",
-    "/graphql/api",
-    "/graphql/graphql",
-    "/v1/api",
-    "/v1/api/graphql",
-    "/api/v1",
-    "/api/graphql/v1",
-    "/v1/graphql/api",
-    "/graphql/api/v1",
-    "/v1/graphql",
-    "/graphql/v1",
-];
-
 /// GraphQL endpoint discovered, burp.Zmzj (per host): `query{__typename}`
 /// sent to each path of Zeuo.Zc as GET, JSON POST and form POST; every
 /// path with a GraphQL answer is reported with its successful exchanges

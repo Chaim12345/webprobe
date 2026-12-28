@@ -1852,7 +1852,7 @@ fn guessed_param_items(
 /// The items whose location was not seen before in this run, in order;
 /// `seen` learns them. A location is the method, the origin and the crawl's
 /// location key of the path (the key the crawl itself de-duplicates by
-/// within one start URL). Each start URL of a run is crawled on its own, so
+/// within one start URL), and the operation of a GraphQL request. Each start URL of a run is crawled on its own, so
 /// without this a page reachable from many of them was audited once per
 /// start URL: 3,198 audits for 586 start URLs where Burp audited 637 items
 /// (#763).
@@ -1862,11 +1862,7 @@ fn first_seen_items(
 ) -> Vec<HistEntry> {
     items
         .into_iter()
-        .filter(|e| {
-            seen.insert(crate::crawl::location_id(
-                &e.method, e.https, &e.host, e.port, &e.path,
-            ))
-        })
+        .filter(|e| seen.insert(crate::crawl::item_location(e)))
         .collect()
 }
 
@@ -1899,7 +1895,13 @@ fn add_seen(
             .and_then(|(_, x)| x.find('/').map(|i| &x[i..]))
             .unwrap_or("/");
         let path = path.split('#').next().unwrap_or("/");
-        format!("{} {}", r.method, crate::crawl::location_key(path))
+        let body = r.body.as_deref().unwrap_or_default().as_bytes();
+        let operation = super::graphql_operation_sent(path, body).unwrap_or_default();
+        format!(
+            "{} {}{operation}",
+            r.method,
+            crate::crawl::location_key(path)
+        )
     };
     // A form is sent filled in and as it was. The one filled in reaches more
     // of the server, also when its answer came too late to be captured.
@@ -2040,8 +2042,7 @@ fn visitor_crawl(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
 /// first is audited: the signed-in one, unless signed in the address only
 /// redirected or refused.
 fn with_visitor(visitor: Vec<HistEntry>, signed_in: Vec<HistEntry>) -> Vec<HistEntry> {
-    let at =
-        |e: &HistEntry| crate::crawl::location_id(&e.method, e.https, &e.host, e.port, &e.path);
+    let at = crate::crawl::item_location;
     let shown: std::collections::BTreeSet<String> = signed_in
         .iter()
         .filter(|e| e.status.starts_with('2'))

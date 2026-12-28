@@ -6372,7 +6372,8 @@ fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
     }
     let requests = seen.lock().clone();
     // A crawl looks for an API definition too.
-    let definitions = webprobe_analysis::burp_checks::openapi_paths(false);
+    let mut definitions = webprobe_analysis::burp_checks::openapi_paths(false);
+    definitions.extend(crate::scan::GRAPHQL_PATHS);
     let crawl = [
         "/",
         "/a?id=1",
