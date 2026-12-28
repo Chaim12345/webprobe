@@ -317,7 +317,7 @@ fn a_page_that_runs_something_is_waited_for() {
         ),
         (
             "/handler",
-            "<img src='data:,' onerror=\"setTimeout(() => fetch('/late-handler'), 300)\">",
+            "<body onload=\"setTimeout(() => fetch('/late-handler'), 300)\">",
         ),
         ("/frame", "<iframe src='/framed'></iframe>"),
         (
@@ -334,10 +334,11 @@ fn a_page_that_runs_something_is_waited_for() {
     }
 }
 
-/// Each page used to take 600 ms at least.
+/// Each page used to take 600 ms at least. Compared with pages that have a
+/// script, so that a busy machine slows both.
 #[test]
 fn a_page_that_runs_nothing_is_not_waited_for() {
-    const PAGES: &[(&str, &str)] = &[
+    const STILL: &[(&str, &str)] = &[
         ("/a", ""),
         ("/b", ""),
         ("/c", ""),
@@ -350,30 +351,34 @@ fn a_page_that_runs_nothing_is_not_waited_for() {
         ("/j", ""),
         ("/k", ""),
         ("/l", ""),
-        ("/m", ""),
-        ("/n", ""),
-        ("/o", ""),
-        ("/p", ""),
-        ("/q", ""),
-        ("/r", ""),
-        ("/s", ""),
-        ("/t", ""),
-        ("/u", ""),
-        ("/v", ""),
-        ("/w", ""),
-        ("/x", ""),
     ];
-    for (engine, took, log) in crawled_by_each_engine(PAGES) {
-        for (path, _) in PAGES {
+    const S: &str = "<script></script>";
+    const SCRIPTED: &[(&str, &str)] = &[
+        ("/a", S),
+        ("/b", S),
+        ("/c", S),
+        ("/d", S),
+        ("/e", S),
+        ("/f", S),
+        ("/g", S),
+        ("/h", S),
+        ("/i", S),
+        ("/j", S),
+        ("/k", S),
+        ("/l", S),
+    ];
+    let scripted = crawled_by_each_engine(SCRIPTED);
+    for ((engine, took, log), (_, before, _)) in crawled_by_each_engine(STILL).iter().zip(&scripted)
+    {
+        for (path, _) in STILL {
             let asked = log
                 .iter()
                 .any(|line| line.starts_with(&format!("GET {path} ")));
             assert!(asked, "{engine}, {path}: {log:?}");
         }
-        let before = Duration::from_millis(600) * PAGES.len() as u32;
         assert!(
             took < before,
-            "{engine}: {took:?}, {before:?} is the old least"
+            "{engine}: {took:?} without scripts, {before:?} with"
         );
     }
 }

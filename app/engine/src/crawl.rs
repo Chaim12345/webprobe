@@ -2707,11 +2707,9 @@ impl Cdp {
             }
             if self.looks_for_still_pages && after_navigation && quiet >= STILL_QUIET_MS {
                 // Asked once: nothing on such a page changes it.
-                if still.is_some_and(|still| still) {
+                let still = *still.get_or_insert_with(|| self.is_still());
+                if still && self.last_net.elapsed().as_millis() as u64 >= STILL_QUIET_MS {
                     break;
-                }
-                if still.is_none() {
-                    still = Some(self.is_still());
                 }
             }
         }
