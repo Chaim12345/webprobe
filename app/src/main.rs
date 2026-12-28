@@ -112,6 +112,7 @@ mod param_guess_ui;
 mod perf_log;
 mod reqfmt;
 mod timefmt;
+mod view_menu;
 mod viewstate_tab;
 use webprobe_core::net;
 use webprobe_core::notice;
@@ -450,6 +451,7 @@ impl eframe::App for App {
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         project_io::keep_recovery_log(self);
         item_commands::run_ready(self, ctx);
+        ui::view_commands::run_asked(self, ctx);
         // #1702: saves and exports default to the project's folder.
         save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.

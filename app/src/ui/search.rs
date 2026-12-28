@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::search_view::{MAX_RESULTS, MAX_SEARCHES, one_line, tools_of};
+use crate::view_menu::ViewMenu;
 pub(crate) use webprobe_core::search::SearchKind;
 use webprobe_core::search::{SearchHit, SearchSource};
 
@@ -506,33 +507,37 @@ fn one_search(app: &mut App, ui: &mut Ui) {
                 app.search.req_pane.stable = e.req_raw.stored_identity();
                 app.search.resp_pane.stable = e.resp_raw.as_ref().and_then(|b| b.stored_identity());
                 app.search.resp_pane.for_page(|| Some(page_source(&e)));
+                let menu = ViewMenu::new(app, "Search", || e.clone());
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::remainder())
                     .size(egui_extras::Size::remainder())
                     .horizontal(|mut panes| {
                         panes.cell(|ui| {
-                            crate::msgpane::message_pane(
+                            crate::view_menu::pane(
+                                Some(&menu),
                                 ui,
                                 "search_req",
-                                "Request",
                                 req,
                                 &mut app.search.req_pane,
                                 false,
                                 h,
+                                e.resp_raw.is_some(),
                             )
                         });
                         panes.cell(|ui| {
-                            crate::msgpane::message_pane(
+                            crate::view_menu::pane(
+                                Some(&menu),
                                 ui,
                                 "search_resp",
-                                "Response",
                                 e.resp_raw.as_deref(),
                                 &mut app.search.resp_pane,
                                 true,
                                 h,
+                                e.resp_raw.is_some(),
                             )
                         });
                     });
+                menu.finish(app, ui.ctx());
             });
         });
     // A search in flight: its hits and its progress are drawn as they come.

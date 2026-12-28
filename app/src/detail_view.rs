@@ -12,6 +12,8 @@ pub struct DetailView {
     /// Selected tab of the issue detail view (Advisory, Request, Response, ...)
     /// and the state of its message pane.
     pub issue_tab: usize,
+    /// Picked in the menu of a Request or Response view.
+    pub asked: Option<crate::view_menu::Asked>,
     pub issue_pane: msgpane::PaneState,
     pub issue_filter: issue_view::IssueFilter,
     pub insp: msgpane::InspectorState,
@@ -166,6 +168,7 @@ impl Default for DetailView {
             view: 0,
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),
+            asked: None,
             issue_tab: 0,
             issue_pane: msgpane::PaneState::default(),
             issue_filter: issue_view::IssueFilter::default(),

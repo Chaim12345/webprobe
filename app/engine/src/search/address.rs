@@ -24,6 +24,12 @@ fn bare(host: &str) -> &str {
 }
 
 impl Address {
+    /// Its port and whether it is TLS, when it names a scheme.
+    pub(super) fn service(&self) -> Option<(u16, bool)> {
+        let https = self.https?;
+        Some((self.port.unwrap_or(default_port(https)), https))
+    }
+
     /// `None` when `text` is not an address.
     pub fn parse(text: &str) -> Option<Address> {
         let text = text.trim();

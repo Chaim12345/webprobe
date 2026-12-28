@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::dialog::WindowExt as _;
+use crate::view_menu::ViewMenu;
 
 /// The two-sided editor and the exact line diff live in `analysis_ui`; this only
 /// supplies the selected history entry for its "selected request/response" buttons.
@@ -1648,6 +1649,14 @@ crate::table::copy_menu(ui);
                     .and_then(|e| crate::net::interim::of_history(&app.shared, e.id));
                 let tool_resp = row.as_ref().and_then(|r| r.response.clone());
                 let resp = logger_response(&hist_resp, &tool_resp);
+                let entry = match (&item, &row) {
+                    (Some(e), _) => Some(net::HistEntry::clone(e)),
+                    (None, Some(r)) => log_row_entry(&app.shared, r),
+                    (None, None) => None,
+                };
+                let menu = entry
+                    .as_ref()
+                    .map(|e| ViewMenu::new(app, "Logger", || e.clone()));
                 // #1693: a stored history body is known without reading it.
                 app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
                 app.log.resp_pane.for_page(|| match (&item, &row) {
@@ -1680,29 +1689,16 @@ crate::table::copy_menu(ui);
                     .size(egui_extras::Size::remainder())
                     .horizontal(|mut s2| {
                         s2.cell(|ui| {
-                            crate::msgpane::message_pane(
-                                ui,
-                                "log_req",
-                                "Request",
-                                req.as_deref(),
-                                &mut app.log.req_pane,
-                                false,
-                                h,
-                            )
+                            crate::view_menu::pane(menu.as_ref(), ui, "log_req", req.as_deref(), &mut app.log.req_pane, false, h, resp.is_some())
                         });
                         s2.cell(|ui| {
                             let used = interim_line(ui, "log_interim", interim.as_ref());
-                            crate::msgpane::message_pane(
-                                ui,
-                                "log_resp",
-                                "Response",
-                                resp,
-                                &mut app.log.resp_pane,
-                                true,
-                                h - used,
-                            )
+                            crate::view_menu::pane(menu.as_ref(), ui, "log_resp", resp, &mut app.log.resp_pane, true, h - used, resp.is_some())
                         });
                     });
+                if let Some(menu) = menu {
+                    menu.finish(app, ui.ctx());
+                }
             });
         });
 }
@@ -2395,6 +2391,7 @@ crate::table::copy_menu(ui);
                                         .set_note(id, &item.note);
                                 }
                             });
+                            let menu = ViewMenu::new(app, "Organizer", || organizer_entry(&item));
                             let h = ui.available_height().max(full * 0.5);
                             egui_extras::StripBuilder::new(ui)
                                 .size(egui_extras::Size::remainder())
@@ -2405,28 +2402,13 @@ crate::table::copy_menu(ui);
                                     let resp = (!item.response.is_empty())
                                         .then(|| item.response_bytes());
                                     s2.cell(|ui| {
-                                        crate::msgpane::message_pane(
-                                            ui,
-                                            "org_req",
-                                            "Request",
-                                            req,
-                                            &mut app.org.req_pane,
-                                            false,
-                                            h,
-                                        )
+                                        crate::view_menu::pane(Some(&menu), ui, "org_req", req, &mut app.org.req_pane, false, h, resp.is_some())
                                     });
                                     s2.cell(|ui| {
-                                        crate::msgpane::message_pane(
-                                            ui,
-                                            "org_resp",
-                                            "Response",
-                                            resp,
-                                            &mut app.org.resp_pane,
-                                            true,
-                                            h,
-                                        )
+                                        crate::view_menu::pane(Some(&menu), ui, "org_resp", resp, &mut app.org.resp_pane, true, h, resp.is_some())
                                     });
                                 });
+                            menu.finish(app, ui.ctx());
                         });
                     });
             });

@@ -5,6 +5,7 @@ use super::*;
 use crate::dialog::WindowExt as _;
 use crate::site_map::Items;
 use crate::site_rows::{SITE_KEY_CRAWL, site_key};
+use crate::view_menu::ViewMenu;
 use webprobe_core::history::Which;
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
@@ -2665,6 +2666,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             }
                             let e = e.filter(|e| crate::detail_view::at_hand(&app.shared, e));
                             let (req, resp) = site_messages(e.as_deref());
+                            let menu = e.as_deref().map(|e| {
+                                let crawled = app.target.entry.is_some_and(|key| key.0);
+                                ViewMenu::new(app, "Target", || e.clone()).row_of(crawled)
+                            });
                             // #1693: stored bodies are known by their place in
                             // the store; the panes need not fingerprint them.
                             app.target.site_req_pane.stable =
@@ -2689,14 +2694,15 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 .size(egui_extras::Size::exact(26.0))
                                 .horizontal(|mut s2| {
                                     s2.cell(|ui| {
-                                        crate::msgpane::message_pane(
+                                        crate::view_menu::pane(
+                                            menu.as_ref(),
                                             ui,
                                             "site_req",
-                                            "Request",
                                             req.as_deref(),
                                             &mut app.target.site_req_pane,
                                             false,
                                             h,
+                                            resp.is_some(),
                                         )
                                     });
                                     s2.cell(|ui| {
@@ -2706,14 +2712,15 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                             r.y_range(),
                                             egui::Stroke::new(1.0, theme::line()),
                                         );
-                                        crate::msgpane::message_pane(
+                                        crate::view_menu::pane(
+                                            menu.as_ref(),
                                             ui,
                                             "site_resp",
-                                            "Response",
                                             resp.as_deref(),
                                             &mut app.target.site_resp_pane,
                                             true,
                                             h,
+                                            resp.is_some(),
                                         )
                                     });
                                     s2.cell(|ui| {
@@ -2759,6 +2766,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                         }
                                     });
                                 });
+                            if let Some(menu) = menu {
+                                menu.finish(app, ui.ctx());
+                            }
                         });
                     });
             });
@@ -3700,30 +3710,39 @@ fn site_window_contents(
                     .and_then(|key| contents.find_shown(&app.shared, key))
                     .filter(|e| crate::detail_view::at_hand(&app.shared, e));
                 let (req, resp) = site_messages(e.as_deref());
+                let menu = e.as_deref().map(|e| {
+                    let crawled = w.entry.is_some_and(|key| key.0);
+                    ViewMenu::new(app, "Target", || e.clone()).row_of(crawled)
+                });
                 w.req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
                 w.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
                 w.resp_pane.for_page(|| e.as_deref().map(page_source));
                 let h = ui.available_height();
                 ui.columns(2, |c| {
-                    crate::msgpane::message_pane(
+                    crate::view_menu::pane(
+                        menu.as_ref(),
                         &mut c[0],
                         "site_window_req",
-                        "Request",
                         req.as_deref(),
                         &mut w.req_pane,
                         false,
                         h,
+                        resp.is_some(),
                     );
-                    crate::msgpane::message_pane(
+                    crate::view_menu::pane(
+                        menu.as_ref(),
                         &mut c[1],
                         "site_window_resp",
-                        "Response",
                         resp.as_deref(),
                         &mut w.resp_pane,
                         true,
                         h,
+                        resp.is_some(),
                     );
                 });
+                if let Some(menu) = menu {
+                    menu.finish(app, ui.ctx());
+                }
             });
         });
     app.target.site_tabs = tab_view;

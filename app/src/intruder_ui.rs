@@ -5,6 +5,7 @@
 
 use crate::dialog::WindowExt as _;
 use crate::intruder_counts::{COUNTING, SetCount};
+use crate::view_menu::{ViewMenu, exchange};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -1932,6 +1933,13 @@ pub fn attack_window(
                     },
                 );
             }
+            let has_response = chosen.as_ref().is_some_and(|r| r.response.is_some());
+            let menu = chosen.as_ref().map(|r| {
+                ViewMenu::new(app, "Intruder", || {
+                    let (host, port, https) = &state.target;
+                    exchange(host, *port, *https, &r.request, r.response.as_deref())
+                })
+            });
             let h =
                 (ui.available_height() - 8.0).clamp(160.0, (screen.height() - 420.0).max(160.0));
             egui_extras::StripBuilder::new(ui)
@@ -1939,28 +1947,33 @@ pub fn attack_window(
                 .size(egui_extras::Size::remainder())
                 .horizontal(|mut s2| {
                     s2.cell(|ui| {
-                        crate::msgpane::message_pane(
+                        crate::view_menu::pane(
+                            menu.as_ref(),
                             ui,
                             &format!("intr_res_req{salt}"),
-                            "Request",
                             chosen.as_ref().map(|r| r.request.as_slice()),
                             &mut w.req_pane,
                             false,
                             h,
+                            has_response,
                         )
                     });
                     s2.cell(|ui| {
-                        crate::msgpane::message_pane(
+                        crate::view_menu::pane(
+                            menu.as_ref(),
                             ui,
                             &format!("intr_res_resp{salt}"),
-                            "Response",
                             chosen.as_ref().and_then(|r| r.response.as_deref()),
                             &mut w.resp_pane,
                             true,
                             h,
+                            has_response,
                         )
                     });
                 });
+            if let Some(menu) = menu {
+                menu.finish(app, ui.ctx());
+            }
         });
     // Escape closes the window, as it closes the command palette, unless the
     // key belongs to something on top of it (#393): `show_panel` sees to it.

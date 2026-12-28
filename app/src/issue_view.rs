@@ -5,6 +5,7 @@
 // response tab per piece of evidence. The evidence is the exchange the
 // scanner stored on the issue when it confirmed it (scan::ScanEvidence).
 
+use crate::view_menu::{ViewMenu, pane};
 use std::sync::{Arc, OnceLock};
 
 use eframe::egui::cache::{ComputerMut, FrameCache};
@@ -745,10 +746,10 @@ pub fn issue_detail(
                 (Some(e), true) => e.response.as_deref(),
                 (None, _) => None,
             };
-            let (id, title) = if is_response {
-                ("issue_resp", "Response")
+            let id = if is_response {
+                "issue_resp"
             } else {
-                ("issue_req", "Request")
+                "issue_req"
             };
             // #1398: the evidence's highlights (a manual issue's editor
             // selection), painted where the pane shows the stored bytes.
@@ -757,15 +758,27 @@ pub fn issue_detail(
                 (Some(e), true) => e.response_marks.clone(),
                 (None, _) => Vec::new(),
             };
-            crate::msgpane::message_pane(
+            let menu = ev.map(|_| {
+                let shared = app.shared.clone();
+                ViewMenu::new(app, "Scanner", move || {
+                    webprobe_core::search::evidence_entry(&shared, issue, n).unwrap_or_default()
+                })
+            });
+            let has_response = ev.is_some_and(|e| e.response.is_some());
+            let st = &mut app.detail.issue_pane;
+            pane(
+                menu.as_ref(),
                 ui,
                 id,
-                title,
                 bytes,
-                &mut app.detail.issue_pane,
+                st,
                 is_response,
                 h,
+                has_response,
             );
+            if let Some(menu) = menu {
+                menu.finish(app, ui.ctx());
+            }
         }
     }
     toggle_fp
