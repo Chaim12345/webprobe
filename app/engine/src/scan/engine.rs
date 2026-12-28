@@ -1471,6 +1471,15 @@ fn crawl_run(
             }
         }
     }
+    // Signing up takes Chromium. It would stay in memory for the whole crawl,
+    // also where Obscura does that.
+    if sign_up
+        && starts
+            .iter()
+            .all(|url| crate::crawl::starts_in_obscura(shared, url))
+    {
+        browser.end(&crate::crawl_browser::Engine::Chromium);
+    }
     let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
     while next < starts.len() {
         let url = &starts[next].clone();

@@ -1934,6 +1934,8 @@ pub(crate) struct Cdp {
     /// Dialogs pages opened (`alert`, `confirm`, `prompt`, `beforeunload`),
     /// each answered as it opened.
     dialogs: usize,
+    /// A page that runs nothing is not waited for once it has loaded.
+    looks_for_still_pages: bool,
 }
 
 /// The requests a browser crawl may send (#1665, #1794). It clicks controls
@@ -2400,6 +2402,7 @@ impl Cdp {
             settled: std::collections::HashSet::new(),
             mark: 0,
             dialogs: 0,
+            looks_for_still_pages: false,
         })
     }
 
@@ -2664,7 +2667,8 @@ impl Cdp {
     /// (after a navigation) its load event fired, no request it started is
     /// still in flight, and the network has been quiet for
     /// [`SETTLE_QUIET_MS`]. Never shorter than [`SETTLE_MIN_MS`] nor longer
-    /// than `max_ms`, the fixed wait this replaces.
+    /// than `max_ms`, the fixed wait this replaces. A crawl does not wait on
+    /// a page that runs nothing: what it asks for, it has asked for.
     pub(crate) fn settle(&mut self, max_ms: u64, after_navigation: bool) {
         self.wait_settled(max_ms, after_navigation);
         self.put_back();
@@ -2681,6 +2685,8 @@ impl Cdp {
         let start = std::time::Instant::now();
         let deadline = start + std::time::Duration::from_millis(max_ms);
         let first = self.mark;
+        self.read_for(SETTLE_LOOK);
+        let mut still = None;
         while std::time::Instant::now() < deadline && !self.stopped() && !self.closed {
             if let Some(v) = self.read_one() {
                 self.handle_event(&v);
@@ -2690,14 +2696,45 @@ impl Cdp {
             let in_flight = self.seen[first.min(self.seen.len())..]
                 .iter()
                 .any(|r| !self.settled.contains(&r.id));
-            if (self.loaded || !after_navigation)
-                && !in_flight
-                && now.duration_since(start).as_millis() as u64 >= SETTLE_MIN_MS
-                && now.duration_since(self.last_net).as_millis() as u64 >= SETTLE_QUIET_MS
+            if in_flight || !self.loaded && after_navigation {
+                continue;
+            }
+            let quiet = now.duration_since(self.last_net).as_millis() as u64;
+            if now.duration_since(start).as_millis() as u64 >= SETTLE_MIN_MS
+                && quiet >= SETTLE_QUIET_MS
             {
-                return;
+                break;
+            }
+            if self.looks_for_still_pages && after_navigation && quiet >= STILL_QUIET_MS {
+                // Asked once: nothing on such a page changes it.
+                if still.is_some_and(|still| still) {
+                    break;
+                }
+                if still.is_none() {
+                    still = Some(self.is_still());
+                }
             }
         }
+        self.read_for(crate::cdp::READ_SLICE);
+    }
+
+    /// How long one read waits for an event.
+    fn read_for(&self, slice: std::time::Duration) {
+        self.ws.get_ref().set_read_timeout(Some(slice)).ok();
+    }
+
+    /// Whether the page has nothing that could still do something by itself.
+    /// The question is no action of the page: what [`Cdp::settle`] waits for
+    /// stays as it was.
+    fn is_still(&mut self) -> bool {
+        let (loaded, mark) = (self.loaded, self.mark);
+        let answer = self.call(
+            "Runtime.evaluate",
+            serde_json::json!({"expression": STILL_JS, "returnByValue": true}),
+        );
+        self.loaded |= loaded;
+        self.mark = mark;
+        answer.is_ok_and(|v| v.pointer("/result/value") == Some(&serde_json::Value::Bool(true)))
     }
 
     /// Keep collecting events for `ms` milliseconds (the page settles).
@@ -2715,6 +2752,20 @@ impl Cdp {
 const SETTLE_MIN_MS: u64 = 600;
 /// How long the network must stay quiet before a page counts as settled.
 const SETTLE_QUIET_MS: u64 = 400;
+/// The same for a page that runs nothing: a redirect by header has begun.
+const STILL_QUIET_MS: u64 = 100;
+/// How often a page that settles is looked at.
+const SETTLE_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// JavaScript: whether the page has no script, frame, plug-in, event handler
+/// or refresh, and so asks for nothing more by itself.
+const STILL_JS: &str = r#"(() => {
+  if (document.querySelector('script, iframe, frame, object, embed, meta[http-equiv="refresh" i]')) return false;
+  for (const e of document.querySelectorAll('*'))
+    for (const a of e.attributes)
+      if (/^on/i.test(a.name)) return false;
+  return true;
+})()"#;
 
 /// JavaScript run in each rendered page: absolute URLs of every link,
 /// including Angular/React router links and hash routes.
@@ -3194,18 +3245,8 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     // Automatic (the default): the WebProbe build of Obscura when it is
     // installed (lighter than Chromium), and Chromium if it is not or its
     // crawl fails.
-    // Someone has the live view open (#1665): Obscura has no renderer and
-    // would give it no picture, so the automatic choice is Chromium then. It
-    // is too for a crawl whose every request must pass the
-    // [`Gate`]: Obscura does not hold stylesheets back for it.
-    let obscura = engine.is_empty()
-        && webprobe_support::paths::obscura()
-            .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()));
-    // A session kept in the browser's storage is put back by Chromium.
-    let stored = origin_of(start_url)
-        .is_some_and(|origin| crate::crawl_login::browser_store(shared, &origin).is_some());
-    let chromium_first =
-        crate::crawl_live::watched(shared) || stored || CrawlScope::of(shared, start_url).holds();
+    let obscura = obscura_may_crawl(&engine);
+    let chromium_first = needs_chromium(shared, start_url);
     if obscura
         && !chromium_first
         && let Ok(seen) = browser_crawl_with(shared, start_url, true)
@@ -3217,6 +3258,32 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
         return browser_crawl_with(shared, start_url, true);
     }
     crawled
+}
+
+/// Whether the automatic choice of an engine may be Obscura.
+fn obscura_may_crawl(engine: &str) -> bool {
+    engine.is_empty()
+        && webprobe_support::paths::obscura()
+            .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()))
+}
+
+/// Whether the automatic choice for `start_url` is Chromium also where there
+/// is Obscura. Someone has the live view open (#1665): Obscura has no renderer
+/// and would give it no picture. Every request must pass the [`Gate`]: Obscura
+/// does not hold stylesheets back for it. And a session kept in the browser's
+/// storage is put back by Chromium.
+fn needs_chromium(shared: &Arc<Shared>, start_url: &str) -> bool {
+    let stored = origin_of(start_url)
+        .is_some_and(|origin| crate::crawl_login::browser_store(shared, &origin).is_some());
+    crate::crawl_live::watched(shared) || stored || CrawlScope::of(shared, start_url).holds()
+}
+
+/// Whether the crawl of `start_url` begins in Obscura.
+pub(crate) fn starts_in_obscura(shared: &Arc<Shared>, start_url: &str) -> bool {
+    let config = crate::scan_config::run_config(shared);
+    let engine = config.lock().crawl.engine.clone();
+    engine.eq_ignore_ascii_case("obscura")
+        || obscura_may_crawl(&engine) && !needs_chromium(shared, start_url)
 }
 
 /// The session cookies a browser crawl of `start_url` begins with.
@@ -3520,6 +3587,7 @@ fn crawl_in<P: CrawlPage>(
     let run = |cdp: &mut Cdp| {
         cdp.ends_with = Some(shared.clone());
         cdp.redirects = obscura.then(|| redirects::Redirects::new(confine.clone()));
+        cdp.looks_for_still_pages = true;
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
         crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });

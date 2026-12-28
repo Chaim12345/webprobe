@@ -273,3 +273,107 @@ fn a_stop_ends_the_crawl_and_the_browser_against_live_browser() {
     assert!(!webprobe_support::util::process_exists(pid_then.unwrap()));
     assert_eq!(pid(&shared), None);
 }
+
+/// A site whose pages are its paths' own: `start` links to all of them.
+fn crawled_by_each_engine(
+    pages: &'static [(&'static str, &'static str)],
+) -> Vec<(&'static str, Duration, Vec<String>)> {
+    let engines = [
+        ("Chromium", webprobe_support::paths::chromium().is_ok()),
+        ("obscura", webprobe_support::paths::obscura().is_ok()),
+    ];
+    let page = move |first: &str| {
+        let path = first.split(' ').nth(1).unwrap_or("");
+        let links = || pages.iter().map(|(p, _)| format!("<a href='{p}'>{p}</a>"));
+        match pages.iter().find(|(p, _)| *p == path) {
+            Some((_, body)) => format!("<p>{path}</p>{body}"),
+            None if path == "/" => links().collect(),
+            None => String::new(),
+        }
+    };
+    let mut out = Vec::new();
+    for (engine, _) in engines.into_iter().filter(|(_, there)| *there) {
+        let shared = Shared::in_memory();
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .crawl
+            .engine = engine.into();
+        let (origin, log) = site(page);
+        let _browser = hold(&shared);
+        let began = Instant::now();
+        browser_crawl(&shared, &format!("{origin}/")).unwrap();
+        out.push((engine, began.elapsed(), log.lock().clone()));
+    }
+    out
+}
+
+/// What a page asks for some time after it has loaded is not missed.
+#[test]
+fn a_page_that_runs_something_is_waited_for() {
+    let pages = &[
+        (
+            "/script",
+            "<script>setTimeout(() => fetch('/late-script'), 300)</script>",
+        ),
+        (
+            "/handler",
+            "<img src='data:,' onerror=\"setTimeout(() => fetch('/late-handler'), 300)\">",
+        ),
+        ("/frame", "<iframe src='/framed'></iframe>"),
+        (
+            "/framed",
+            "<script>setTimeout(() => fetch('/late-framed'), 300)</script>",
+        ),
+        ("/plain", "<b>Nothing runs here.</b>"),
+    ];
+    for (engine, _, log) in crawled_by_each_engine(pages) {
+        for late in ["/late-script", "/late-handler", "/late-framed"] {
+            let asked = log.iter().any(|line| line.contains(late));
+            assert!(asked, "{engine}, {late}: {log:?}");
+        }
+    }
+}
+
+/// Each page used to take 600 ms at least.
+#[test]
+fn a_page_that_runs_nothing_is_not_waited_for() {
+    const PAGES: &[(&str, &str)] = &[
+        ("/a", ""),
+        ("/b", ""),
+        ("/c", ""),
+        ("/d", ""),
+        ("/e", ""),
+        ("/f", ""),
+        ("/g", ""),
+        ("/h", ""),
+        ("/i", ""),
+        ("/j", ""),
+        ("/k", ""),
+        ("/l", ""),
+        ("/m", ""),
+        ("/n", ""),
+        ("/o", ""),
+        ("/p", ""),
+        ("/q", ""),
+        ("/r", ""),
+        ("/s", ""),
+        ("/t", ""),
+        ("/u", ""),
+        ("/v", ""),
+        ("/w", ""),
+        ("/x", ""),
+    ];
+    for (engine, took, log) in crawled_by_each_engine(PAGES) {
+        for (path, _) in PAGES {
+            let asked = log
+                .iter()
+                .any(|line| line.starts_with(&format!("GET {path} ")));
+            assert!(asked, "{engine}, {path}: {log:?}");
+        }
+        let before = Duration::from_millis(600) * PAGES.len() as u32;
+        assert!(
+            took < before,
+            "{engine}: {took:?}, {before:?} is the old least"
+        );
+    }
+}

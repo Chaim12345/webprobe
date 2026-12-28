@@ -44,6 +44,9 @@ impl From<CdpError> for String {
 /// The DevTools socket.
 pub(crate) type Socket = tungstenite::WebSocket<std::net::TcpStream>;
 
+/// How long one read waits.
+pub(crate) const READ_SLICE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Open the DevTools WebSocket at `ws_url`. Reads on it return after a
 /// short slice, so the caller can check stop flags and deadlines.
 pub(crate) fn open(ws_url: &str) -> Result<Socket, CdpError> {
@@ -62,9 +65,7 @@ pub(crate) fn open(ws_url: &str) -> Result<Socket, CdpError> {
         tungstenite::client(ws_url, tcp).map_err(|e| CdpError::Handshake(e.to_string()))?;
     // Short poll slices from here on: the event loop checks stop flags
     // and deadlines between reads.
-    ws.get_ref()
-        .set_read_timeout(Some(std::time::Duration::from_millis(200)))
-        .ok();
+    ws.get_ref().set_read_timeout(Some(READ_SLICE)).ok();
     Ok(ws)
 }
 
