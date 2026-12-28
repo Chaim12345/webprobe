@@ -502,8 +502,28 @@ fn reflection_contexts(body: &str, marker: &str) -> Vec<u8> {
 /// is in a script, so every place is tried (#1816). A payload for one place
 /// proves nothing in another (`";alert(1)//` is harmless as text): with
 /// several, it has to come back in a place it was made for.
-pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
+pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(value: &str, send: F) -> Option<XssHit> {
+    run_xss_check_again(value, Again::default(), send)
+}
+
+/// How often a probe is sent again when the answer shows nothing of it. A
+/// request that saves a value and then prints what is saved can print the
+/// value of another request that was answered at the same time.
+#[derive(Clone, Copy, Default)]
+pub struct Again {
+    /// Each time a marker is looked for.
+    pub marker: usize,
+    /// For all the payloads together, once the marker was seen.
+    pub payloads: usize,
+}
+
+/// A payload is not sent more often than this in a row.
+const MAX_IN_A_ROW: usize = 3;
+
+/// [`run_xss_check`], with lost probes sent again.
+pub fn run_xss_check_again<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
+    mut again: Again,
     mut send: F,
 ) -> Option<XssHit> {
     let rnd = || {
@@ -525,7 +545,14 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
             marker.clone()
         };
         let Some(resp) = send(&probe) else { continue };
-        let body = body_of(&resp);
+        let mut body = body_of(&resp);
+        for _ in 0..again.marker {
+            if body.to_ascii_lowercase().contains(&marker) {
+                break;
+            }
+            let Some(resp) = send(&probe) else { break };
+            body = body_of(&resp);
+        }
         let mut contexts = reflection_contexts(&body, &marker);
         let other_case = contexts.is_empty();
         if other_case {
@@ -558,7 +585,18 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                 } else {
                     variant.clone()
                 };
-                let Some(r) = send(&v) else { continue };
+                let Some(mut r) = send(&v) else { continue };
+                // The letters of the payload pass every filter that let the
+                // marker through: without them this is another's answer, or
+                // the payload was refused.
+                for _ in 0..again.payloads.min(MAX_IN_A_ROW) {
+                    if body_of(&r).to_ascii_lowercase().contains(&m) {
+                        break;
+                    }
+                    again.payloads -= 1;
+                    let Some(next) = send(&v) else { break };
+                    r = next;
+                }
                 if !renders_as_markup(&r) {
                     continue;
                 }
@@ -622,6 +660,41 @@ mod tests {
         // text breakout uses Burp's real <script>/<ScRiPt>/onerror payloads.
         let t: Vec<&str> = xss_templates(19).iter().map(|x| x.signature).collect();
         assert_eq!(t, vec!["<script>", "<ScRiPt>", "onerror="]);
+    }
+
+    /// A form that saves the value and prints what is saved: three answers of
+    /// four show what another request saved in between.
+    #[test]
+    fn a_probe_that_another_request_overwrote_is_sent_again() {
+        let page = |v: &str| {
+            Some(
+                format!("HTTP/1.1 200 OK\r\n\r\n<html><body><p>{v}</p></body></html>").into_bytes(),
+            )
+        };
+        let run = |again: Again, keep: &dyn Fn(&str) -> String| {
+            let mut sent = 0;
+            let hit = run_xss_check_again("2026-01-01", again, |v| {
+                sent += 1;
+                page(&if sent % 4 == 0 {
+                    keep(v)
+                } else {
+                    "2026-01-01".into()
+                })
+            });
+            (hit.is_some(), sent)
+        };
+        let again = Again {
+            marker: 3,
+            payloads: 12,
+        };
+        let as_is = |v: &str| v.to_string();
+        assert!(run(again, &as_is).0);
+        assert!(!run(Again::default(), &as_is).0);
+        // An encoded value is no finding however often it is sent.
+        let encoded = |v: &str| v.replace('<', "&lt;").replace('>', "&gt;");
+        let (hit, encoded_sent) = run(again, &encoded);
+        assert!(!hit);
+        assert!(encoded_sent <= 2 * (4 + 12) + 12, "{encoded_sent}");
     }
 
     #[test]
