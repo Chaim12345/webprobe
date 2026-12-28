@@ -3004,7 +3004,8 @@ fn random_alnum(n: usize) -> String {
 
 /// The first response line that reads as an SQL statement (a SELECT, INSERT,
 /// UPDATE or DELETE keyword followed by FROM, INTO, SET or WHERE) and holds
-/// `value` after the keyword.
+/// `value` after the keyword. A value among the parameters listed behind the
+/// statement (SQLAlchemy, TypeORM and Doctrine print them) was bound.
 pub(crate) fn sql_statement_with(body: &str, value: &str) -> Option<String> {
     if value.is_empty() {
         return None;
@@ -3021,10 +3022,29 @@ pub(crate) fn sql_statement_with(body: &str, value: &str) -> Option<String> {
             .iter()
             .filter_map(|k| rest.find(k))
             .min()?;
-        rest[clause..]
+        before_bound_values(&rest[clause..])
             .contains(&lower_value)
             .then(|| line.trim().chars().take(300).collect())
     })
+}
+
+/// `statement`, in lower case, up to a list of the values bound to it:
+/// `[parameters: (`, `"parameters":[`, `with params [`, `bindings: [`.
+fn before_bound_values(statement: &str) -> &str {
+    let lists = |word: &str| {
+        statement.match_indices(word).find_map(|(at, _)| {
+            let own_word = !statement[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            let next = statement[at + word.len()..]
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\\'));
+            let list = next.starts_with('[') || next.starts_with(':') && !next.starts_with("::");
+            (own_word && list).then_some(at)
+        })
+    };
+    let end = ["parameters", "params", "bindings"]
+        .iter()
+        .filter_map(|word| lists(word))
+        .min();
+    &statement[..end.unwrap_or(statement.len())]
 }
 
 /// Boolean SQL injection, Burp's own payloads (burp.Zppj). Skipped (one
@@ -3693,5 +3713,26 @@ mod sql_statement_with_tests {
         assert!(sql_statement_with(bound, "1zqab").is_none());
         assert!(sql_statement_with("Please select 1zqab from the list", "1zqab").is_none());
         assert!(sql_statement_with("You searched for 1zqab", "1zqab").is_none());
+    }
+
+    #[test]
+    fn a_value_listed_as_bound_to_the_statement_is_not_part_of_it() {
+        for bound in [
+            // SQLAlchemy in a JSON string.
+            r#"{"message":"UNIQUE constraint failed: users.email\n[SQL: INSERT INTO users (username, email) VALUES (?, ?)]\n[parameters: ('1zqab', 'a')]"}"#,
+            // TypeORM.
+            r#"{"query":"INSERT INTO users(name) VALUES ($1)","parameters":["1zqab"]}"#,
+            // Doctrine.
+            r#"An exception occurred while executing 'INSERT INTO users (name) VALUES (?)' with params ["1zqab"]:"#,
+        ] {
+            assert!(sql_statement_with(bound, "1zqab").is_none(), "{bound}");
+        }
+        for literal in [
+            r#"{"message":"syntax error\n[SQL: SELECT id FROM pastes WHERE title = '1zqab' LIMIT ?]\n[parameters: (1, 0)]"}"#,
+            "SELECT id FROM jobs WHERE params::text = '1zqab'",
+            "INSERT INTO parameters (name) VALUES ('1zqab')",
+        ] {
+            assert!(sql_statement_with(literal, "1zqab").is_some(), "{literal}");
+        }
     }
 }
