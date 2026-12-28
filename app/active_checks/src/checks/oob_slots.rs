@@ -42,6 +42,9 @@ pub(super) fn slots_for(
         }
     }
     out.extend(xxe_collaborator::slots(points, config));
+    for (i, ip) in points.iter().enumerate() {
+        out.extend(xxe_in_value::slots(i, ip, config));
+    }
     // Collaborator everywhere (burp.Zc7h), host-level: one id per slot.
     if config.check_enabled("active.collaborator-everywhere") {
         out.extend(EVERYWHERE_SLOTS.iter().map(|s| format!("#host:ce:{s}")));

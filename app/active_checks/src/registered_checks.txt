@@ -40,6 +40,8 @@ active.llm-prompt-injection|per insertion point
 active.code-eval-echo|per insertion point
 active.json-markup-xss|per insertion point
 active.ssrf-in-band|per insertion point
+active.xxe-in-value|per insertion point
+active.xml-entity-expansion-in-value|per insertion point
 active.xss-stored|per insertion point
 active.link-manipulation-stored|per insertion point
 active.css-injection-stored|per insertion point

@@ -388,6 +388,8 @@ fn registry_order_is_pinned() {
             "active.code-eval-echo",
             "active.json-markup-xss",
             "active.ssrf-in-band",
+            "active.xxe-in-value",
+            "active.xml-entity-expansion-in-value",
         ]
     );
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.
