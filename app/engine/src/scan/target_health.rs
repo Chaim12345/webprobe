@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use crate::net::{HistEntry, Shared};
@@ -66,12 +67,32 @@ pub(super) struct TargetHealth {
     answered: Mutex<HashSet<Origin>>,
 }
 
-/// Whether an answer that took `took` says that the server has more to do
-/// than the requests in flight, `at_once` of them, each as much work as the
-/// gauge.
-fn late(took: Duration, best: Duration, at_once: usize) -> bool {
+/// How long the gauge may take, which took `best`, before the server has more
+/// to do than the requests in flight, `at_once` of them, each as much work as
+/// the gauge.
+fn patience(best: Duration, at_once: usize) -> Duration {
     let in_flight = best.saturating_mul(u32::try_from(at_once).unwrap_or(u32::MAX));
-    took > in_flight.clamp(LATE_AT_LEAST, LATE_AT_MOST)
+    in_flight.clamp(LATE_AT_LEAST, LATE_AT_MOST)
+}
+
+/// How long `page` takes. From `patience` on, the pool is held until the
+/// answer is here: a server that is far behind takes longer to answer than it
+/// takes the scan to fill it up.
+fn look(shared: &Shared, page: &HistEntry, patience: Duration) -> Option<Duration> {
+    let pool = crate::resource_pool::run_pool_state(shared);
+    let (answered, waiting) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let mut wait = patience;
+            while waiting.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+                pool.hold(LOOK_AGAIN * 2);
+                wait = LOOK_AGAIN;
+            }
+        });
+        let took = crate::crawl_login::answer_time(shared, page);
+        drop(answered);
+        took
+    })
 }
 
 impl TargetHealth {
@@ -113,14 +134,27 @@ impl TargetHealth {
         }
     }
 
-    /// Before an item is attacked: how long its page takes.
+    /// Before an item is attacked: how long its page takes. Other items are
+    /// attacked meanwhile, so a page is slower than the gauge only when it is
+    /// so again right after it.
     pub(super) fn learn(&self, shared: &Shared, e: &HistEntry) {
-        if e.method == "GET"
-            && let Some(took) = crate::crawl_login::answer_time(shared, e)
-            && took <= GAUGE_AT_MOST
-        {
-            self.gauge(e, took);
+        let time = |page: &HistEntry| {
+            crate::crawl_login::answer_time(shared, page).filter(|took| *took <= GAUGE_AT_MOST)
+        };
+        if e.method != "GET" {
+            return;
         }
+        let Some(took) = time(e) else { return };
+        let gauge = self.gauges.lock().get(&origin(e)).cloned();
+        let took = match gauge {
+            None => took,
+            Some(g) if took <= g.best => return,
+            Some(g) => match (time(&g.page), time(e)) {
+                (Some(now), Some(again)) if took.min(again) > now * 2 => took.min(again),
+                _ => return,
+            },
+        };
+        self.gauge(e, took);
     }
 
     fn gauge(&self, e: &HistEntry, took: Duration) {
@@ -143,10 +177,11 @@ impl TargetHealth {
             return;
         };
         let at_once = crate::resource_pool::run_concurrency(shared);
-        let Some(took) = crate::crawl_login::answer_time(shared, &page) else {
+        let patience = patience(best, at_once);
+        let Some(took) = look(shared, &page, patience) else {
             return;
         };
-        if !late(took, best, at_once) {
+        if took <= patience {
             if let Some(g) = self.gauges.lock().get_mut(&at) {
                 g.best = g.best.min(took);
             }
@@ -168,7 +203,7 @@ impl TargetHealth {
                 return;
             }
             pool.hold(LOOK_AGAIN * 2);
-            match crate::crawl_login::answer_time(shared, &page) {
+            match look(shared, &page, LOOK_AGAIN) {
                 Some(took) if took > (best * 3).max(LATE_AT_LEAST / 4) => {}
                 _ => return,
             }
@@ -252,10 +287,8 @@ mod tests {
     fn a_page_is_late_when_the_requests_in_flight_do_not_explain_it() {
         let ms = Duration::from_millis;
         // A page of 20 ms behind a hundred others like it.
-        assert!(!late(ms(1_900), ms(20), 100));
-        assert!(late(ms(2_100), ms(20), 100));
-        assert!(late(ms(3_100), ms(200), 100));
-        assert!(!late(ms(300), ms(1), 10));
-        assert!(late(ms(1_200), ms(1), 10));
+        assert_eq!(patience(ms(20), 100), ms(2_000));
+        assert_eq!(patience(ms(200), 100), LATE_AT_MOST);
+        assert_eq!(patience(ms(1), 10), LATE_AT_LEAST);
     }
 }
