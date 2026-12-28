@@ -110,7 +110,7 @@ pub use tables::*;
 pub use time_checks::*;
 pub use tls_protocol_checks::*;
 pub use upload_checks::*;
-pub use xxe_in_value::*;
+pub use xxe_in_value::{ExpansionInValue, XxeInValue};
 
 /// The table [`webprobe_engine_base::scan::register_active_checks`] takes.
 static CHECKS: ActiveChecks = ActiveChecks {
