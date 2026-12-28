@@ -1087,9 +1087,10 @@ fn openapi(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 
 /// Unencrypted communications (Burp KB): the response was served over plain
 /// HTTP, so all of it is interceptable. Burp raises this once per host,
-/// against the root path.
+/// against the root path. An answer that only sends the browser on to HTTPS
+/// is what a site should give here, and is no issue.
 fn unencrypted(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    if !cx.e.https {
+    if !cx.e.https && !leads_to_https(cx) {
         let mut i = mk_check(
             CH_CLEARTEXT,
             cx.e,
@@ -1098,6 +1099,29 @@ fn unencrypted(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         i.path = "/".into();
         v.push(i);
     }
+}
+
+/// Whether the answer is a redirect to an `https:` address, by its status and
+/// `Location` or by a `<meta http-equiv="refresh">` tag.
+fn leads_to_https(cx: &PassiveCtx) -> bool {
+    let secure = |url: &str| {
+        url.trim()
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    };
+    if cx.p.status.starts_with('3')
+        && util::get_header(&cx.p.headers, "Location").is_some_and(|l| secure(&l))
+    {
+        return true;
+    }
+    static REFRESH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"\burl\s*=\s*["']?\s*https://"#).expect("a fixed pattern")
+    });
+    cx.html
+        && cx.low.split("<meta").skip(1).any(|rest| {
+            let tag = rest.split('>').next().unwrap_or("");
+            tag.contains("http-equiv") && tag.contains("refresh") && REFRESH.is_match(tag)
+        })
 }
 
 /// Frameable response (burp.Zm7y.ZL, issue burp.Zpe_: info / firm): a GET
@@ -1600,14 +1624,21 @@ fn directory_listing(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         return;
     }
     let low = &cx.low;
-    if cx.html
-        && (low.contains("<title>index of")
+    // Apache's column headings, which sort the index; they stay when the page
+    // has a title and a heading of its own.
+    let sorts = |column: &str| low.contains(&format!("href=\"?c={column};o="));
+    // What the Windows `dir` command prints.
+    let dir_command = low.contains("volume serial number is ") && low.contains("directory of ");
+    if dir_command
+        || cx.html
+            && (low.contains("<title>index of")
             || low.contains("<h1>index of")
             || low.contains("directory listing for")
             // Express (serve-index), Jetty and IIS.
             || low.contains("<title>listing directory ")
             || low.contains("<title>directory: /")
-            || low.contains("[to parent directory]"))
+            || low.contains("[to parent directory]")
+            || (sorts("n") && sorts("m")))
     {
         v.push(mk_check(
             CH_DIR_LISTING,
@@ -1806,6 +1837,54 @@ mod tests {
             &format!("{HTML}Content-Security-Policy: {csp}\r\n"),
             "<html><body>hi</body></html>",
         )
+    }
+
+    #[test]
+    fn a_plain_answer_that_leads_to_https_is_no_cleartext_issue() {
+        let count = |status: &str, headers: &str, body: &str| {
+            let mut e = ex("/", false, headers, body);
+            let raw = String::from_utf8(e.resp_raw.as_ref().unwrap().to_vec()).unwrap();
+            e.resp_raw = Some(raw.replacen("200 OK", status, 1).into_bytes().into());
+            e.status = status[..3].into();
+            only(&e, CH_CLEARTEXT).len()
+        };
+        let moved = "301 Moved Permanently";
+        assert_eq!(count(moved, "Location: https://example.com/\r\n", ""), 0);
+        assert_eq!(count(moved, "Location: HTTPS://example.com/\r\n", ""), 0);
+        assert_eq!(count(moved, "Location: http://example.com/a\r\n", ""), 1);
+        assert_eq!(count(moved, "Location: /login\r\n", ""), 1);
+        // Not a redirect: the page itself was served in clear text.
+        assert_eq!(
+            count("200 OK", "Location: https://example.com/\r\n", "x"),
+            1
+        );
+        let refresh = |url: &str| {
+            format!(
+                "<html><head><meta http-equiv=\"Refresh\" content=\"0; URL='{url}'\"></head></html>"
+            )
+        };
+        assert_eq!(count("200 OK", HTML, &refresh("https://example.com/")), 0);
+        assert_eq!(count("200 OK", HTML, &refresh("http://example.com/")), 1);
+        let link = "<html><meta name=\"a\" content=\"b\"><a href=\"/?url=https://a\">x</a></html>";
+        assert_eq!(count("200 OK", HTML, link), 1);
+    }
+
+    #[test]
+    fn a_directory_listing_is_known_without_its_usual_title() {
+        let apache = "<html><title>Our files</title><table><tr><th><a href=\"?C=N;O=D\">Name</a></th><th><a href=\"?C=M;O=A\">Last modified</a></th></tr></table></html>";
+        assert_eq!(
+            only(&ex("/f/", true, HTML, apache), CH_DIR_LISTING).len(),
+            1
+        );
+        let dir = " Volume in drive C has no label.\r\n Volume Serial Number is 1A2B-3C4D\r\n\r\n Directory of C:\\inetpub\r\n";
+        let text = "Content-Type: text/plain\r\n";
+        assert_eq!(only(&ex("/d", true, text, dir), CH_DIR_LISTING).len(), 1);
+        for page in [
+            "<html><a href=\"?C=N;O=D\">Name</a></html>",
+            "<html>The directory of our members</html>",
+        ] {
+            assert!(only(&ex("/p", true, HTML, page), CH_DIR_LISTING).is_empty());
+        }
     }
 
     #[test]
