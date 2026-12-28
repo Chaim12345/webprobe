@@ -299,6 +299,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "id": int_prop("held item id; omit to release all"),
                     "drop": bool_prop("drop instead of forwarding"),
                     "edited": str_prop("replacement message bytes"),
+                    "hold_response": bool_prop("with the id of a held request: hold its response too, whatever the response interception rules say"),
                 }),
                 &[],
             ),
@@ -1504,13 +1505,24 @@ fn intercept_list(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
                 InterceptKind::Response { .. } => "response",
                 InterceptKind::WebSocket { .. } => "websocket",
             };
+            // A held response names its request; a request's own bytes do.
+            let (method, url) = match item.kind {
+                InterceptKind::Request { https } => {
+                    let parts = webprobe_support::util::parse_http(&item.bytes);
+                    let service =
+                        webprobe_support::ext::HttpService::new(&item.host, item.port, https);
+                    let path = crate::net::path_of(&parts);
+                    (parts.method.clone(), service.origin() + &path)
+                }
+                _ => (item.method.clone(), item.url.clone()),
+            };
             json!({
                 "id": item.id,
                 "host": item.host,
                 "port": item.port,
                 "kind": kind,
-                "method": item.method,
-                "url": item.url,
+                "method": method,
+                "url": url,
                 "ts": item.ts,
                 "bytes": item.bytes.len(),
             })
@@ -1524,6 +1536,12 @@ fn intercept_release(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let edited = as_str(args.get("edited")).map(str::to_string);
     match as_u64(args.get("id")) {
         Some(id) => {
+            let hold_response = args.get("hold_response").and_then(Value::as_bool);
+            if hold_response == Some(true)
+                && !crate::net::hold_response_to(ctx.shared.as_ref(), id, true)
+            {
+                return ToolOutcome::err(format!("intercept item {id} is not a held request"));
+            }
             let released = crate::net::intercept_release(ctx.shared.as_ref(), id, drop, edited);
             if released {
                 ToolOutcome::ok(json!({"id": id, "released": 1, "dropped": drop}).to_string())

@@ -986,6 +986,18 @@ fn json_body(params: &[(String, String)]) -> String {
     format!("{{{}}}", members.join(","))
 }
 
+/// A multipart boundary as Burp makes it: WebKit's prefix and 16 random
+/// characters.
+pub(crate) fn form_boundary() -> String {
+    use rand::{Rng, distributions::Alphanumeric};
+    let tail: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(16)
+        .map(char::from)
+        .collect();
+    format!("----WebKitFormBoundary{tail}")
+}
+
 /// Burp's "Change body encoding": the parameters of a urlencoded, multipart
 /// or JSON-object body written in the encoding `to`, with Content-Type and
 /// Content-Length to match. A JSON value that is not a string keeps its JSON
@@ -1966,7 +1978,7 @@ const ENGAGEMENT_MENU: &[MenuEntry] = &[
     ),
 ];
 
-const ENCODING_MENU: &[MenuEntry] = &[
+pub(crate) const ENCODING_MENU: &[MenuEntry] = &[
     Item(
         "Form URL-encoded",
         RepAction::BodyEncoding(BodyEncoding::Form),
@@ -1984,7 +1996,7 @@ const ENCODING_MENU: &[MenuEntry] = &[
     ),
 ];
 
-const CONVERT_BODY_MENU: &[MenuEntry] = &[
+pub(crate) const CONVERT_BODY_MENU: &[MenuEntry] = &[
     Item(
         "URL-encoded form",
         RepAction::ConvertBody(BodyFormat::Form),
@@ -2002,7 +2014,7 @@ const CONVERT_BODY_MENU: &[MenuEntry] = &[
     ),
 ];
 
-const CONVERT_MENU: &[MenuEntry] = &[
+pub(crate) const CONVERT_MENU: &[MenuEntry] = &[
     Sub(
         "URL",
         &[
@@ -2064,7 +2076,7 @@ pub fn request_menu(
     ui.spacing_mut().button_padding.y = 4.0;
     let out = menu_rows(
         ui,
-        st,
+        &mut st.url_encode_live,
         REQUEST_MENU,
         has_selection,
         has_response,
@@ -2087,9 +2099,9 @@ pub fn request_menu(
     out
 }
 
-fn menu_rows(
+pub(crate) fn menu_rows(
     ui: &mut Ui,
-    st: &mut State,
+    url_encode_live: &mut bool,
     entries: &[MenuEntry],
     has_selection: bool,
     has_response: bool,
@@ -2123,9 +2135,14 @@ fn menu_rows(
                         .all(|r| matches!(r, Item(_, _, Needs::Response)));
                 if !empty {
                     ui.menu_button(text(label), |ui| {
-                        if let Some(a) =
-                            menu_rows(ui, st, rows, has_selection, has_response, collaborator)
-                        {
+                        if let Some(a) = menu_rows(
+                            ui,
+                            url_encode_live,
+                            rows,
+                            has_selection,
+                            has_response,
+                            collaborator,
+                        ) {
                             out = Some(a);
                         }
                     });
@@ -2142,7 +2159,7 @@ fn menu_rows(
             },
             UrlEncodeSwitch => {
                 if ui
-                    .checkbox(&mut st.url_encode_live, text("URL-encode as you type"))
+                    .checkbox(url_encode_live, text("URL-encode as you type"))
                     .clicked()
                 {
                     ui.close();
@@ -3090,16 +3107,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::BodyEncoding(to) => {
-            // Burp-style boundary: WebKit prefix and 16 random characters.
-            let boundary = {
-                use rand::{Rng, distributions::Alphanumeric};
-                let tail: String = rand::thread_rng()
-                    .sample_iter(&Alphanumeric)
-                    .take(16)
-                    .map(char::from)
-                    .collect();
-                format!("----WebKitFormBoundary{tail}")
-            };
+            let boundary = form_boundary();
             let mut reps = app.shared.repeaters.lock();
             let Some(i) = selected(app.repeater.sel, reps.len()) else {
                 return true;
@@ -3544,13 +3552,15 @@ fn row_fill(ui: &Ui, n: usize, selected: bool) {
 }
 
 /// The intercepted-messages table over `ids`, the held messages in queue
-/// order; clicking a row selects it.
+/// order; clicking a row selects it. `menu` draws the selected message's part
+/// of the row menu.
 pub fn intercept_table(
     ui: &mut Ui,
     shared: &net::Shared,
     st: &mut State,
     ids: &[u64],
     height: f32,
+    menu: &mut dyn FnMut(&mut Ui),
 ) {
     use crate::table;
     let cols: Vec<table::Column> = INTERCEPT_COLUMNS
@@ -3620,10 +3630,17 @@ pub fn intercept_table(
                     .response
                     .interact(egui::Sense::click());
                 row_a11y(&resp, sel, &view, &cells);
-                resp.context_menu(table::copy_menu);
-                if resp.clicked() {
+                // The menu is the selected message's, so a right click selects.
+                if resp.clicked() || resp.secondary_clicked() {
                     *selected = Some(id);
                 }
+                resp.context_menu(|ui| {
+                    if sel {
+                        menu(ui);
+                        ui.separator();
+                    }
+                    table::copy_menu(ui);
+                });
             },
         );
     });
@@ -5928,7 +5945,7 @@ mod tests {
         let mut texts = Vec::new();
         for _ in 0..3 {
             texts = frame(&ctx, vec![], |ui| {
-                intercept_table(ui, &shared, &mut st, &ids, 140.0)
+                intercept_table(ui, &shared, &mut st, &ids, 140.0, &mut |_| {})
             });
         }
         let urls = texts
@@ -5940,13 +5957,13 @@ mod tests {
         // The cells sit under their header.
         let row = find(&texts, "http://a.test/p3");
         click(&ctx, row, |ui| {
-            intercept_table(ui, &shared, &mut st, &ids, 140.0)
+            intercept_table(ui, &shared, &mut st, &ids, 140.0, &mut |_| {})
         });
         assert_eq!(st.intercept_sel, Some(3));
         // The options menu's columns are the table's.
         st.intercept_cols.hidden[3] = true;
         let texts = frame(&ctx, vec![], |ui| {
-            intercept_table(ui, &shared, &mut st, &ids, 140.0)
+            intercept_table(ui, &shared, &mut st, &ids, 140.0, &mut |_| {})
         });
         find(&texts, "Host");
         find(&texts, "a.test");

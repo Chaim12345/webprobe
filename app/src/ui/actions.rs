@@ -15,6 +15,16 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         // selected history item.
         "send_to_repeater" if app.tab == Tab::Repeater => repeater_tab_to_new_tab(app),
         "send_to_intruder" if app.tab == Tab::Repeater => repeater_tab_to_intruder(app),
+        // On Proxy > Intercept, the held request.
+        "send_to_repeater" if super::held_menu::on_screen(app) => {
+            super::held_menu::send_to(app, "repeater");
+        }
+        "send_to_intruder" if super::held_menu::on_screen(app) => {
+            super::held_menu::send_to(app, "intruder");
+        }
+        "send_to_organizer" if super::held_menu::on_screen(app) => {
+            super::held_menu::send_to(app, "organizer");
+        }
         "send_to_repeater" => {
             if app.hist.sel.is_none() {
                 feedback::toast(feedback::Level::Warn, "Select a history entry first");

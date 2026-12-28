@@ -29,7 +29,7 @@ pub fn incoming_request(shared: &Shared, req: Vec<u8>) -> Vec<u8> {
 
 /// Whether the interception rules select this request for `service`.
 /// `body_follows`: it has a body that is not in `req`.
-fn rules_select(
+pub(super) fn rules_select(
     shared: &Shared,
     req: &[u8],
     service: &webprobe_support::ext::HttpService,
@@ -40,12 +40,7 @@ fn rules_select(
     }
     let parts = util::parse_http(req);
     let head = parts.head_len.min(req.len());
-    let url = history_host(&HistEntry {
-        host: service.host.clone(),
-        port: service.port,
-        https: service.secure,
-        ..Default::default()
-    }) + &path_of(&parts);
+    let url = request_origin(service) + &path_of(&parts);
     let facts = webprobe_support::intercept_rules::Facts {
         in_scope: in_scope(shared, &url),
         domain: service.host.clone(),
@@ -98,14 +93,16 @@ pub fn hold_request(
     let (host, port, https) = (&service.host, service.port, service.secure);
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
     let id = shared.next_queue_item_id();
-    shared.intercept.queue.lock().push(InterceptItem::new(
+    let item = InterceptItem::new(
         id,
         host,
         port,
         req.clone(),
         tx,
         InterceptKind::Request { https },
-    ));
+    );
+    let hold_response = Arc::clone(&item.hold_response);
+    shared.intercept.queue.lock().push(item);
     shared.wake();
     match intercept_wait(shared, id, &rx, alive) {
         Some(bytes) => {
@@ -121,6 +118,7 @@ pub fn hold_request(
                 ReqState {
                     edited: changed,
                     held: true,
+                    hold_response: hold_response.load(Ordering::SeqCst),
                 },
             )
         }
@@ -129,16 +127,17 @@ pub fn hold_request(
             (
                 None,
                 ReqState {
-                    edited: false,
                     held: true,
+                    ..Default::default()
                 },
             )
         }
     }
 }
 
-/// Hold a response that an extension `decided` to hold or, without its word,
-/// the response interception rules select: the user forwards (possibly edited)
+/// Hold a response that the user asked for as its request was held, that an
+/// extension `decided` to hold or, without its word, that the response
+/// interception rules select: the user forwards (possibly edited)
 /// or drops it. `alive` is the client connection's liveness, as for
 /// [`hold_request`].
 #[expect(
@@ -164,7 +163,7 @@ pub fn intercept_response(
         let rules = shared.intercept.response_rules.lock().clone();
         rules.hold(shared, &resp, host, method, url, st)
     };
-    if !decided.unwrap_or_else(selected) {
+    if !st.hold_response && !decided.unwrap_or_else(selected) {
         return Some(resp);
     }
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
@@ -205,6 +204,78 @@ pub fn intercept_response(
             None
         }
     }
+}
+
+/// "Do intercept > Response to this request" for the held request `id`.
+/// False when no such request is held.
+pub fn hold_response_to(shared: &Shared, id: u64, on: bool) -> bool {
+    let queue = shared.intercept.queue.lock();
+    let held =
+        (queue.iter()).find(|i| i.id == id && matches!(i.kind, InterceptKind::Request { .. }));
+    let Some(item) = held else {
+        return false;
+    };
+    item.hold_response.store(on, Ordering::SeqCst);
+    true
+}
+
+/// What "Don't intercept requests" of a held request leaves out from now on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaveOut {
+    Host,
+    FileExtension,
+    Directory,
+}
+
+/// The interception rule that leaves out the requests which are like `raw`,
+/// sent to `service`, in the way `like` says. None for the file extension of
+/// a request that has none.
+pub fn leave_out_rule(
+    service: &webprobe_support::ext::HttpService,
+    raw: &[u8],
+    like: LeaveOut,
+) -> Option<webprobe_support::intercept_rules::InterceptRule> {
+    use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator, extension_of};
+    let path = path_of(&util::parse_http(raw));
+    let (kind, condition) = match like {
+        LeaveOut::Host => (
+            Kind::DomainName,
+            format!("^{}$", regex::escape(&service.host)),
+        ),
+        LeaveOut::FileExtension => {
+            let extension = extension_of(&path);
+            if extension.is_empty() {
+                return None;
+            }
+            (
+                Kind::FileExtension,
+                format!("^{}$", regex::escape(&extension)),
+            )
+        }
+        LeaveOut::Directory => {
+            let path = path.split(['?', '#']).next().unwrap_or_default();
+            let directory = &path[..path.rfind('/').map_or(0, |at| at + 1)];
+            let url = request_origin(service) + directory;
+            (Kind::Url, format!("^{}", regex::escape(&url)))
+        }
+    };
+    Some(InterceptRule {
+        enabled: true,
+        operator: Operator::And,
+        kind,
+        negate: true,
+        condition,
+    })
+}
+
+/// The scheme, host and port of a request as the interception rules see them.
+fn request_origin(service: &webprobe_support::ext::HttpService) -> String {
+    history_host(&HistEntry {
+        host: service.host.clone(),
+        port: service.port,
+        https: service.secure,
+        ..Default::default()
+    })
 }
 
 /// Turn interception on or off. Off releases every held message unchanged

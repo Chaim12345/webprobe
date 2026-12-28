@@ -13,8 +13,8 @@ fn response_rules_follow_burps_defaults() {
     let hold = |r: &CompiledResponseInterceptRules, ct: &str, status: &str, held: bool| {
         let resp = format!("HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\n\r\nHello World");
         let st = ReqState {
-            edited: false,
             held,
+            ..Default::default()
         };
         r.hold(&shared, resp.as_bytes(), "app.test", "GET", url, st)
     };
@@ -481,4 +481,104 @@ fn older_incoming_request_edits_load_with_the_new_defaults() {
     assert!(!old.strip_proxy_headers && old.unpack_requests);
     assert!(old.intercept_requests && old.update_request_length && old.update_response_length);
     assert!(!old.fix_request_newlines);
+}
+
+/// "Do intercept > Response to this request": the one response is held though
+/// no response rule asks for it, and the next one is not.
+#[test]
+fn the_response_to_a_held_request_is_held_when_the_user_asked() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let req = b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec();
+    let held = |ask: bool| {
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| intercept_request(&shared, req.clone(), 80, false).1);
+            let t0 = std::time::Instant::now();
+            let id = loop {
+                if let Some(i) = shared.intercept.queue.lock().first() {
+                    break i.id;
+                }
+                assert!(t0.elapsed() < Duration::from_secs(10), "no request held");
+                std::thread::yield_now();
+            };
+            assert!(hold_response_to(&shared, id, true));
+            assert!(hold_response_to(&shared, id, ask));
+            assert!(!hold_response_to(&shared, id + 1, true), "not held");
+            assert!(intercept_release(&shared, id, false, None));
+            worker.join().unwrap()
+        })
+    };
+    let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
+    let answer = |st: ReqState| {
+        let url = "http://h.test/a";
+        let mut asked = false;
+        let out = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let resp = resp.clone();
+                let alive = || true;
+                intercept_response(
+                    &shared, resp, "h.test", 80, false, "GET", url, st, None, &alive,
+                )
+            });
+            while !worker.is_finished() {
+                asked |= intercept_release_all(&shared, false) > 0;
+                std::thread::yield_now();
+            }
+            worker.join().unwrap()
+        });
+        assert_eq!(out.as_ref(), Some(&resp));
+        asked
+    };
+    assert!(answer(held(true)), "the user asked for it");
+    assert!(!answer(held(false)), "asked for and taken back");
+}
+
+/// "Don't intercept requests": each rule leaves out the requests like the
+/// held one and no other.
+#[test]
+fn leaving_out_requests_like_a_held_one_adds_a_rule_that_does_it() {
+    let service = webprobe_support::ext::HttpService::new("a.test", 8443, true);
+    let request = |host: &str, path: &str| {
+        format!("GET {path} HTTP/1.1\r\nHost: {host}:8443\r\n\r\n").into_bytes()
+    };
+    let shown = request("a.test", "/app/(x)/list.php?file=/etc/a.txt");
+    let intercepted = |rule: &webprobe_support::intercept_rules::InterceptRule, host, path| {
+        let shared = Shared::in_memory();
+        shared.intercept.rules.lock().push(rule.clone());
+        let to = webprobe_support::ext::HttpService::new(host, 8443, true);
+        intercept::rules_select(&shared, &request(host, path), &to, false)
+    };
+    for (like, out, kept) in [
+        (
+            LeaveOut::Host,
+            [("a.test", "/"), ("a.test", "/other")],
+            [("aXtest", "/"), ("www.a.test", "/")],
+        ),
+        (
+            LeaveOut::FileExtension,
+            [("a.test", "/x.php"), ("b.test", "/y.PHP?a=1")],
+            [("a.test", "/x.php5"), ("a.test", "/x?f=.php")],
+        ),
+        (
+            LeaveOut::Directory,
+            [
+                ("a.test", "/app/(x)/list.php"),
+                ("a.test", "/app/(x)/sub/a"),
+            ],
+            [("a.test", "/app/x/list"), ("b.test", "/app/(x)/list.php")],
+        ),
+    ] {
+        let rule = leave_out_rule(&service, &shown, like).unwrap();
+        for (host, path) in out {
+            assert!(!intercepted(&rule, host, path), "{rule:?} {host}{path}");
+        }
+        for (host, path) in kept {
+            assert!(intercepted(&rule, host, path), "{rule:?} {host}{path}");
+        }
+    }
+    let plain = request("a.test", "/list");
+    assert_eq!(
+        leave_out_rule(&service, &plain, LeaveOut::FileExtension),
+        None
+    );
 }
