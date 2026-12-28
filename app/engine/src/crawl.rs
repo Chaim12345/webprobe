@@ -3093,30 +3093,44 @@ fn eval_json<T: serde::de::DeserializeOwned>(cdp: &mut Cdp, js: &str) -> Option<
     serde_json::from_str(v.pointer("/result/value")?.as_str()?).ok()
 }
 
-/// Fill in what Obscura's DevTools events leave out (the request headers
-/// and POST body) from the requests the proxy forwarded, matching method and
-/// URL in order; each forwarded request is used once. A request DevTools
-/// already reported a body for keeps it.
+/// Fill in what Obscura's DevTools events leave out (the request headers, the
+/// POST body and the raw answer) from the requests the proxy forwarded,
+/// matching method, URL and a reported body in order; each forwarded request
+/// is used once. A request DevTools already reported a body for keeps it.
 fn fill_from_proxy(
     seen: &mut [crate::crawl::SeenRequest],
-    forwarded: &[crate::crawl_confine::Forwarded],
+    mut forwarded: Vec<crate::crawl_confine::Forwarded>,
 ) {
-    let mut used = vec![false; forwarded.len()];
+    let mut at: std::collections::HashMap<String, VecDeque<usize>> = Default::default();
+    let key = |method: &str, url: &str| format!("{} {url}", method.to_ascii_uppercase());
+    for (i, f) in forwarded.iter().enumerate() {
+        at.entry(key(&f.method, &f.url)).or_default().push_back(i);
+    }
     for r in seen.iter_mut() {
-        let Some(i) = (0..forwarded.len()).find(|&i| {
-            !used[i]
-                && forwarded[i].method.eq_ignore_ascii_case(&r.method)
-                && forwarded[i].url == r.url
-        }) else {
+        let Some(waiting) = at.get_mut(&key(&r.method, &r.url)) else {
             continue;
         };
-        used[i] = true;
-        let f = &forwarded[i];
+        let same = |i: &usize| (r.body.as_ref()).is_some_and(|body| *body == forwarded[*i].body);
+        let nearest = waiting.iter().position(same);
+        // Not the answer to a request with another body.
+        let its_own = r.body.is_none() || nearest.is_some();
+        let Some(i) = waiting.remove(nearest.unwrap_or(0)) else {
+            continue;
+        };
+        let f = &mut forwarded[i];
+        if r.resp_head.is_none()
+            && its_own
+            && let Some(answer) = f.answer.take()
+        {
+            let head = util::parse_http(&answer).head_len.min(answer.len());
+            r.resp_head = Some(String::from_utf8_lossy(&answer[..head]).into_owned());
+            r.resp_body = Some(answer[head..].to_vec());
+        }
         if r.body.is_none() && !f.body.is_empty() {
             r.body = Some(f.body.clone());
         }
         // The headers the browser actually sent, in its order.
-        let mut headers = f.headers.clone();
+        let mut headers = std::mem::take(&mut f.headers);
         for (k, v) in &r.headers {
             if !crate::crawl_confine::hop_header(k)
                 && !headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(k))
@@ -4069,7 +4083,15 @@ fn crawl_in<P: CrawlPage>(
             return Err(format!("the target was not reached: {why}"));
         }
         if obscura && let Ok(seen) = &mut result {
-            fill_from_proxy(seen, &confine.forwarded());
+            fill_from_proxy(seen, confine.take_forwarded());
+            if confine.left_answers_out() {
+                shared.event(
+                    webprobe_support::diagnostics::Level::Warn,
+                    "crawl.browser.answers_limit",
+                    "Browser crawl: the responses took more than 64 MB; the items after that have none and get no passive checks",
+                    &[],
+                );
+            }
         }
         result
     })
@@ -6540,16 +6562,23 @@ mod confine_fill_tests {
             mk("POST", "http://t/y", Some("kept")),
             mk("GET", "http://t/x", None),
         ];
-        let fwd = |b: &str| crate::crawl_confine::Forwarded {
+        let fwd = |path: &str, b: &str| crate::crawl_confine::Forwarded {
             method: "POST".into(),
-            url: "http://t/x".into(),
+            url: format!("http://t{path}"),
             headers: vec![(
                 "Content-Type".into(),
                 "application/x-www-form-urlencoded".into(),
             )],
             body: b.into(),
+            answer: Some(format!("HTTP/1.1 200 OK\r\nX: {b}\r\n\r\nto {b}").into_bytes()),
         };
-        fill_from_proxy(&mut seen, &[fwd("one"), fwd("two")]);
+        let forwarded = [
+            ("/x", "one"),
+            ("/x", "two"),
+            ("/y", "other"),
+            ("/y", "kept"),
+        ];
+        fill_from_proxy(&mut seen, forwarded.map(|(path, b)| fwd(path, b)).to_vec());
         let bodies: Vec<_> = seen.iter().map(|r| r.body.clone()).collect();
         assert_eq!(
             bodies,
@@ -6560,6 +6589,12 @@ mod confine_fill_tests {
                 None
             ]
         );
+        let answers: Vec<_> = (seen.iter())
+            .map(|r| (r.resp_head.as_deref(), r.resp_body.as_deref()))
+            .collect();
+        assert_eq!(answers[1].0, Some("HTTP/1.1 200 OK\r\nX: two\r\n\r\n"));
+        assert_eq!(answers[2].1, Some(b"to kept".as_slice()));
+        assert_eq!(answers[3], (None, None));
         assert_eq!(
             seen[0].headers,
             [(

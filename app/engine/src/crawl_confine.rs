@@ -13,7 +13,8 @@
 //! 403. Obscura reports no POST bodies over DevTools and does not route
 //! stylesheets through `Fetch` interception
 //! (docs/parity/2026-11-24-obscura-evaluation.md, re-measured on 0.2.9), so
-//! the bodies the proxy forwards fill in the ones DevTools left out.
+//! the bodies the proxy forwards fill in the ones DevTools left out. It
+//! reports no raw answers either: those the proxy got are the crawl's.
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
@@ -40,6 +41,10 @@ const TLS_HANDSHAKE: u8 = 0x16;
 
 /// Most forwarded requests one crawl remembers.
 const MAX_FORWARDED: usize = 20_000;
+/// Most bytes of answers one crawl remembers, and of one that is a picture, a
+/// font or the like: these are read for little but their head.
+const MAX_ANSWERS: usize = 64 * 1024 * 1024;
+const MAX_MEDIA: usize = 64 * 1024;
 
 /// A request the proxy forwarded: method, absolute URL, the end-to-end
 /// headers as sent, body.
@@ -49,6 +54,8 @@ pub struct Forwarded {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// The answer as a scan reads it, unless an equal request had the same.
+    pub answer: Option<Vec<u8>>,
 }
 
 /// A forwarded request that was answered with a redirect.
@@ -98,6 +105,44 @@ pub fn hop_header(name: &str) -> bool {
         )
 }
 
+/// Which answers are kept, and their bytes.
+#[derive(Default)]
+struct Answers {
+    kept: std::collections::HashSet<u64>,
+    bytes: usize,
+    full: bool,
+}
+
+impl Answers {
+    /// Whether to keep `answer` to `request`. A page asks for the same files
+    /// each time it is loaded: equal answers are kept once.
+    fn wants(&mut self, request: &Forwarded, answer: &[u8]) -> bool {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let head = util::parse_http(answer);
+        let body = &answer[head.head_len.min(answer.len())..];
+        let kind = util::get_header(&head.headers, "Content-Type").unwrap_or_default();
+        let kind = kind.trim_start().to_ascii_lowercase();
+        let media = ["image/", "font/", "audio/", "video/"].iter();
+        if body.len() > MAX_MEDIA && media.clone().any(|m| kind.starts_with(m)) {
+            return false;
+        }
+        let key = (
+            &request.method,
+            &request.url,
+            &request.body,
+            &head.status,
+            body,
+        );
+        let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(key);
+        self.full |= self.bytes + answer.len() > MAX_ANSWERS;
+        let wants = self.bytes + answer.len() <= MAX_ANSWERS && self.kept.insert(key);
+        if wants {
+            self.bytes += answer.len();
+        }
+        wants
+    }
+}
+
 /// The proxy for one crawl. [`Confine::serve`] runs until [`Confine::stop`].
 pub struct Confine {
     shared: Arc<crate::net::Shared>,
@@ -116,6 +161,7 @@ pub struct Confine {
     /// Why it last was not.
     failed: Mutex<Option<String>>,
     forwarded: Mutex<Vec<Forwarded>>,
+    answers: Mutex<Answers>,
     /// Those requests that were answered with a redirect, until taken.
     redirects: Mutex<Vec<Redirect>>,
 }
@@ -180,6 +226,7 @@ impl Confine {
             reached: AtomicBool::new(false),
             failed: Mutex::new(None),
             forwarded: Mutex::new(Vec::new()),
+            answers: Mutex::default(),
             redirects: Mutex::new(Vec::new()),
         })
     }
@@ -194,9 +241,9 @@ impl Confine {
         let _ = TcpStream::connect(("127.0.0.1", self.port()));
     }
 
-    /// The requests forwarded so far, oldest first.
-    pub fn forwarded(&self) -> Vec<Forwarded> {
-        self.forwarded.lock().clone()
+    /// The requests forwarded, oldest first, once the crawl is over.
+    pub fn take_forwarded(&self) -> Vec<Forwarded> {
+        std::mem::take(&mut self.forwarded.lock())
     }
 
     /// The redirects the target answered with since this was last asked.
@@ -353,7 +400,7 @@ impl Confine {
         authority: &str,
         req: &[u8],
     ) -> bool {
-        self.remember(https, authority, req);
+        let number = self.remember(https, authority, req);
         let Some(place) = resource_pool::place(&self.shared, &self.ctx) else {
             return false;
         };
@@ -387,6 +434,9 @@ impl Confine {
         resource_pool::run_pool_state(&self.shared).observe(&resp);
         // The browser speaks HTTP/1.1 here, whatever the site spoke (#2077).
         let resp = crate::net::response_as_http1(&resp);
+        if let Some(number) = number.filter(|_| !streamed) {
+            self.keep_answer(number, &resp);
+        }
         !streamed
             && client.write_all(&resp).is_ok()
             && client.flush().is_ok()
@@ -417,17 +467,36 @@ impl Confine {
         }
     }
 
-    /// Keep a request for [`Confine::forwarded`]. Not one of a browser whose
+    /// Keep a request for [`Confine::take_forwarded`]. Not one of a browser whose
     /// DevTools report it whole (Chromium, which may reach any port).
-    fn remember(&self, https: bool, authority: &str, req: &[u8]) {
+    /// Its number there.
+    fn remember(&self, https: bool, authority: &str, req: &[u8]) -> Option<usize> {
         let mut log = self.forwarded.lock();
-        if !self.any_port && log.len() < MAX_FORWARDED {
-            log.push(forwarded(https, authority, req));
+        if self.any_port || log.len() >= MAX_FORWARDED {
+            return None;
         }
+        log.push(forwarded(https, authority, req));
+        Some(log.len() - 1)
+    }
+
+    /// Keep the answer to the request with this number, if it is wanted.
+    fn keep_answer(&self, number: usize, resp: &[u8]) {
+        let answer = webprobe_codec::codec::readable_response(resp.to_vec());
+        let mut log = self.forwarded.lock();
+        if let Some(request) = log.get_mut(number)
+            && self.answers.lock().wants(request, &answer)
+        {
+            request.answer = Some(answer);
+        }
+    }
+
+    /// Whether answers were left out because the crawl had too many.
+    pub fn left_answers_out(&self) -> bool {
+        self.answers.lock().full
     }
 }
 
-/// The request `req` to `authority`, as [`Confine::forwarded`] tells it.
+/// The request `req` to `authority`, as [`Confine::take_forwarded`] tells it.
 fn forwarded(https: bool, authority: &str, req: &[u8]) -> Forwarded {
     let req = webprobe_codec::codec::normalize_request(req);
     let parts = util::parse_http(&req);
@@ -446,6 +515,7 @@ fn forwarded(https: bool, authority: &str, req: &[u8]) -> Forwarded {
             .cloned()
             .collect(),
         body: String::from_utf8_lossy(&req[parts.head_len.min(req.len())..]).into_owned(),
+        answer: None,
     }
 }
 
@@ -662,15 +732,35 @@ mod tests {
             confine.stop();
         });
         assert_eq!(
-            confine.forwarded(),
+            confine.take_forwarded(),
             vec![Forwarded {
                 method: "POST".into(),
                 url: format!("http://127.0.0.1:{port}/api?x=1"),
                 headers: vec![],
                 body: "k=v".into(),
+                answer: Some(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()),
             }]
         );
         assert!(confine.take_redirects().is_empty());
+    }
+
+    #[test]
+    fn answers_are_kept_once_and_within_limits() {
+        let request = forwarded(false, "a.test", b"GET /x HTTP/1.1\r\n\r\n");
+        let answer = |kind: &str, body: &str| {
+            format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\r\n{body}").into_bytes()
+        };
+        let mut answers = Answers::default();
+        assert!(answers.wants(&request, &answer("text/html", "start again")));
+        assert!(!answers.wants(&request, &answer("text/html", "start again")));
+        assert!(answers.wants(&request, &answer("text/html", "step two")));
+        let large = "x".repeat(MAX_MEDIA + 1);
+        assert!(!answers.wants(&request, &answer("image/png", &large)));
+        assert!(!answers.full);
+        assert!(answers.wants(&request, &answer("text/html", &large)));
+        answers.bytes = MAX_ANSWERS;
+        assert!(!answers.wants(&request, &answer("text/html", "more")));
+        assert!(answers.full);
     }
 
     /// Obscura tells only where a redirect ends (crawl/redirects.rs).
@@ -700,7 +790,10 @@ mod tests {
         });
         let kept = confine.take_redirects();
         assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(kept[0].sent, confine.forwarded()[0]);
+        let asked = &confine.take_forwarded()[0];
+        assert_eq!(kept[0].sent.url, asked.url);
+        let answer = asked.answer.as_deref().unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 302"), "{asked:?}");
         assert_eq!(kept[0].method, "GET");
         let note = format!("{start}note");
         assert!(
@@ -900,7 +993,7 @@ mod tests {
         let line = |request: &str| (format!("{request} HTTP/1.1"), 1);
         assert_eq!(served, [line("GET /a"), line("POST /b")]);
         assert_eq!(resource_pool::scan_permits(&shared).in_flight(), 0);
-        let seen: Vec<_> = (confine.forwarded().into_iter())
+        let seen: Vec<_> = (confine.take_forwarded().into_iter())
             .map(|f| (f.method, f.url, f.body))
             .collect();
         let seen: Vec<_> = (seen.iter())

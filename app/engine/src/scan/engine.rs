@@ -1926,8 +1926,17 @@ fn add_seen(
 ) {
     // Per location, prefer an exchange whose response the browser itself
     // received (what gets audited passively): a replay of a stateful request,
-    // such as a socket.io poll with a stale sid, gets a different answer.
-    seen.sort_by_key(|r| r.resp_head.is_none() || r.resp_body.is_none());
+    // such as a socket.io poll with a stale sid, gets a different answer. A
+    // redirect comes after an answer of the page's own: a page that sends a
+    // visitor away until a form was sent is asked for before and after it.
+    seen.sort_by_key(|r| match (&r.resp_head, &r.resp_body) {
+        (Some(head), Some(_)) => u8::from(
+            webprobe_support::util::parse_http(head.as_bytes())
+                .status
+                .starts_with('3'),
+        ),
+        _ => 2,
+    });
     let mut keys: std::collections::BTreeSet<String> = items
         .iter()
         .map(|e| format!("{} {}", e.method, crate::crawl::location_key(&e.path)))
@@ -2044,6 +2053,17 @@ mod add_seen_tests {
         ]);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].path, "/poll?sid=new");
+    }
+
+    #[test]
+    fn a_page_wins_over_the_redirect_it_answered_with_before() {
+        let get = || SeenRequest::for_test("GET", "http://a.test/step2", None);
+        let mut away = get();
+        away.resp_head = Some("HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n".into());
+        away.resp_body = Some(Vec::new());
+        let items = added(vec![get(), away, answered(get())]);
+        let statuses: Vec<&str> = items.iter().map(|e| e.status.as_str()).collect();
+        assert_eq!(statuses, ["200"]);
     }
 }
 
