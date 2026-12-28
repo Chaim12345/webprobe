@@ -224,7 +224,38 @@ impl WsState {
             }
         }
         drop(closed);
+        // They were of the messages of another project.
+        self.annotations.lock().clear();
+        self.edited.lock().clear();
         self.history.set_all(rows);
+    }
+
+    /// The notes and highlight of a message; empty ones when it has none.
+    pub fn annotation(&self, id: u64) -> webprobe_support::ext::Annotations {
+        self.annotations
+            .lock()
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Change the notes or the highlight of a message.
+    pub fn annotate(&self, id: u64, change: impl FnOnce(&mut webprobe_support::ext::Annotations)) {
+        change(self.annotations.lock().entry(id).or_default());
+    }
+
+    /// Clear the history. The upgrade requests of the connections that are
+    /// open stay: they give the messages still to come their URL.
+    pub fn clear_history(&self) {
+        let open: Vec<u64> = self.live.lock().keys().copied().collect();
+        let kept = (self.history)
+            .select(|e| e.direction == "handshake" && open.contains(&e.socket))
+            .iter()
+            .map(|e| (**e).clone())
+            .collect();
+        self.history.set_all(kept);
+        self.annotations.lock().clear();
+        self.edited.lock().clear();
     }
 
     /// The TLS flag and port of every connection known, live or closed, taken
@@ -253,6 +284,40 @@ mod closed_tests {
     /// #650 item 6: a closed connection keeps its upgrade request within a
     /// byte budget; over it, the oldest go first and the TLS flag and port
     /// stay.
+    /// Clear history leaves what an open connection's next messages need.
+    #[test]
+    fn a_cleared_history_keeps_the_upgrade_of_an_open_connection() {
+        let ws = WsState::default();
+        let (inject, _) = std::sync::mpsc::channel();
+        ws.live.lock().insert(
+            7,
+            LiveWs {
+                host: "a.test".into(),
+                port: 80,
+                tls: false,
+                handshake: Vec::new(),
+                ext_inject: inject.clone(),
+                inject,
+            },
+        );
+        for (id, socket, direction) in [
+            (1, 7, "handshake"),
+            (2, 8, "handshake"),
+            (3, 7, "client -> server"),
+        ] {
+            ws.history.push(webprobe_session::ws_history::WsEntry {
+                id,
+                direction: direction.into(),
+                ..row(socket)
+            });
+        }
+        ws.annotate(3, |a| a.notes = "seen".into());
+        ws.clear_history();
+        let left: Vec<u64> = ws.history.every_row().iter().map(|e| e.id).collect();
+        assert_eq!(left, [1]);
+        assert!(ws.annotation(3).notes.is_empty());
+    }
+
     #[test]
     fn a_closed_connection_keeps_its_upgrade_request_within_a_byte_budget() {
         let ws = WsState::default();

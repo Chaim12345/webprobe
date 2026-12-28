@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use webprobe_support::sync::Mutex;
 
 use crate::net;
+use crate::redirect_follow::{self, FollowMode};
 use webprobe_intruder::byte_text;
 use webprobe_intruder::intruder::Matrix;
 use webprobe_intruder::intruder::{self, Attack, AttackType, RecursiveWalk, SetSpec, Template};
@@ -236,11 +237,48 @@ pub struct AttackSettings {
     pub encoding: PayloadEncoding,
     pub auto_pause: AutoPause,
     pub capture_filter: CaptureFilter,
+    /// "Redirections".
+    pub redirects: Redirects,
+    /// "Make unmodified baseline request".
+    pub baseline: Baseline,
     /// Intruder > "Configure predefined payload lists": a directory of the
     /// user's own `*.pay` lists, offered in "Add from list" after the
     /// built-in ones (one with a built-in list's name takes its place).
     /// Empty for none.
     pub custom_lists_dir: String,
+}
+
+/// Burp's Intruder settings "Follow redirections" and "Process cookies in
+/// redirections".
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Redirects {
+    pub follow: FollowMode,
+    pub process_cookies: bool,
+}
+
+/// When an attack sends the request with its own values first, as request 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Baseline {
+    /// GET and HEAD only: a request that may change something is not sent
+    /// unless the user asks.
+    #[default]
+    SafeMethods,
+    Always,
+    Never,
+}
+
+impl Baseline {
+    pub const ALL: [Baseline; 3] = [Baseline::SafeMethods, Baseline::Always, Baseline::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Baseline::SafeMethods => "For GET and HEAD",
+            Baseline::Always => "Always",
+            Baseline::Never => "Never",
+        }
+    }
 }
 
 /// Burp's Intruder capture filter (its "Apply capture filter" toggle and
@@ -338,6 +376,10 @@ impl CompiledCapture {
             filter: filter.clone(),
             term: filter.pattern().ok().flatten(),
         }
+    }
+
+    pub fn filter(&self) -> &CaptureFilter {
+        &self.filter
     }
 
     /// Whether this result is kept in the attack's results.
@@ -450,10 +492,10 @@ impl CompiledAutoPause {
         if !self.as_match.enabled || self.as_match.items.is_empty() {
             return None;
         }
-        let found = grep_match_flags_with(&self.regex, &self.as_match, response);
+        let found = grep_match_counts_with(&self.regex, &self.as_match, response);
         found
             .iter()
-            .position(|hit| *hit != self.when_missing)
+            .position(|times| (*times > 0) != self.when_missing)
             .map(|i| self.as_match.items[i].as_str())
     }
 }
@@ -605,8 +647,8 @@ impl CompiledGrep {
         }
     }
 
-    pub fn grep_match_flags(&self, cfg: &GrepMatch, response: &[u8]) -> Vec<bool> {
-        grep_match_flags_with(&self.match_regex, cfg, response)
+    pub fn grep_match_counts(&self, cfg: &GrepMatch, response: &[u8]) -> Vec<u32> {
+        grep_match_counts_with(&self.match_regex, cfg, response)
     }
 
     pub fn extract_all(&self, cfg: &GrepExtract, response: &[u8]) -> Vec<Option<String>> {
@@ -647,16 +689,16 @@ fn compile_extract(cfg: &GrepExtract) -> Vec<Option<regex::Regex>> {
         .collect()
 }
 
-/// Grep - Match: one flag per expression. Invalid regexes never match.
-pub fn grep_match_flags(cfg: &GrepMatch, response: &[u8]) -> Vec<bool> {
-    grep_match_flags_with(&compile_match(cfg), cfg, response)
+/// Grep - Match: how often each expression is found. Invalid regexes never match.
+pub fn grep_match_counts(cfg: &GrepMatch, response: &[u8]) -> Vec<u32> {
+    grep_match_counts_with(&compile_match(cfg), cfg, response)
 }
 
-fn grep_match_flags_with(
+fn grep_match_counts_with(
     compiled: &[Option<regex::Regex>],
     cfg: &GrepMatch,
     response: &[u8],
-) -> Vec<bool> {
+) -> Vec<u32> {
     let text = String::from_utf8_lossy(response);
     let hay = if cfg.exclude_headers {
         &text[body_offset(&text)..]
@@ -673,17 +715,17 @@ fn grep_match_flags_with(
         .enumerate()
         .map(|(i, item)| {
             if item.is_empty() {
-                return false;
+                return 0;
             }
             if cfg.regex {
                 compiled
                     .get(i)
                     .and_then(|re| re.as_ref())
-                    .is_some_and(|re| re.is_match(hay))
+                    .map_or(0, |re| re.find_iter(hay).count() as u32)
             } else if cfg.case_sensitive {
-                hay.contains(item.as_str())
+                hay.matches(item.as_str()).count() as u32
             } else {
-                lower.contains(&item.to_lowercase())
+                lower.matches(&item.to_lowercase()).count() as u32
             }
         })
         .collect()
@@ -799,11 +841,11 @@ fn extract_all_with(
 }
 
 /// Grep - Payloads: whether each non-empty payload is reflected.
-pub fn payloads_reflected(
+pub fn payloads_echoed(
     cfg: &GrepPayloads,
     payloads: &[Option<String>],
     response: &[u8],
-) -> Vec<bool> {
+) -> Vec<u32> {
     let text = String::from_utf8_lossy(response);
     let hay = if cfg.exclude_headers {
         &text[body_offset(&text)..]
@@ -828,22 +870,23 @@ pub fn payloads_reflected(
                     response
                 };
                 let p = byte_text::to_bytes(p);
-                body.windows(p.len()).any(|w| {
+                let found = body.windows(p.len()).filter(|w| {
                     if cfg.case_sensitive {
-                        w == &p[..]
+                        *w == &p[..]
                     } else {
                         w.eq_ignore_ascii_case(&p)
                     }
-                })
+                });
+                found.count() as u32
             }
             Some(p) if !p.is_empty() => {
                 if cfg.case_sensitive {
-                    hay.contains(p.as_str())
+                    hay.matches(p.as_str()).count() as u32
                 } else {
-                    lower.contains(&p.to_lowercase())
+                    lower.matches(&p.to_lowercase()).count() as u32
                 }
             }
-            _ => false,
+            _ => 0,
         })
         .collect()
 }
@@ -935,12 +978,80 @@ pub struct ResultRow {
     pub attempts: u32,
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
-    pub matches: Vec<bool>,
+    /// How often each Grep - Match expression is in the response.
+    pub matches: Vec<u32>,
     pub extracts: Vec<Option<String>>,
-    pub reflected: Vec<bool>,
+    /// How often each payload is in the response.
+    pub reflected: Vec<u32>,
+    /// Milliseconds until the response began, where the send measured it.
+    pub first_byte_ms: Option<u64>,
+    /// Why there is no response.
+    pub why: String,
+    /// The redirections followed: `request` was answered by the first one's
+    /// `response`, and `response` answers the last one's `request`.
+    pub redirects: Vec<Redirected>,
+    /// The user's comment and highlight colour (0 to 8).
+    pub comment: String,
+    pub highlight: Option<u8>,
+}
+
+/// Where a request goes: host, port and TLS.
+pub type Target = (String, u16, bool);
+
+/// A request, where it went and its response.
+pub type Exchange<'a> = (&'a Target, &'a [u8], Option<&'a [u8]>);
+
+/// A redirection an attack followed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Redirected {
+    /// The response that asked for it.
+    pub response: Vec<u8>,
+    /// Where it led.
+    pub to: Target,
+    pub request: Vec<u8>,
+}
+
+/// What the results table has columns for besides the settings: the payload
+/// sets, and whether a row tells its payload position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub sets: usize,
+    pub position: bool,
+}
+
+impl From<usize> for Shape {
+    fn from(sets: usize) -> Self {
+        Shape {
+            sets,
+            position: false,
+        }
+    }
 }
 
 impl ResultRow {
+    /// Exchange `n` of the row, 0 for the attack's own request: where it
+    /// went, the request and its response.
+    pub fn exchange<'a>(&'a self, n: usize, target: &'a Target) -> Exchange<'a> {
+        let n = n.min(self.redirects.len());
+        let (to, request) = match n.checked_sub(1).map(|at| &self.redirects[at]) {
+            Some(r) => (&r.to, &r.request[..]),
+            None => (target, &self.request[..]),
+        };
+        let response = match self.redirects.get(n) {
+            Some(next) => Some(&next.response[..]),
+            None => self.response.as_deref(),
+        };
+        (to, request, response)
+    }
+
+    /// The number of the one position that has a payload, from 1.
+    fn position(&self) -> Option<usize> {
+        self.payloads
+            .iter()
+            .position(Option::is_some)
+            .map(|at| at + 1)
+    }
+
     /// The "Payload" column text: the non-original payloads joined.
     pub fn payload_text(&self) -> String {
         self.payloads
@@ -952,8 +1063,12 @@ impl ResultRow {
     }
 
     /// Column values in table order (see `result_columns`).
-    pub fn cells(&self, sets: usize, cfg: &AttackSettings) -> Vec<String> {
+    pub fn cells(&self, shape: impl Into<Shape>, cfg: &AttackSettings) -> Vec<String> {
+        let Shape { sets, position } = shape.into();
         let mut out = vec![self.number.to_string()];
+        if position {
+            out.push(self.position().map_or_else(String::new, |n| n.to_string()));
+        }
         if sets <= 1 {
             out.push(self.payload_text());
         } else {
@@ -963,20 +1078,24 @@ impl ResultRow {
             }
         }
         out.push(self.status.clone());
+        out.push(match self.first_byte_ms {
+            Some(ms) => ms.to_string(),
+            None if self.error => String::new(),
+            None => self.ms.to_string(),
+        });
         out.push(self.ms.to_string());
-        out.push(if self.error {
-            "true".into()
-        } else {
-            String::new()
+        out.push(match (self.error, self.why.is_empty()) {
+            (false, _) => String::new(),
+            (true, true) => "true".into(),
+            (true, false) => self.why.clone(),
         });
         out.push(self.length.to_string());
+        if cfg.redirects.follow != FollowMode::Never {
+            out.push(self.redirects.len().to_string());
+        }
         if cfg.grep_match.enabled {
             for (i, _) in cfg.grep_match.items.iter().enumerate() {
-                out.push(if self.matches.get(i).copied().unwrap_or(false) {
-                    "1".into()
-                } else {
-                    String::new()
-                });
+                out.push(times(self.matches.get(i)));
             }
         }
         if cfg.grep_extract.enabled {
@@ -986,20 +1105,28 @@ impl ResultRow {
         }
         if cfg.grep_payloads.enabled {
             for i in 0..sets.max(1) {
-                out.push(if self.reflected.get(i).copied().unwrap_or(false) {
-                    "1".into()
-                } else {
-                    String::new()
-                });
+                out.push(times(self.reflected.get(i)));
             }
         }
+        out.push(self.comment.clone());
         out
     }
 }
 
+/// A count as its cell: empty for none.
+fn times(count: Option<&u32>) -> String {
+    count
+        .filter(|n| **n > 0)
+        .map_or_else(String::new, u32::to_string)
+}
+
 /// Column headers matching `ResultRow::cells`.
-pub fn result_columns(sets: usize, cfg: &AttackSettings) -> Vec<String> {
+pub fn result_columns(shape: impl Into<Shape>, cfg: &AttackSettings) -> Vec<String> {
+    let Shape { sets, position } = shape.into();
     let mut out = vec!["Request".to_string()];
+    if position {
+        out.push("Position".into());
+    }
     if sets <= 1 {
         out.push("Payload".into());
     } else {
@@ -1007,8 +1134,17 @@ pub fn result_columns(sets: usize, cfg: &AttackSettings) -> Vec<String> {
             out.push(format!("Payload {}", i + 1));
         }
     }
-    for c in ["Status code", "Response received", "Error", "Length"] {
+    for c in [
+        "Status code",
+        "Response received",
+        "Response completed",
+        "Error",
+        "Length",
+    ] {
         out.push(c.into());
+    }
+    if cfg.redirects.follow != FollowMode::Never {
+        out.push("Redirects followed".into());
     }
     if cfg.grep_match.enabled {
         out.extend(cfg.grep_match.items.iter().cloned());
@@ -1025,20 +1161,26 @@ pub fn result_columns(sets: usize, cfg: &AttackSettings) -> Vec<String> {
             }
         }
     }
+    out.push("Comment".into());
     out
 }
 
 /// The results table as CSV (header line + one line per row, CRLF endings).
-pub fn results_csv(rows: &[Arc<ResultRow>], sets: usize, cfg: &AttackSettings) -> String {
+pub fn results_csv(
+    rows: &[Arc<ResultRow>],
+    shape: impl Into<Shape>,
+    cfg: &AttackSettings,
+) -> String {
+    let shape = shape.into();
     let mut out = String::new();
-    let header: Vec<String> = result_columns(sets, cfg)
+    let header: Vec<String> = result_columns(shape, cfg)
         .iter()
         .map(|c| csv_field(c))
         .collect();
     out.push_str(&header.join(","));
     out.push_str("\r\n");
     for row in rows {
-        let cells: Vec<String> = row.cells(sets, cfg).iter().map(|c| csv_field(c)).collect();
+        let cells: Vec<String> = row.cells(shape, cfg).iter().map(|c| csv_field(c)).collect();
         out.push_str(&cells.join(","));
         out.push_str("\r\n");
     }
@@ -1048,7 +1190,12 @@ pub fn results_csv(rows: &[Arc<ResultRow>], sets: usize, cfg: &AttackSettings) -
 /// The results table as XML: one `<item>` per row with the column values,
 /// plus the request and response base64-encoded (Burp's saved items carry
 /// the full messages the same way).
-pub fn results_xml(rows: &[Arc<ResultRow>], sets: usize, cfg: &AttackSettings) -> String {
+pub fn results_xml(
+    rows: &[Arc<ResultRow>],
+    shape: impl Into<Shape>,
+    cfg: &AttackSettings,
+) -> String {
+    let shape = shape.into();
     use base64::Engine as _;
     let esc = |t: &str| {
         t.replace('&', "&amp;")
@@ -1056,11 +1203,11 @@ pub fn results_xml(rows: &[Arc<ResultRow>], sets: usize, cfg: &AttackSettings) -
             .replace('>', "&gt;")
             .replace('"', "&quot;")
     };
-    let cols = result_columns(sets, cfg);
+    let cols = result_columns(shape, cfg);
     let mut out = String::from("<?xml version=\"1.0\"?>\n<items>\n");
     for row in rows {
         out.push_str("  <item>\n");
-        for (c, v) in cols.iter().zip(row.cells(sets, cfg)) {
+        for (c, v) in cols.iter().zip(row.cells(shape, cfg)) {
             // One element type keyed by the column title: titles such as
             // "Request" / "Error" and grep expressions like "error" would
             // otherwise collide with each other and with <request>.
@@ -1075,6 +1222,15 @@ pub fn results_xml(rows: &[Arc<ResultRow>], sets: usize, cfg: &AttackSettings) -
             "    <request base64=\"true\">{}</request>\n",
             b64.encode(&row.request)
         ));
+        // In the order they were on the wire; the last response is the one
+        // the columns are of.
+        for r in &row.redirects {
+            out.push_str(&format!(
+                "    <response base64=\"true\">{}</response>\n    <request base64=\"true\">{}</request>\n",
+                b64.encode(&r.response),
+                b64.encode(&r.request)
+            ));
+        }
         if let Some(r) = &row.response {
             out.push_str(&format!(
                 "    <response base64=\"true\">{}</response>\n",
@@ -1127,16 +1283,17 @@ impl SortKey {
 /// then text; equal cells by request number. Descending is the exact reverse.
 pub fn sort_order(
     rows: &[Arc<ResultRow>],
-    sets: usize,
+    shape: impl Into<Shape>,
     cfg: &AttackSettings,
     col: usize,
     asc: bool,
 ) -> Vec<usize> {
+    let shape = shape.into();
     let mut order: Vec<usize> = (0..rows.len()).collect();
     let keys: Vec<SortKey> = rows
         .iter()
         .map(|r| {
-            let mut cells = r.cells(sets, cfg);
+            let mut cells = r.cells(shape, cfg);
             SortKey::of(if col < cells.len() {
                 cells.swap_remove(col)
             } else {
@@ -1190,6 +1347,22 @@ pub struct RunState {
 }
 
 impl RunState {
+    /// Change the comment or the highlight of result `number`.
+    pub fn annotate(&self, number: usize, change: impl FnOnce(&mut ResultRow)) {
+        let mut rows = self.rows.lock();
+        if let Some(row) = rows.iter_mut().find(|r| r.number == number) {
+            change(Arc::make_mut(row));
+        }
+    }
+
+    /// The columns this attack's results have.
+    pub fn shape(&self) -> Shape {
+        Shape {
+            sets: self.sets,
+            position: self.kind == AttackType::Sniper && self.template.positions() > 1,
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst) || self.blocking.load(Ordering::SeqCst) != 0
     }
@@ -1374,7 +1547,7 @@ pub const RECURSIVE_LIMIT: usize = intruder::REQUEST_LIMIT;
 fn analyse(row: &mut ResultRow, settings: &AttackSettings, grep: &CompiledGrep) {
     let Some(resp) = &row.response else { return };
     if settings.grep_match.enabled {
-        row.matches = grep.grep_match_flags(&settings.grep_match, resp);
+        row.matches = grep.grep_match_counts(&settings.grep_match, resp);
     }
     if settings.grep_extract.enabled {
         row.extracts = grep.extract_all(&settings.grep_extract, resp);
@@ -1390,7 +1563,7 @@ fn analyse(row: &mut ResultRow, settings: &AttackSettings, grep: &CompiledGrep) 
                 .map(|p| p.as_deref().map(|v| settings.encoding.apply(v)))
                 .collect()
         };
-        row.reflected = payloads_reflected(&settings.grep_payloads, &placed, resp);
+        row.reflected = payloads_echoed(&settings.grep_payloads, &placed, resp);
     }
 }
 
@@ -1398,7 +1571,14 @@ fn analyse(row: &mut ResultRow, settings: &AttackSettings, grep: &CompiledGrep) 
 /// runs only for safe methods. For POST/PUT/PATCH/DELETE and anything else
 /// the baseline is skipped, so an attack never issues an effect the operator
 /// did not ask for; attack rows keep their 1-based numbering either way.
-fn baseline_allowed(template: &Template) -> bool {
+///
+/// "Make unmodified baseline request" lets the user decide otherwise.
+fn baseline_allowed(template: &Template, setting: Baseline) -> bool {
+    match setting {
+        Baseline::Always => return true,
+        Baseline::Never => return false,
+        Baseline::SafeMethods => {}
+    }
     let request = template.render(&vec![None; template.positions()]);
     let method = request.split_whitespace().next().unwrap_or("");
     matches!(method, "GET" | "HEAD")
@@ -1523,7 +1703,7 @@ pub(crate) fn start_with_processor_within(
                 },
                 // Requests planned, including the baseline (request 0) when
                 // the template's method allows one.
-                total.map(|n| n + usize::from(baseline_allowed(&template))),
+                total.map(|n| n + usize::from(baseline_allowed(&template, settings.baseline))),
                 workers,
             )
         }
@@ -1643,7 +1823,6 @@ fn execute_probe(
     number: usize,
     attack: Attack,
 ) -> Arc<ResultRow> {
-    let (host, port, https) = state.target.clone();
     let _timeouts = net::TaskTimeouts::enter(state.task_timeouts.0, state.task_timeouts.1);
     // Payloads URL-encoded per the encoding set, then Content-Length
     // restamped (Burp's "Update Content-Length header", on by default):
@@ -1679,24 +1858,39 @@ fn execute_probe(
     };
     let bytes = webprobe_support::util::update_content_length(&converted);
     let t0 = Instant::now();
-    let (resp, attempts) = if refused {
+    let send = |(host, port, https): &Target, bytes: &[u8], expanded: bool| {
+        let ctx = net::SendContext::capture().with_expanded_tags(expanded);
+        if *https {
+            net::send_tls_raw_with(shared, &ctx, host, *port, bytes, None)
+        } else {
+            net::send_raw_with(shared, &ctx, host, *port, bytes, None)
+        }
+    };
+    let (mut first_byte_ms, mut why) = (None, String::new());
+    let (mut resp, attempts) = if refused {
+        why = "the request's conversion tags cannot be converted".into();
         (None, 0)
     } else {
         send_with_retry(
             &state.settings.retry,
             || {
-                let ctx = net::SendContext::capture().with_expanded_tags(expanded);
-                let up = if https {
-                    net::send_tls_raw_with(shared, &ctx, &host, port, &bytes, None)
-                } else {
-                    net::send_raw_with(shared, &ctx, &host, port, &bytes, None)
-                };
+                let up = send(&state.target, &bytes, expanded);
+                first_byte_ms = up.timing.and_then(|t| t.start_ms());
+                why = up.error.unwrap_or_default();
                 up.resp
             },
             |ms| nap(state, ms),
             || state.stop.load(Ordering::SeqCst),
         )
     };
+    let redirects = follow_redirects(
+        shared,
+        state,
+        &bytes,
+        &mut resp,
+        &mut why,
+        &|to, request| send(to, request, false),
+    );
     let ms = t0.elapsed().as_millis();
     let status = resp
         .as_ref()
@@ -1719,10 +1913,58 @@ fn execute_probe(
         attempts,
         request: bytes,
         response: resp,
+        first_byte_ms,
+        why,
+        redirects,
         ..Default::default()
     };
     analyse(&mut row, &state.settings, &state.grep);
     Arc::new(row)
+}
+
+/// Go where `resp`, the answer to `request`, redirects, as far as the attack's
+/// settings allow: `resp` is then the last response, and `why` tells why there
+/// is none.
+fn follow_redirects(
+    shared: &net::Shared,
+    state: &RunState,
+    request: &[u8],
+    resp: &mut Option<Vec<u8>>,
+    why: &mut String,
+    send: &dyn Fn(&Target, &[u8]) -> net::Upstream,
+) -> Vec<Redirected> {
+    let Redirects {
+        follow,
+        process_cookies,
+    } = state.settings.redirects;
+    let mut followed: Vec<Redirected> = Vec::new();
+    if follow == FollowMode::Never {
+        return followed;
+    }
+    let rules = net::redirections(shared);
+    let (host, port, https) = &state.target;
+    let first = webprobe_support::ext::HttpService::new(host, *port, *https);
+    let mut at = first.clone();
+    while !state.stop.load(Ordering::SeqCst) {
+        let sent = followed.last().map_or(request, |r| &r.request);
+        let asked = resp.as_deref().and_then(|answer| {
+            redirect_follow::next_request(&rules, sent, &at, answer, process_cookies)
+        });
+        let Some((next, request)) = asked else { break };
+        if !redirect_follow::follows(shared, follow, followed.len(), &first, &next, &request) {
+            break;
+        }
+        let to = (next.host.clone(), next.port, next.secure);
+        let up = send(&to, &request);
+        *why = up.error.unwrap_or_default();
+        followed.push(Redirected {
+            response: std::mem::replace(resp, up.resp).unwrap_or_default(),
+            to,
+            request,
+        });
+        at = next;
+    }
+    followed
 }
 
 /// Count a submitted blocking body before it can be detached from its async
@@ -1836,15 +2078,18 @@ impl Dispatch<'_> {
         // Request 0 is the unmodified baseline: finish it before any payload
         // probe starts, so concurrent payloads cannot overtake it (#117).
         // Effectful methods skip it entirely (replay safety ruling).
-        if !baseline_allowed(&self.state.template) {
+        let baseline = self.state.settings.baseline;
+        if !baseline_allowed(&self.state.template, baseline) {
             let request = self
                 .state
                 .template
                 .render(&vec![None; self.state.template.positions()]);
             let method = request.split_whitespace().next().unwrap_or("").to_string();
-            self.shared.log(&format!(
-                "Intruder baseline skipped for {method}: effectful methods are not replayed"
-            ));
+            if baseline == Baseline::SafeMethods {
+                self.shared.log(&format!(
+                    "Intruder baseline skipped for {method}: effectful methods are not replayed"
+                ));
+            }
             match source {
                 Source::Matrix { attacks, next } => self.matrix(attacks, next).await,
                 Source::Recursive {
@@ -2349,51 +2594,51 @@ mod tests {
         };
         let compiled = CompiledGrep::new(&cfg, &extract);
         assert_eq!(
-            compiled.grep_match_flags(&cfg, RESP),
-            grep_match_flags(&cfg, RESP)
+            compiled.grep_match_counts(&cfg, RESP),
+            grep_match_counts(&cfg, RESP)
         );
         assert_eq!(
             compiled.extract_all(&extract, RESP),
             extract_all(&extract, RESP)
         );
-        assert_eq!(compiled.grep_match_flags(&cfg, RESP), [true, false, true]);
+        assert_eq!(compiled.grep_match_counts(&cfg, RESP), [1, 0, 1]);
 
         // The compiled set is a snapshot: editing the config needs a rebuild.
         cfg.items[2] = "absent".into();
-        assert!(compiled.grep_match_flags(&cfg, RESP)[2]);
+        assert_eq!(compiled.grep_match_counts(&cfg, RESP)[2], 1);
         let rebuilt = CompiledGrep::new(&cfg, &extract);
-        assert!(!rebuilt.grep_match_flags(&cfg, RESP)[2]);
+        assert_eq!(rebuilt.grep_match_counts(&cfg, RESP)[2], 0);
     }
 
     #[test]
-    fn grep_match_flags_each_default_expression() {
+    fn grep_match_counts_each_default_expression() {
         let mut cfg = GrepMatch {
             enabled: true,
             ..Default::default()
         };
         assert_eq!(cfg.items.len(), 20);
         assert_eq!(cfg.items[12], "c:\\");
-        let flags = grep_match_flags(&cfg, RESP);
+        let flags = grep_match_counts(&cfg, RESP);
         let hit: Vec<&str> = cfg
             .items
             .iter()
             .zip(&flags)
-            .filter(|(_, f)| **f)
+            .filter(|(_, times)| **times > 0)
             .map(|(i, _)| i.as_str())
             .collect();
         assert_eq!(hit, ["error", "SQL", "syntax"]);
         cfg.case_sensitive = true;
-        let hit: Vec<bool> = grep_match_flags(&cfg, RESP);
-        assert!(!hit[0], "\"error\" is \"Error\" in the body");
+        let hit: Vec<u32> = grep_match_counts(&cfg, RESP);
+        assert_eq!(hit[0], 0, "\"error\" is \"Error\" in the body");
         cfg.case_sensitive = false;
         cfg.exclude_headers = false;
         cfg.items = vec!["header-only".into()];
-        assert_eq!(grep_match_flags(&cfg, RESP), [true]);
+        assert_eq!(grep_match_counts(&cfg, RESP), [1]);
         cfg.exclude_headers = true;
-        assert_eq!(grep_match_flags(&cfg, RESP), [false]);
+        assert_eq!(grep_match_counts(&cfg, RESP), [0]);
         cfg.regex = true;
         cfg.items = vec![r"tok\d+".into(), "(".into()];
-        assert_eq!(grep_match_flags(&cfg, RESP), [true, false]);
+        assert_eq!(grep_match_counts(&cfg, RESP), [1, 0]);
     }
 
     #[test]
@@ -2499,19 +2744,13 @@ mod tests {
             Some("zzz".to_string()),
             Some(String::new()),
         ];
-        assert_eq!(
-            payloads_reflected(&cfg, &p, RESP),
-            [true, false, false, false]
-        );
+        assert_eq!(payloads_echoed(&cfg, &p, RESP), [1, 0, 0, 0]);
         cfg.case_sensitive = true;
-        assert_eq!(
-            payloads_reflected(&cfg, &p, RESP),
-            [false, false, false, false]
-        );
+        assert_eq!(payloads_echoed(&cfg, &p, RESP), [0, 0, 0, 0]);
         cfg.case_sensitive = false;
         cfg.exclude_headers = true;
         let h = vec![Some("header-only".to_string())];
-        assert_eq!(payloads_reflected(&cfg, &h, RESP), [false]);
+        assert_eq!(payloads_echoed(&cfg, &h, RESP), [0]);
     }
 
     fn row(n: usize, payload: &str, status: &str, len: usize) -> Arc<ResultRow> {
@@ -2531,11 +2770,11 @@ mod tests {
         cfg.grep_match.enabled = true;
         cfg.grep_match.items = vec!["error".into()];
         let mut r = (*row(1, "a,\"b\"\n", "200", 12)).clone();
-        r.matches = vec![true];
+        r.matches = vec![3];
         let csv = results_csv(&[Arc::new(r), row(2, "x", "404", 3)], 1, &cfg);
         assert_eq!(
             csv,
-            "Request,Payload,Status code,Response received,Error,Length,error\r\n1,\"a,\"\"b\"\"\n\",200,7,,12,1\r\n2,x,404,7,,3,\r\n"
+            "Request,Payload,Status code,Response received,Response completed,Error,Length,error,Comment\r\n1,\"a,\"\"b\"\"\n\",200,7,7,,12,3,\r\n2,x,404,7,7,,3,,\r\n"
         );
         assert_eq!(
             result_columns(2, &AttackSettings::default())[1..3],
@@ -2578,7 +2817,7 @@ mod tests {
         ];
         let cfg = AttackSettings::default();
         assert_eq!(
-            sort_order(&rows, 1, &cfg, 5, true),
+            sort_order(&rows, 1, &cfg, 6, true),
             [1, 2, 0],
             "length 9 < 20 < 100"
         );

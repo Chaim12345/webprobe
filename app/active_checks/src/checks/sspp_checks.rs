@@ -11,8 +11,9 @@
 //! escapes it does not count:
 //!
 //! 1. Query string: `v&wpq=1` (an unknown parameter) and `v&name=wpzz` (a
-//!    duplicate) answer differently from each other, twice, while their
-//!    controls `v*wpq=1` and `v*name=wpzz` answer alike.
+//!    duplicate) answer differently from each other, while their controls
+//!    `v*wpq=1` and `v*name=wpzz` answer alike, three times in different
+//!    orders.
 //! 2. REST path: `wpzz/../v` answers like the original value while its
 //!    control does not (the value sits in a path that is normalised), and
 //!    `v#` and `v?wpq=1` answer alike but unlike `v*` (something follows
@@ -143,7 +144,7 @@ impl PointCheck for ServerSideParameterPollution {
             let resp = cx.send(req.as_bytes())?;
             Some((req, resp))
         };
-        let found = query_string(cx, &v, &name, &send)
+        let found = query_string(&|| cx.stopped(), &v, &name, &send)
             .or_else(|| rest_path(cx, &v, base, &send))
             .or_else(|| structured(cx, &v, &send));
         if let Some((issue, detail, ev)) = found {
@@ -158,7 +159,7 @@ impl PointCheck for ServerSideParameterPollution {
 type Sender<'a> = dyn Fn(&str) -> Option<(String, Vec<u8>)> + 'a;
 type Found = Option<(&'static str, String, Vec<ScanEvidence>)>;
 
-fn query_string(cx: &ScanCtx, v: &str, name: &str, send: &Sender) -> Found {
+fn query_string(stopped: &dyn Fn() -> bool, v: &str, name: &str, send: &Sender) -> Found {
     let unknown = format!("{v}&wpq=1");
     let dup = format!("{v}&{name}=wpzz");
     let (c1, c2) = (format!("{v}*wpq=1"), format!("{v}*{name}=wpzz"));
@@ -168,13 +169,19 @@ fn query_string(cx: &ScanCtx, v: &str, name: &str, send: &Sender) -> Found {
     let (_, c1r) = send(&c1)?;
     let (_, c2r) = send(&c2)?;
     let a = |r: &[u8]| stripped(r, &sent);
-    if a(&uresp) == a(&dresp) || a(&c1r) != a(&c2r) || cx.stopped() {
+    if a(&uresp) == a(&dresp) || a(&c1r) != a(&c2r) || stopped() {
         return None;
     }
-    let (_, u2) = send(&unknown)?;
-    let (_, d2) = send(&dup)?;
-    if a(&u2) != a(&uresp) || a(&d2) != a(&dresp) {
-        return None;
+    // A server that answers by the moment (its database is being reset, one of
+    // several backends is down) can look like this too. So each value again,
+    // in other orders.
+    for order in [[2, 0, 3, 1], [1, 3, 0, 2]] {
+        for i in order {
+            let (value, before) = [(&unknown, &uresp), (&dup, &dresp), (&c1, &c1r), (&c2, &c2r)][i];
+            if a(&send(value)?.1) != a(before) {
+                return None;
+            }
+        }
     }
     Some((
         SSPP_QUERY_ISSUE,
@@ -307,6 +314,37 @@ mod tests {
 
     fn page(st: &str, b: &str) -> Vec<u8> {
         format!("HTTP/1.1 {st}\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes()
+    }
+
+    /// Whether a server is reported that answers by the number of the request
+    /// and the value sent.
+    fn verdict(answer: impl Fn(usize, &str) -> &'static str) -> bool {
+        let sent = std::cell::Cell::new(0);
+        let send = |value: &str| {
+            let n = sent.replace(sent.get() + 1);
+            Some((value.to_string(), page("200 OK", answer(n, value))))
+        };
+        query_string(&|| false, "carlos", "username", &send).is_some()
+    }
+
+    #[test]
+    fn a_query_built_from_the_value_is_told_from_a_server_that_wavers() {
+        assert!(verdict(|_, value| match value {
+            "carlos&wpq=1" => "Parameter is not supported",
+            "carlos&username=wpzz" => "Invalid username",
+            _ => "Unknown user",
+        }));
+        assert!(!verdict(|_, _| "Unknown user"));
+        // The first and the fifth request meet a database that is not there.
+        assert!(!verdict(|n, _| match n {
+            0 | 4 => "An error occurred!",
+            _ => "Username does not exist",
+        }));
+        // As the first of each round does.
+        assert!(!verdict(|n, _| match n % 4 {
+            0 => "An error occurred!",
+            _ => "Username does not exist",
+        }));
     }
 
     #[test]

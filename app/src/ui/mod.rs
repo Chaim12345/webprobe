@@ -35,6 +35,7 @@ mod repeater;
 pub(crate) use repeater::*;
 
 mod decoder;
+mod decoder_part;
 pub(crate) use decoder::*;
 
 mod actions;
@@ -58,6 +59,7 @@ pub(crate) use search::*;
 mod held_menu;
 pub(crate) mod title_bar;
 mod tool_tabs;
+pub(crate) mod view_commands;
 
 #[cfg(test)]
 mod authz_tests;

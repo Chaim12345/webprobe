@@ -272,6 +272,12 @@ fn items<Context: FnOnce() -> MenuContext + Send + 'static>(
     slot.lock().clone()
 }
 
+/// Whether an extension adds items to menus, before a context is made for it.
+pub fn adds_items(shared: &Shared) -> bool {
+    (webprobe_core::ext_host::active_hooks(shared).iter())
+        .any(|e| e.ui().is_some_and(|u| u.menu_providers > 0))
+}
+
 /// Draw "Extensions > <extension> > items". A chosen item runs on a worker
 /// thread; a request it sets arrives through [`take_edit`] for `target`
 /// (None: the menu's messages are read-only). Nothing is drawn when no

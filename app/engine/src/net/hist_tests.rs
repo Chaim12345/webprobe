@@ -125,12 +125,24 @@ fn derived_fields_for_plain_requests() {
         (ext.as_str(), title.as_str(), cookies.as_str()),
         ("", "", "")
     );
-    // Cookie header or a urlencoded body count as params; a JSON body does not.
+    // A Cookie header and a body with parameters count as params.
     assert!(derive_history_fields(&entry("GET / HTTP/1.1\r\nCookie: s=1\r\n\r\n", None)).0);
     let form = "POST /f HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\na=b";
     assert!(derive_history_fields(&entry(form, None)).0);
-    let json = "POST /f HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
-    assert!(!derive_history_fields(&entry(json, None)).0);
+    let with_body = |kind: &str, body: &str| {
+        let request = format!("POST /f HTTP/1.1\r\nContent-Type: {kind}\r\n\r\n{body}");
+        derive_history_fields(&entry(&request, None)).0
+    };
+    assert!(with_body("application/json", "{\"id\":1}"));
+    assert!(with_body("application/vnd.api+json", "[{\"id\":1}]"));
+    assert!(with_body("text/xml; charset=utf-8", "<id>1</id>"));
+    assert!(with_body(
+        "multipart/form-data; boundary=b",
+        "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--b--\r\n"
+    ));
+    assert!(!with_body("application/json", " {} "));
+    assert!(!with_body("text/plain", "a=b"));
+    assert!(!with_body("application/octet-stream", "a=b"));
 }
 
 #[test]

@@ -272,7 +272,8 @@ pub fn html_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'&'
-            && let Some(end) = s[i..].find(';')
+            // The longest name is `thetasym`; a number may have leading zeros.
+            && let Some(end) = bytes[i..].iter().take(34).position(|&b| b == b';')
         {
             let entity = &s[i + 1..i + end];
             let decoded = if let Some(num) = entity.strip_prefix('#') {
@@ -293,8 +294,7 @@ pub fn html_decode(s: &str) -> String {
                     "gt" => Some(">".to_string()),
                     "quot" => Some("\"".to_string()),
                     "apos" => Some("'".to_string()),
-                    "nbsp" => Some("\u{00a0}".to_string()),
-                    _ => None,
+                    name => crate::html_entities::named(name).map(String::from),
                 }
             };
             if let Some(d) = decoded {

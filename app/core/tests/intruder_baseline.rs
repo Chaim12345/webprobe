@@ -155,7 +155,7 @@ fn request_zero_precedes_all_four_payload_matrices_and_is_exported() {
             }
             assert_eq!(row.status, "200");
             assert!(!row.error);
-            assert_eq!(row.matches, vec![true]);
+            assert_eq!(row.matches, vec![1]);
             assert!(seen.contains(&row.request));
         }
         let csv = run::results_csv(&rows, state.sets, &state.settings);

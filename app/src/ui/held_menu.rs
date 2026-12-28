@@ -303,8 +303,9 @@ fn run_shared(app: &mut App, ctx: &egui::Context, action: RepAction) {
         RepAction::ToSequencer => send_to(app, "sequencer"),
         RepAction::ToOrganizer => send_to(app, "organizer"),
         RepAction::ToComparerRequest => {
-            let bytes = app.icpt.bytes();
-            match entry(app) {
+            let selected = rep::selected_text(&app.icpt.text, sel);
+            let bytes = (selected.as_ref()).map_or_else(|| app.icpt.bytes(), |s| s.clone().into());
+            match entry(app).filter(|_| selected.is_none()) {
                 Some(e) => {
                     let sent = crate::sent::Sent::of(&e);
                     app.comparer.push_sent(&bytes, sent);
@@ -314,7 +315,8 @@ fn run_shared(app: &mut App, ctx: &egui::Context, action: RepAction) {
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
-            app.decoder.input = app.icpt.bytes();
+            let selected = rep::selected_text(&app.icpt.text, sel);
+            app.decoder.input = selected.map_or_else(|| app.icpt.bytes(), String::into_bytes);
             app.tab = crate::nav::Tab::Decoder;
         }
         RepAction::InsertCollaboratorPayload => {

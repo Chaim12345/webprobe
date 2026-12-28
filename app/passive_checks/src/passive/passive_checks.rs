@@ -996,8 +996,21 @@ fn password_get(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 
 /// CSRF: a password-bearing POST form without an anti-CSRF token field
 /// (burp.Zbjf SCANNER_ACTIVE_CHECKS_CSRF; passive variant of the family).
+/// Only a body that a form of another site can send: a browser asks the server
+/// before it sends JSON across origins.
 fn csrf_form_token(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let e = cx.e;
+    let kind = util::get_header(&cx.req.headers, "Content-Type").unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    let of_a_form = [
+        "",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+        "text/plain",
+    ];
+    if !of_a_form.iter().any(|form| kind.eq_ignore_ascii_case(form)) {
+        return;
+    }
     let req_body =
         String::from_utf8_lossy(body_slice(&e.req_raw, cx.req.head_len.min(e.req_raw.len())))
             .to_lowercase();
@@ -3689,6 +3702,31 @@ mod tests {
             );
         }
         assert_eq!(pack::db_strings(b"provider=sqloledb;data source=srv;initial catalog=x;uid=u;pwd= ;'....................", usize::MAX).1, 2 | 4, "the first pair (provider=) is skipped; an empty pwd counts but adds no flag");
+    }
+
+    #[test]
+    fn only_a_body_a_form_can_send_misses_a_csrf_token() {
+        let post = |kind: &str, body: &str| {
+            let req = format!("POST /login HTTP/1.1\r\nHost: example.com\r\n{kind}\r\n{body}");
+            let e = ex_req("/login", &req, "Content-Type: text/html\r\n", "hello");
+            only(&e, CH_CSRF).len()
+        };
+        let form = "user=a&password=b";
+        for kind in [
+            "Content-Type: application/x-www-form-urlencoded\r\n",
+            "content-type: Application/X-WWW-Form-Urlencoded; charset=UTF-8\r\n",
+            "Content-Type: text/plain\r\n",
+            "",
+        ] {
+            assert_eq!(post(kind, form), 1, "{kind}");
+        }
+        assert_eq!(
+            post(
+                "Content-Type: application/json\r\n",
+                r#"{"user":"a","password":"b"}"#
+            ),
+            0
+        );
     }
 
     #[test]

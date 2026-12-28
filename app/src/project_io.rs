@@ -215,6 +215,7 @@ pub(crate) struct Recorded {
     crawl_items: webprobe_core::history::Shot,
     websockets: Vec<net::WsRow>,
     ws_services: std::collections::HashMap<u64, (bool, u16)>,
+    ws_annotations: Vec<project::ProjectWsAnnotation>,
     issues: std::sync::Arc<Vec<crate::scan::ScanIssue>>,
     organizer: Vec<crate::organizer::OrganizerItem>,
     /// Each Repeater tab's response and < > history, in tab order.
@@ -241,6 +242,7 @@ impl Recorded {
             crawl_items: app.shared.crawl.items.shot(),
             websockets: app.shared.ws.history.every_row(),
             ws_services: app.shared.ws.known_services(),
+            ws_annotations: project::ProjectWsAnnotation::capture(&app.shared),
             issues: app.shared.issues.snapshot(),
             organizer: app.shared.organizer().lock().items.clone(),
             repeater: (app.shared.repeaters.lock().iter())
@@ -271,6 +273,7 @@ impl Recorded {
             .map(|e| project::ProjectWebsocket::from_entry(e))
             .collect();
         data.websocket_services = project::ws_services_of(&self.ws_services, &data.websockets);
+        data.websocket_annotations = self.ws_annotations;
         data.issues = (self.issues.iter())
             .map(project::ProjectIssue::from_issue)
             .collect();
@@ -748,6 +751,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                                     .step
                                     .as_ref()
                                     .map(webprobe_core::steps::Step::saved_op),
+                                part: stage.part,
                             };
                             prev = text;
                             step
@@ -1304,6 +1308,7 @@ pub(crate) fn apply_project_with(
                 .collect(),
             &project::ws_service_tuples(&data.websocket_services),
         );
+        project::ProjectWsAnnotation::restore(&app.shared, &data.websocket_annotations);
     }
     let listen = &app.shared.listen;
     let was = (
@@ -1840,6 +1845,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         project::ProjectDecoder::decode(&data.decoder.input, data.decoder.input_b64.as_deref());
     app.decoder.output =
         project::ProjectDecoder::decode(&data.decoder.output, data.decoder.output_b64.as_deref());
+    app.decoder.made_from.clone_from(&app.decoder.input);
+    app.decoder.selected = None;
     app.decoder.hex_edit.clear();
     app.decoder.form = None;
     // A message, a half-run recipe and what the saved lists said are about
@@ -1857,6 +1864,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             bytes: project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
             hex: s.hex,
             step: (s.op.as_deref()).map(webprobe_core::steps::Step::from_saved_op),
+            part: s.part,
         })
         .collect();
     // Organizer.
@@ -2156,11 +2164,34 @@ fn project_results_of(
             attempts: row.attempts,
             request_b64: webprobe_core::util::b64_encode(&row.request),
             response_b64: row.response.as_deref().map(webprobe_core::util::b64_encode),
-            matches: row.matches.clone(),
+            matches: row.matches.iter().map(|n| *n > 0).collect(),
+            match_counts: row.matches.clone(),
             extracts: row.extracts.clone(),
-            reflected: row.reflected.clone(),
+            reflected: row.reflected.iter().map(|n| *n > 0).collect(),
+            reflected_counts: row.reflected.clone(),
+            first_byte_ms: row.first_byte_ms,
+            why: row.why.clone(),
+            comment: row.comment.clone(),
+            highlight: row.highlight,
+            redirects: (row.redirects.iter())
+                .map(|r| project::ProjectIntruderRedirect {
+                    response_b64: webprobe_core::util::b64_encode(&r.response),
+                    host: r.to.0.clone(),
+                    port: r.to.1,
+                    https: r.to.2,
+                    request_b64: webprobe_core::util::b64_encode(&r.request),
+                })
+                .collect(),
         })
         .collect()
+}
+
+/// The saved counts, or 1 for what an older file only says was found.
+fn counts(counts: &[u32], found: &[bool]) -> Vec<u32> {
+    if counts.len() == found.len() {
+        return counts.to_vec();
+    }
+    found.iter().map(|f| u32::from(*f)).collect()
 }
 
 /// A saved attack's rows as a finished attack against `target` (issue
@@ -2202,9 +2233,20 @@ fn restored_run(
             attempts: r.attempts,
             request: b64(&r.request_b64),
             response: r.response_b64.as_deref().map(b64),
-            matches: r.matches.clone(),
+            matches: counts(&r.match_counts, &r.matches),
             extracts: r.extracts.clone(),
-            reflected: r.reflected.clone(),
+            reflected: counts(&r.reflected_counts, &r.reflected),
+            first_byte_ms: r.first_byte_ms,
+            why: r.why.clone(),
+            comment: r.comment.clone(),
+            highlight: r.highlight.filter(|k| *k < 9),
+            redirects: (r.redirects.iter())
+                .map(|r| webprobe_core::intruder_run::Redirected {
+                    response: b64(&r.response_b64),
+                    to: (r.host.clone(), r.port, r.https),
+                    request: b64(&r.request_b64),
+                })
+                .collect(),
         })
         .collect();
     let settings = p.run_settings.clone().unwrap_or_else(|| editor.clone());

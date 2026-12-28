@@ -2963,17 +2963,20 @@ mod save_restore_tests {
             host: "h.test".into(),
             ..Default::default()
         });
+        app.shared.ws.annotate(5, |a| a.highlight = Some(4));
         app.decoder.input = "a".into();
         let stages = vec![
             crate::tool_state::DecoderStage {
                 bytes: b"b".to_vec(),
                 hex: true,
                 step: None,
+                part: None,
             },
             crate::tool_state::DecoderStage {
                 bytes: b"c".to_vec(),
                 hex: false,
                 step: Some(webprobe_core::steps::Step::plain("rot13")),
+                part: Some((0, 1)),
             },
         ];
         app.decoder.chain = stages.clone();
@@ -2997,9 +3000,10 @@ mod save_restore_tests {
                 attempts: 1,
                 request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-                matches: vec![true],
+                matches: vec![2],
                 extracts: vec![None],
-                reflected: vec![false],
+                reflected: vec![0],
+                ..Default::default()
             }));
         app.intr.x.run = Some(run);
         app.intr.target = "http://h.test:80".into();
@@ -3027,6 +3031,7 @@ mod save_restore_tests {
         assert_eq!(logger[0].hist_id, Some(5));
         assert_eq!(logger[1].source, "repeater", "derived from the tool");
         assert_eq!(fresh.decoder.chain, stages);
+        assert_eq!(fresh.shared.ws.annotation(5).highlight, Some(4));
         let run = fresh
             .intr
             .x
@@ -3130,9 +3135,10 @@ mod save_restore_tests {
                 attempts: 1,
                 request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-                matches: vec![true],
+                matches: vec![2],
                 extracts: vec![None],
-                reflected: vec![false],
+                reflected: vec![0],
+                ..Default::default()
             }));
         app.intr.x.run = Some(run);
         app.intr.target = "http://h.test:80".into();
@@ -3341,10 +3347,19 @@ mod save_restore_tests {
                 attempts: 1,
                 request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"HTTP/1.1 200 OK\r\n\r\nerror".to_vec()),
-                matches: vec![true],
-                extracts: Vec::new(),
-                reflected: Vec::new(),
+                matches: vec![2],
+                first_byte_ms: Some(3),
+                why: "said".into(),
+                comment: "look again".into(),
+                highlight: Some(4),
+                redirects: vec![webprobe_core::intruder_run::Redirected {
+                    response: b"HTTP/1.1 302 Found\r\n\r\n\xff".to_vec(),
+                    to: ("other.test".into(), 8443, true),
+                    request: b"GET /next HTTP/1.1\r\n\r\n".to_vec(),
+                }],
+                ..Default::default()
             }));
+        let before = run.snapshot_rows()[0].clone();
         app.intr.x.run = Some(run);
         app.intr.x.settings = editor.clone();
         app.intr.target = "http://h.test:80".into();
@@ -3377,13 +3392,20 @@ mod save_restore_tests {
             .as_ref()
             .expect("saved attack results restored");
         assert_eq!(restored.settings.grep_match.items, ["error"]);
-        let cols = result_columns(restored.sets, &restored.settings);
-        let cells = restored.snapshot_rows()[0].cells(restored.sets, &restored.settings);
+        let after = restored.snapshot_rows()[0].clone();
+        assert_eq!(after.redirects, before.redirects);
+        assert_eq!((after.first_byte_ms, &after.why), (Some(3), &before.why));
+        assert_eq!(
+            (&after.comment[..], after.highlight),
+            ("look again", Some(4))
+        );
+        let cols = result_columns(restored.shape(), &restored.settings);
+        let cells = restored.snapshot_rows()[0].cells(restored.shape(), &restored.settings);
         let at = cols
             .iter()
             .position(|c| c == "error")
             .expect("error column");
-        assert_eq!(cells[at], "1");
+        assert_eq!(cells[at], "2");
         assert!(!cols.iter().any(|c| c == "welcome"));
 
         // An older file has no captured settings: rows use the editor's.
@@ -3393,7 +3415,7 @@ mod save_restore_tests {
         apply_project(&mut legacy, &older, true);
         let legacy_run = legacy.intr.x.run.as_ref().expect("rows still restore");
         assert_eq!(legacy_run.settings.grep_match.items, ["welcome"]);
-        let legacy_cols = result_columns(legacy_run.sets, &legacy_run.settings);
+        let legacy_cols = result_columns(legacy_run.shape(), &legacy_run.settings);
         assert!(legacy_cols.iter().any(|c| c == "welcome"));
         assert!(!legacy_cols.iter().any(|c| c == "error"));
     }

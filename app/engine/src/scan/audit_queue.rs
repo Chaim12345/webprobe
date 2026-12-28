@@ -52,6 +52,9 @@ fn parameter_names(e: &HistEntry) -> Vec<String> {
         if let Ok(serde_json::Value::Object(object)) = serde_json::from_slice(body) {
             names.extend(object.keys().cloned());
         }
+        // Every request of a GraphQL API has the same three: what it tests is
+        // its operation.
+        names.extend(super::graphql_operation_sent(&e.path, body));
     } else if kind.contains("x-www-form-urlencoded") {
         names.extend(pairs(&String::from_utf8_lossy(body)));
     }

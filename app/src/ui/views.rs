@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::dialog::WindowExt as _;
+use crate::view_menu::ViewMenu;
 
 /// The two-sided editor and the exact line diff live in `analysis_ui`; this only
 /// supplies the selected history entry for its "selected request/response" buttons.
@@ -854,7 +855,7 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
 
 /// The Logger's own columns; the user's regex columns and the Bambda column
 /// come after them.
-const LOGGER_COLUMNS: usize = 13;
+const LOGGER_COLUMNS: usize = 14;
 
 fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
     [
@@ -870,6 +871,8 @@ fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
         table::Column::new("Length", 70.0),
         table::Column::new("MIME type", 90.0),
         table::Column::new("Start response timer", 130.0),
+        table::Column::new("End response timer", 130.0),
+        // Last: `logger_view` writes a team's note into the last of these.
         table::Column::new("Notes", 160.0),
     ]
 }
@@ -877,6 +880,11 @@ fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
 /// Milliseconds from the request to the first byte of its response.
 fn logger_start_ms(e: &crate::logger::LogEntry) -> Option<u64> {
     e.timing?.start_ms()
+}
+
+/// Milliseconds from the request to the end of its response.
+fn logger_end_ms(e: &crate::logger::LogEntry) -> Option<u64> {
+    e.timing?.end_ms()
 }
 
 /// What the Logger shows of `e` in column `col` of [`logger_columns`].
@@ -895,6 +903,7 @@ fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
         9 => e.resp_len.to_string(),
         10 => logger_mime_label(&e.mime),
         11 => logger_start_ms(e).map_or_else(String::new, |ms| ms.to_string()),
+        12 => logger_end_ms(e).map_or_else(String::new, |ms| ms.to_string()),
         _ => e.note.clone(),
     }
 }
@@ -983,6 +992,7 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
         // Rows without a number come before those with one.
         7 => (e.param_count).map_or_else(String::new, |n| format!("{n:020}")),
         11 => (logger_start_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
+        12 => (logger_end_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
         _ if col < LOGGER_COLUMNS => logger_cell(e, col),
         // A regex column; past them is the Bambda column.
         _ => (rules_ui.verdict(e.id))
@@ -1421,6 +1431,10 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             col.cell(|ui| {
                 table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |id| *id);
                 let mut st = app.log.table.clone();
+                if st.hidden.is_empty() {
+                    // `true` is shown: "End response timer" is off at first.
+                    st.hidden = (0..LOGGER_COLUMNS).map(|col| col != 12).collect();
+                }
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
                 // #270: annotations set from the row menu, applied after the
@@ -1648,6 +1662,14 @@ crate::table::copy_menu(ui);
                     .and_then(|e| crate::net::interim::of_history(&app.shared, e.id));
                 let tool_resp = row.as_ref().and_then(|r| r.response.clone());
                 let resp = logger_response(&hist_resp, &tool_resp);
+                let entry = match (&item, &row) {
+                    (Some(e), _) => Some(net::HistEntry::clone(e)),
+                    (None, Some(r)) => log_row_entry(&app.shared, r),
+                    (None, None) => None,
+                };
+                let menu = entry
+                    .as_ref()
+                    .map(|e| ViewMenu::new(app, "Logger", || e.clone()));
                 // #1693: a stored history body is known without reading it.
                 app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
                 app.log.resp_pane.for_page(|| match (&item, &row) {
@@ -1680,29 +1702,16 @@ crate::table::copy_menu(ui);
                     .size(egui_extras::Size::remainder())
                     .horizontal(|mut s2| {
                         s2.cell(|ui| {
-                            crate::msgpane::message_pane(
-                                ui,
-                                "log_req",
-                                "Request",
-                                req.as_deref(),
-                                &mut app.log.req_pane,
-                                false,
-                                h,
-                            )
+                            crate::view_menu::pane(menu.as_ref(), ui, "log_req", req.as_deref(), &mut app.log.req_pane, false, h, resp.is_some())
                         });
                         s2.cell(|ui| {
                             let used = interim_line(ui, "log_interim", interim.as_ref());
-                            crate::msgpane::message_pane(
-                                ui,
-                                "log_resp",
-                                "Response",
-                                resp,
-                                &mut app.log.resp_pane,
-                                true,
-                                h - used,
-                            )
+                            crate::view_menu::pane(menu.as_ref(), ui, "log_resp", resp, &mut app.log.resp_pane, true, h - used, resp.is_some())
                         });
                     });
+                if let Some(menu) = menu {
+                    menu.finish(app, ui.ctx());
+                }
             });
         });
 }
@@ -2395,6 +2404,7 @@ crate::table::copy_menu(ui);
                                         .set_note(id, &item.note);
                                 }
                             });
+                            let menu = ViewMenu::new(app, "Organizer", || organizer_entry(&item));
                             let h = ui.available_height().max(full * 0.5);
                             egui_extras::StripBuilder::new(ui)
                                 .size(egui_extras::Size::remainder())
@@ -2405,28 +2415,13 @@ crate::table::copy_menu(ui);
                                     let resp = (!item.response.is_empty())
                                         .then(|| item.response_bytes());
                                     s2.cell(|ui| {
-                                        crate::msgpane::message_pane(
-                                            ui,
-                                            "org_req",
-                                            "Request",
-                                            req,
-                                            &mut app.org.req_pane,
-                                            false,
-                                            h,
-                                        )
+                                        crate::view_menu::pane(Some(&menu), ui, "org_req", req, &mut app.org.req_pane, false, h, resp.is_some())
                                     });
                                     s2.cell(|ui| {
-                                        crate::msgpane::message_pane(
-                                            ui,
-                                            "org_resp",
-                                            "Response",
-                                            resp,
-                                            &mut app.org.resp_pane,
-                                            true,
-                                            h,
-                                        )
+                                        crate::view_menu::pane(Some(&menu), ui, "org_resp", resp, &mut app.org.resp_pane, true, h, resp.is_some())
                                     });
                                 });
+                            menu.finish(app, ui.ctx());
                         });
                     });
             });
@@ -2894,6 +2889,7 @@ mod logger_column_tests {
             param_count: Some(2),
             timing: Some(webprobe_core::hist::Timing {
                 start_nanos: Some(41_900_000),
+                end_nanos: Some(55_000_000),
                 ..Default::default()
             }),
             ..Default::default()
@@ -2902,9 +2898,15 @@ mod logger_column_tests {
         assert_eq!(cell(&e, "Query"), "x=1&next=/b?c");
         assert_eq!(cell(&e, "Param count"), "2");
         assert_eq!(cell(&e, "Start response timer"), "41");
+        assert_eq!(cell(&e, "End response timer"), "55");
         assert_eq!(cell(&e, "Notes"), "mine");
         (e.path, e.param_count, e.timing) = ("/a".into(), None, None);
-        for blank in ["Query", "Param count", "Start response timer"] {
+        for blank in [
+            "Query",
+            "Param count",
+            "Start response timer",
+            "End response timer",
+        ] {
             assert_eq!(cell(&e, blank), "", "{blank}");
         }
     }

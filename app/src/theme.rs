@@ -1356,6 +1356,28 @@ pub fn window_pos(ctx: &egui::Context) -> egui::Pos2 {
     egui::pos2(r.left() + 60.0, r.top() + 96.0)
 }
 
+/// The names of the row highlights, in Burp's menu order.
+pub const HIGHLIGHT_NAMES: [&str; 9] = [
+    "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Pink", "Magenta", "Gray",
+];
+
+/// The background and text colour of highlight `k`, in Burp's menu order
+/// (ui.highlight.0..8, LightTheme.json).
+pub fn highlight_colours(k: u8) -> (egui::Color32, egui::Color32) {
+    let (bg, fg) = match k {
+        0 => (0xFF6464, 0xFFFFFF),
+        1 => (0xFFC864, 0x000000),
+        2 => (0xFFFF64, 0x000000),
+        3 => (0x64FF64, 0x000000),
+        4 => (0x64FFFF, 0x000000),
+        5 => (0x6464FF, 0xFFFFFF),
+        6 => (0xFFC8C8, 0x000000),
+        7 => (0xFF64FF, 0x000000),
+        _ => (0xB4B4B4, 0x000000),
+    };
+    (c(bg), c(fg))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

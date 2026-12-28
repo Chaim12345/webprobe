@@ -25,6 +25,8 @@ pub struct WsFilter {
     pub negative: bool,
     pub regex: bool,
     pub hide_control: bool,
+    pub only_commented: bool,
+    pub only_highlighted: bool,
 }
 
 /// Burp's `proxy.web_sockets_history_display_filter` in project options
@@ -35,8 +37,8 @@ impl WsFilter {
     pub fn to_burp_options(&self) -> serde_json::Value {
         serde_json::json!({
             "by_annotation": {
-                "show_only_commented_items": false,
-                "show_only_highlighted_items": false
+                "show_only_commented_items": self.only_commented,
+                "show_only_highlighted_items": self.only_highlighted
             },
             "by_listener": { "listener_port": "" },
             "by_request_type": {
@@ -72,6 +74,14 @@ impl WsFilter {
                 &mut self.in_scope_only,
                 "/by_request_type/show_only_in_scope_items",
             ),
+            (
+                &mut self.only_commented,
+                "/by_annotation/show_only_commented_items",
+            ),
+            (
+                &mut self.only_highlighted,
+                "/by_annotation/show_only_highlighted_items",
+            ),
             (&mut self.case_sensitive, "/by_search/case_sensitive"),
             (&mut self.negative, "/by_search/negative_search"),
             (&mut self.regex, "/by_search/regex"),
@@ -86,17 +96,11 @@ impl WsFilter {
         {
             self.term = t.to_string();
         }
-        for path in [
-            "/by_annotation/show_only_commented_items",
-            "/by_annotation/show_only_highlighted_items",
-            "/filter_disabled",
-        ] {
-            if flag(path) == Some(true) {
-                notes.push(format!(
-                    "proxy.web_sockets_history_display_filter{} is not supported; ignored",
-                    path.replace('/', ".")
-                ));
-            }
+        if flag("/filter_disabled") == Some(true) {
+            notes.push(
+                "proxy.web_sockets_history_display_filter.filter_disabled is not supported; ignored"
+                    .to_string(),
+            );
         }
         if (v.pointer("/filter_mode")).is_some_and(|mode| mode != "SETTINGS") {
             notes.push("proxy.web_sockets_history_display_filter.filter_mode other than SETTINGS is not supported; the settings filter is used".to_string());
@@ -235,6 +239,9 @@ pub struct WsKey {
     pub sort: Option<(usize, bool)>,
     /// How many messages were edited, when the table is in that order.
     pub edited: usize,
+    /// How many have notes and how many a highlight, when the filter or the
+    /// order asks for these.
+    pub annotated: (usize, usize),
 }
 
 /// What the upgrade request says of a connection.
@@ -253,6 +260,17 @@ impl Connection {
 
 type Connections = HashMap<u64, Connection>;
 
+/// For [`WsKey::annotated`].
+pub fn annotated(shared: &net::Shared, filter: &WsFilter, sort_col: usize) -> (usize, usize) {
+    if !(filter.only_commented || filter.only_highlighted || sort_col == 7) {
+        return (0, 0);
+    }
+    let all = shared.ws.annotations.lock();
+    let notes = all.values().filter(|a| !a.notes.is_empty()).count();
+    let colours = all.values().filter(|a| a.highlight.is_some()).count();
+    (notes, colours)
+}
+
 /// Decides about each message, on the UI thread or on a worker.
 struct Reader {
     shared: Arc<net::Shared>,
@@ -265,6 +283,10 @@ struct Reader {
 impl Reader {
     fn sort_key(&self, e: &net::WsEntry) -> WsSortKey {
         let col = self.sort.map_or(0, |(col, _)| col);
+        if col == 7 {
+            let notes = self.shared.ws.annotation(e.id).notes;
+            return WsSortKey::Text(notes.to_lowercase());
+        }
         let edited = col == 3 && self.shared.ws.edited.lock().contains(&e.id);
         ws_sort_key(e, col, edited)
     }
@@ -293,7 +315,14 @@ impl Reader {
             })
         };
         let url = connection.map_or("", |c| c.url.as_str());
-        let shown = self.filter.shows(e, url, in_scope)
+        let f = &self.filter.filter;
+        let annotated = || {
+            let a = self.shared.ws.annotation(e.id);
+            (!f.only_commented || !a.notes.is_empty())
+                && (!f.only_highlighted || a.highlight.is_some())
+        };
+        let shown = (!(f.only_commented || f.only_highlighted) || annotated())
+            && self.filter.shows(e, url, in_scope)
             && self.bambda.as_ref().is_none_or(|run| run.keeps(e.id));
         shown.then(|| (self.sort_key(e), e.id))
     }
@@ -469,6 +498,45 @@ impl WsRows {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_the_messages_with_notes_or_a_highlight() {
+        let shared = net::Shared::in_memory();
+        for id in 1..=3 {
+            shared.ws.history.push(net::WsEntry {
+                id,
+                ts: id,
+                host: "a.test".into(),
+                direction: "client -> server".into(),
+                opcode: "text".into(),
+                payload: b"x".to_vec().into(),
+                socket: 0,
+            });
+        }
+        shared.ws.annotate(2, |a| a.notes = "seen".into());
+        shared.ws.annotate(3, |a| a.highlight = Some(0));
+        let shown = |filter: WsFilter| {
+            let (ctx, mut rows) = (egui::Context::default(), WsRows::default());
+            let mut key = key(filter, None);
+            key.annotated = annotated(&shared, &key.filter, 0);
+            while !rows.rows.is_current(&key) || rows.is_building() {
+                rows.update(&ctx, &shared, &key, None, None);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            rows.rows.iter().map(|r| r.1).collect::<Vec<_>>()
+        };
+        let commented = WsFilter {
+            only_commented: true,
+            ..Default::default()
+        };
+        let highlighted = WsFilter {
+            only_highlighted: true,
+            ..Default::default()
+        };
+        assert_eq!(shown(WsFilter::default()), [1, 2, 3]);
+        assert_eq!(shown(commented), [2]);
+        assert_eq!(shown(highlighted), [3]);
+    }
+
     fn message(id: u64, socket: u64, payload: &[u8]) -> net::WsEntry {
         net::WsEntry {
             id,
@@ -500,6 +568,7 @@ mod tests {
             scope: String::new(),
             sort,
             edited: 0,
+            annotated: (0, 0),
         }
     }
 
@@ -535,9 +604,10 @@ mod tests {
         assert_eq!(&g.to_burp_options(), burp);
         assert_eq!(&WsFilter::default().to_burp_options(), burp);
         g.apply_burp_options(
-            &serde_json::json!({"by_request_type": {"hide_outgoing_messages": true}, "by_annotation": {"show_only_highlighted_items": true}}),
+            &serde_json::json!({"by_request_type": {"hide_outgoing_messages": true}, "by_annotation": {"show_only_highlighted_items": true}, "filter_disabled": true}),
             &mut notes,
         );
+        assert!(g.only_highlighted && !g.only_commented);
         assert!(g.hide_outgoing && notes.len() == 1, "{notes:?}");
         let mut f = WsFilter::default();
         let out = e("client -> server", "text", "Hello");

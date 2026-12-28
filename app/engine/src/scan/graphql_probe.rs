@@ -23,7 +23,11 @@ pub fn graphql_query(req: &[u8]) -> Option<(String, GqlStyle)> {
 /// [`graphql_query`] for a request already parsed (`p` is
 /// `util::parse_http(req)`; #1695).
 pub fn graphql_query_parsed(req: &[u8], p: &util::HttpParts) -> Option<(String, GqlStyle)> {
-    let body = &req[p.head_len.min(req.len())..];
+    graphql_query_in(&p.path, &req[p.head_len.min(req.len())..])
+}
+
+/// [`graphql_query`] of a request to `target` with `body`.
+fn graphql_query_in(target: &str, body: &[u8]) -> Option<(String, GqlStyle)> {
     if let Ok(serde_json::Value::Object(m)) = serde_json::from_slice::<serde_json::Value>(body)
         && let Some(q) = m.get("query").and_then(|q| q.as_str())
     {
@@ -36,7 +40,7 @@ pub fn graphql_query_parsed(req: &[u8], p: &util::HttpParts) -> Option<(String, 
                 .map(|(_, v)| util::url_decode(&v.replace('+', " ")))
         })
     };
-    if let Some(q) = p.path.split_once('?').and_then(|(_, q)| param(q)) {
+    if let Some(q) = target.split_once('?').and_then(|(_, q)| param(q)) {
         return Some((q, GqlStyle::Get));
     }
     param(&String::from_utf8_lossy(body)).map(|q| (q, GqlStyle::Form))
@@ -50,6 +54,128 @@ pub fn graphql_response_body(body: &[u8]) -> Option<serde_json::Map<String, serd
             Some(m)
         }
         _ => None,
+    }
+}
+
+/// The paths Burp probes for a GraphQL endpoint (burp.Zeuo.Zc, decoded).
+pub const GRAPHQL_PATHS: [&str; 13] = [
+    "/graphql",
+    "/api",
+    "/api/graphql",
+    "/graphql/api",
+    "/graphql/graphql",
+    "/v1/api",
+    "/v1/api/graphql",
+    "/api/v1",
+    "/api/graphql/v1",
+    "/v1/graphql/api",
+    "/graphql/api/v1",
+    "/v1/graphql",
+    "/graphql/v1",
+];
+
+/// What a GraphQL document asks for: its kind and the fields at its top,
+/// "mutation createPaste", without aliases, arguments or values. `None` for
+/// text that is no GraphQL operation.
+pub fn graphql_operation(doc: &str) -> Option<String> {
+    let mut chars = doc.char_indices().peekable();
+    let mut kind = None;
+    let mut fields: Vec<&str> = Vec::new();
+    // Open brackets: `{` of selection sets, and `(` or `[` or a `{` inside.
+    let (mut sets, mut arguments) = (0usize, 0usize);
+    let mut spread = false;
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '#' => while chars.next_if(|(_, c)| *c != '\n').is_some() {},
+            '"' if doc[at..].starts_with("\"\"\"") => {
+                let end = doc[at + 3..]
+                    .find("\"\"\"")
+                    .map_or(doc.len(), |i| at + i + 6);
+                while chars.next_if(|(i, _)| *i < end).is_some() {}
+            }
+            '"' => {
+                while let Some((_, c)) = chars.next() {
+                    match c {
+                        '\\' => drop(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '(' | '[' => arguments += 1,
+            ')' | ']' => arguments = arguments.saturating_sub(1),
+            '{' | '}' if arguments > 0 => {}
+            '{' => {
+                kind.get_or_insert("query");
+                sets += 1;
+            }
+            '}' if sets <= 1 => break,
+            '}' => sets -= 1,
+            '.' => spread = true,
+            '@' | '$' => {
+                while chars
+                    .next_if(|(_, c)| c.is_ascii_alphanumeric() || *c == '_')
+                    .is_some()
+                {}
+            }
+            _ if c.is_ascii_alphabetic() || c == '_' => {
+                let mut end = at + 1;
+                while let Some((i, _)) =
+                    chars.next_if(|(_, c)| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    end = i + 1;
+                }
+                let name = &doc[at..end];
+                if arguments > 0 {
+                    continue;
+                }
+                if sets == 0 {
+                    match (kind, name) {
+                        (None, "query" | "mutation" | "subscription") => kind = Some(name),
+                        (None, _) => return None,
+                        _ => {}
+                    }
+                } else if sets == 1 {
+                    while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {}
+                    if chars.next_if(|(_, c)| *c == ':').is_some() {
+                        continue;
+                    }
+                    if !(std::mem::take(&mut spread) && name == "on") {
+                        fields.push(name);
+                    }
+                }
+            }
+            _ if c.is_whitespace() || matches!(c, ',' | '!' | ':' | '=') => {}
+            _ if arguments > 0 || sets > 1 => {}
+            _ => return None,
+        }
+    }
+    let kind = kind.filter(|_| !fields.is_empty())?;
+    fields.sort_unstable();
+    fields.dedup();
+    Some(format!("{kind} {}", fields.join(" ")))
+}
+
+/// The GraphQL operation a request to `target` with `body` sends. A client
+/// of persisted queries sends its name only.
+pub fn graphql_operation_sent(target: &str, body: &[u8]) -> Option<String> {
+    if let Some((query, _)) = graphql_query_in(target, body) {
+        return graphql_operation(&query);
+    }
+    let sent: serde_json::Value = serde_json::from_slice(body).ok()?;
+    sent.pointer("/extensions/persistedQuery")?;
+    Some(sent.get("operationName")?.as_str()?.to_string())
+}
+
+/// The [`crate::crawl::location_id`] of an item. The operations of a GraphQL
+/// API share one address, so each of them is a location of its own.
+pub(super) fn item_location(e: &crate::net::HistEntry) -> String {
+    let id = crate::crawl::location_id(&e.method, e.https, &e.host, e.port, &e.path);
+    let head_len = util::parse_http(&e.req_raw).head_len;
+    let body = e.req_raw.get(head_len..).unwrap_or_default();
+    match graphql_operation_sent(&e.path, body) {
+        Some(operation) => format!("{id} {operation}"),
+        None => id,
     }
 }
 
@@ -100,4 +226,51 @@ pub fn jwk_set_private_material(body: &[u8]) -> Option<Vec<String>> {
 
 pub fn react2shell_hit(status: &str, body: &str) -> bool {
     status == "500" && body.contains("E{\"digest\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_operation_is_its_kind_and_its_top_fields() {
+        let is = |doc: &str, want: &str| {
+            assert_eq!(graphql_operation(doc).as_deref(), Some(want), "{doc}");
+        };
+        is("{ pastes(limit: 5) { id } }", "query pastes");
+        is(
+            "query A($id: ID! = \"}\") @live { me { name(x: {y: 1}) } mine: item(id: $id) { id } }",
+            "query item me",
+        );
+        is(
+            "mutation{createPaste(title:\"{ a }\"){id}}",
+            "mutation createPaste",
+        );
+        is(
+            "query { ...Rest } fragment Rest on Query { users { id } }",
+            "query Rest",
+        );
+        is("# a { comment }\nquery { a }", "query a");
+        is("query { a(text: \"\"\"a \" } \"\"\") b }", "query a b");
+        for text in ["shoes", "red {shoes}", "", "query", "{}", "query {"] {
+            assert_eq!(graphql_operation(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_persisted_query_is_told_by_its_name() {
+        let sent = |body: &str| graphql_operation_sent("/graphql", body.as_bytes());
+        assert_eq!(
+            sent(r#"{"operationName":"Me","extensions":{"persistedQuery":{"version":1}}}"#)
+                .as_deref(),
+            Some("Me")
+        );
+        assert_eq!(sent(r#"{"operationName":"Me"}"#), None);
+        assert_eq!(sent(r#"{"query":"{me{id}}"}"#).as_deref(), Some("query me"));
+        assert_eq!(
+            graphql_operation_sent("/graphql?query=%7Bme%7Bid%7D%7D", b"").as_deref(),
+            Some("query me")
+        );
+        assert_eq!(graphql_operation_sent("/search?query=shoes", b""), None);
+    }
 }
