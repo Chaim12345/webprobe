@@ -441,20 +441,7 @@ pub(crate) fn highlight_strip(ui: &egui::Ui, row: egui::Rect, highlight: Option<
     }
 }
 
-pub(crate) fn highlight_colours(k: u8) -> (egui::Color32, egui::Color32) {
-    let (bg, fg) = match k {
-        0 => (0xFF6464, 0xFFFFFF),
-        1 => (0xFFC864, 0x000000),
-        2 => (0xFFFF64, 0x000000),
-        3 => (0x64FF64, 0x000000),
-        4 => (0x64FFFF, 0x000000),
-        5 => (0x6464FF, 0xFFFFFF),
-        6 => (0xFFC8C8, 0x000000),
-        7 => (0xFF64FF, 0x000000),
-        _ => (0xB4B4B4, 0x000000),
-    };
-    (c(bg), c(fg))
-}
+pub(crate) use crate::theme::highlight_colours;
 
 /// The place of a row that was deleted since the table's list was made: the
 /// next frame has a new list.

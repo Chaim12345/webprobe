@@ -378,6 +378,10 @@ impl CompiledCapture {
         }
     }
 
+    pub fn filter(&self) -> &CaptureFilter {
+        &self.filter
+    }
+
     /// Whether this result is kept in the attack's results.
     pub fn keeps(&self, row: &ResultRow) -> bool {
         let f = &self.filter;
@@ -983,6 +987,9 @@ pub struct ResultRow {
     /// The redirections followed: `request` was answered by the first one's
     /// `response`, and `response` answers the last one's `request`.
     pub redirects: Vec<Redirected>,
+    /// The user's comment and highlight colour (0 to 8).
+    pub comment: String,
+    pub highlight: Option<u8>,
 }
 
 /// Where a request goes: host, port and TLS.
@@ -1106,6 +1113,7 @@ impl ResultRow {
                 });
             }
         }
+        out.push(self.comment.clone());
         out
     }
 }
@@ -1151,6 +1159,7 @@ pub fn result_columns(shape: impl Into<Shape>, cfg: &AttackSettings) -> Vec<Stri
             }
         }
     }
+    out.push("Comment".into());
     out
 }
 
@@ -1336,6 +1345,14 @@ pub struct RunState {
 }
 
 impl RunState {
+    /// Change the comment or the highlight of result `number`.
+    pub fn annotate(&self, number: usize, change: impl FnOnce(&mut ResultRow)) {
+        let mut rows = self.rows.lock();
+        if let Some(row) = rows.iter_mut().find(|r| r.number == number) {
+            change(Arc::make_mut(row));
+        }
+    }
+
     /// The columns this attack's results have.
     pub fn shape(&self) -> Shape {
         Shape {
@@ -2761,7 +2778,7 @@ mod tests {
         let csv = results_csv(&[Arc::new(r), row(2, "x", "404", 3)], 1, &cfg);
         assert_eq!(
             csv,
-            "Request,Payload,Status code,Response received,Response completed,Error,Length,error\r\n1,\"a,\"\"b\"\"\n\",200,7,7,,12,1\r\n2,x,404,7,7,,3,\r\n"
+            "Request,Payload,Status code,Response received,Response completed,Error,Length,error,Comment\r\n1,\"a,\"\"b\"\"\n\",200,7,7,,12,1,\r\n2,x,404,7,7,,3,,\r\n"
         );
         assert_eq!(
             result_columns(2, &AttackSettings::default())[1..3],

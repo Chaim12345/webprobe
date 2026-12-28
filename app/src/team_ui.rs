@@ -17,12 +17,7 @@ use webprobe_teamclient::{ClientError, Feed, Sequencer, TeamClient};
 use crate::App;
 use crate::feedback::{self, Level};
 
-/// Burp's row highlight colours, index to name (ui.highlight.N.background
-/// in LightTheme.json). Lives here, not in the history view, so this
-/// module stays off the ui module cycle (ADR 0002).
-pub(crate) const HIGHLIGHT_NAMES: [&str; 9] = [
-    "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Pink", "Magenta", "Gray",
-];
+pub(crate) use crate::theme::HIGHLIGHT_NAMES;
 
 /// The suggested server address: the team server listens on loopback by
 /// default (TLS and real LAN binding are the F-26 hardening slice).

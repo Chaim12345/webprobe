@@ -99,6 +99,7 @@ mod kept_ui;
 use webprobe_core::intruder_run;
 mod intruder_counts;
 mod intruder_history;
+mod intruder_results;
 mod intruder_ui;
 use webprobe_core::logger;
 mod manual_issue_ui;

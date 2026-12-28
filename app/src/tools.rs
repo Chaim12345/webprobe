@@ -3346,6 +3346,8 @@ mod save_restore_tests {
                 matches: vec![true],
                 first_byte_ms: Some(3),
                 why: "said".into(),
+                comment: "look again".into(),
+                highlight: Some(4),
                 redirects: vec![webprobe_core::intruder_run::Redirected {
                     response: b"HTTP/1.1 302 Found\r\n\r\n\xff".to_vec(),
                     to: ("other.test".into(), 8443, true),
@@ -3389,6 +3391,10 @@ mod save_restore_tests {
         let after = restored.snapshot_rows()[0].clone();
         assert_eq!(after.redirects, before.redirects);
         assert_eq!((after.first_byte_ms, &after.why), (Some(3), &before.why));
+        assert_eq!(
+            (&after.comment[..], after.highlight),
+            ("look again", Some(4))
+        );
         let cols = result_columns(restored.shape(), &restored.settings);
         let cells = restored.snapshot_rows()[0].cells(restored.shape(), &restored.settings);
         let at = cols

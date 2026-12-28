@@ -17,6 +17,9 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
 use crate::intruder::{self, PayloadSource};
+use crate::intruder_results::{
+    ViewFilter, comment_field, condition_fields, highlight_menu, show_hide_all,
+};
 use crate::intruder_run::{
     self as run, AttackSettings, ExtractEnd, ExtractItem, ExtractStart, ResultRow, RunState,
 };
@@ -512,6 +515,7 @@ pub struct AttackWindow {
     pub req_pane: crate::msgpane::PaneState,
     pub resp_pane: crate::msgpane::PaneState,
     pub table: crate::table::TableState,
+    pub filter: ViewFilter,
     /// Cached sort: (rows, column, ascending) -> row order.
     order_key: (usize, usize, bool),
     order: Vec<usize>,
@@ -535,6 +539,7 @@ impl Default for AttackWindow {
             req_pane: crate::msgpane::PaneState::default(),
             resp_pane: crate::msgpane::PaneState::default(),
             table: crate::table::TableState::sorted(),
+            filter: ViewFilter::default(),
             order_key: (usize::MAX, usize::MAX, false),
             order: Vec::new(),
             order_at: None,
@@ -551,6 +556,7 @@ impl AttackWindow {
         Self {
             table: self.table.clone(),
             shape: self.shape.clone(),
+            filter: self.filter.for_next(),
             ..Self::default()
         }
     }
@@ -1519,72 +1525,9 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
         let cf = &mut x.settings.capture_filter;
         ui.checkbox(&mut cf.enabled, "Apply capture filter");
         ui.add_enabled_ui(cf.enabled, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Capture by status code:");
-                ui.checkbox(&mut cf.status_2xx, "2xx");
-                ui.checkbox(&mut cf.status_3xx, "3xx");
-                ui.checkbox(&mut cf.status_4xx, "4xx");
-                ui.checkbox(&mut cf.status_5xx, "5xx");
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Capture by response type:");
-                ui.checkbox(&mut cf.mime_html, "HTML");
-                ui.checkbox(&mut cf.mime_script, "Script");
-                ui.checkbox(&mut cf.mime_xml, "XML");
-                ui.checkbox(&mut cf.mime_css, "CSS");
-                ui.checkbox(&mut cf.mime_other_text, "Other text");
-                ui.checkbox(&mut cf.mime_images, "Images");
-                ui.checkbox(&mut cf.mime_flash, "Flash");
-                ui.checkbox(&mut cf.mime_other_binary, "Other binary");
-            });
-            ui.horizontal(|ui| {
-                ui.label("Capture by search term:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut cf.search)
-                        .desired_width(240.0)
-                        .font(egui::TextStyle::Monospace),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut cf.regex, "Regex");
-                ui.checkbox(&mut cf.case_sensitive, "Case sensitive");
-                ui.checkbox(&mut cf.negative, "Negative search");
-            });
-            if let Err(e) = cf.pattern() {
-                ui.label(
-                    RichText::new(format!("Invalid regex: {e}"))
-                        .size(12.0)
-                        .color(crate::theme::bad()),
-                )
-                .on_hover_text("An invalid term filters nothing; every result is kept.");
-            }
+            condition_fields(ui, cf, "Capture");
             ui.checkbox(&mut cf.discard_without_response, "Discard items without responses");
-            ui.horizontal(|ui| {
-                if ui.button("Show all").clicked() {
-                    *cf = webprobe_core::intruder_run::CaptureFilter {
-                        enabled: true,
-                        ..Default::default()
-                    };
-                }
-                if ui.button("Hide all").clicked() {
-                    for on in [
-                        &mut cf.status_2xx,
-                        &mut cf.status_3xx,
-                        &mut cf.status_4xx,
-                        &mut cf.status_5xx,
-                        &mut cf.mime_html,
-                        &mut cf.mime_script,
-                        &mut cf.mime_xml,
-                        &mut cf.mime_css,
-                        &mut cf.mime_other_text,
-                        &mut cf.mime_images,
-                        &mut cf.mime_flash,
-                        &mut cf.mime_other_binary,
-                    ] {
-                        *on = false;
-                    }
-                }
-            });
+            show_hide_all(ui, cf);
         });
         ui.add_space(10.0);
         if ui.button("Show last attack results").clicked() {
@@ -1626,16 +1569,6 @@ fn intern(label: &str) -> &'static str {
     let s: &'static str = Box::leak(label.to_string().into_boxed_str());
     t.insert(label.to_string(), s);
     s
-}
-
-/// The request of a result row and where the attack sent it.
-fn sent_to((host, port, https): &(String, u16, bool), request: &[u8]) -> crate::sent::Sent {
-    crate::sent::Sent {
-        request: request.to_vec(),
-        host: host.clone(),
-        port: *port,
-        https: *https,
-    }
 }
 
 pub(crate) fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, bool)) {
@@ -1836,7 +1769,11 @@ pub fn attack_window(
                     w.order_key = key;
                 }
             }
-            let order = w.order.clone();
+            if !w.filter.look(Arc::as_ptr(state) as usize, &rows) {
+                ui.ctx().request_repaint();
+            }
+            let order = w.filter.of(&w.order, &rows);
+            w.filter.bar(ui, order.len(), rows.len());
             // An index past the rows is one the order has not caught up with.
             crate::table::keyboard_select(ui.ctx(), &order, &mut w.row_sel, &mut st, 12, |&i| {
                 rows.get(i).map_or(usize::MAX, |r| r.number)
@@ -1845,7 +1782,7 @@ pub fn attack_window(
             let table_height = (ui.available_height() * 0.42).clamp(120.0, 420.0);
             let sel = w.row_sel;
             let mut pick = None;
-            let mut action: Option<(usize, u8)> = None;
+            let mut action: Option<(usize, &'static str)> = None;
             let view = st.view();
             crate::table::table_body(
                 ui,
@@ -1861,14 +1798,24 @@ pub fn attack_window(
                         ui.cursor().min,
                         egui::vec2(ui.available_width(), 19.0),
                     );
+                    let colours = r.highlight.map(theme::highlight_colours);
                     if sel == Some(r.number) {
                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                        // The selection hides the highlight but for a strip.
+                        if let Some((fill, _)) = colours {
+                            let strip = egui::vec2(5.0, rr.height());
+                            let strip = egui::Rect::from_min_size(rr.min, strip);
+                            ui.painter().rect_filled(strip, 0.0, fill);
+                        }
+                    } else if let Some((fill, _)) = colours {
+                        ui.painter().rect_filled(rr, 0.0, fill);
                     }
+                    let ink = colours.filter(|_| sel != Some(r.number)).map(|c| c.1);
                     let cells: Vec<(usize, String, Option<egui::Color32>)> = r
                         .cells(state.shape(), &state.settings)
                         .into_iter()
                         .enumerate()
-                        .map(|(k, v)| (k, v, None))
+                        .map(|(k, v)| (k, v, ink))
                         .collect();
                     let resp = ui
                         .horizontal(|ui| crate::table::cells(ui, &cols, &view, 19.0, &cells))
@@ -1878,16 +1825,14 @@ pub fn attack_window(
                         pick = Some(r.number);
                     }
                     resp.context_menu(|ui| {
-                        for (code, label) in [
-                            (0u8, "Send to Repeater"),
-                            (1, "Send request to Comparer"),
-                            (2, "Send response to Comparer"),
-                            (3, "Copy as curl command (bash)"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                action = Some((i, code));
-                                ui.close();
-                            }
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.spacing_mut().button_padding.y = 4.0;
+                        if let Some(cmd) = crate::view_menu::row_items(ui, r.response.is_some()) {
+                            action = Some((i, cmd));
+                        }
+                        ui.separator();
+                        if let Some(colour) = highlight_menu(ui) {
+                            state.annotate(r.number, |row| row.highlight = colour);
                         }
                         ui.separator();
                         crate::table::copy_menu(ui);
@@ -1899,32 +1844,15 @@ pub fn attack_window(
                 w.row_sel = pick;
                 w.exchange = None;
             }
-            if let Some((i, code)) = action
-                && let Some(r) = rows.get(i).cloned()
+            if let Some((i, cmd)) = action
+                && let Some(r) = rows.get(i)
             {
-                let (host, port, https) = state.target.clone();
-                match code {
-                    0 => send_row_to_repeater(app, &r, &state.target),
-                    1 => {
-                        let sent = sent_to(&state.target, &r.request);
-                        app.comparer.push_sent(&r.request, sent);
-                        crate::feedback::toast(
-                            crate::feedback::Level::Success,
-                            "Request sent to Comparer",
-                        );
-                    }
-                    2 => {
-                        let sent = sent_to(&state.target, &r.request);
-                        let response = r.response.as_deref().unwrap_or_default();
-                        app.comparer.push_sent(response, sent);
-                        crate::feedback::toast(
-                            crate::feedback::Level::Success,
-                            "Response sent to Comparer",
-                        );
-                    }
-                    _ => ui
-                        .ctx()
-                        .copy_text(run::curl_command(&r.request, https, &host, port)),
+                if cmd == "repeater" {
+                    send_row_to_repeater(app, r, &state.target);
+                } else {
+                    let (host, port, https) = &state.target;
+                    let entry = exchange(host, *port, *https, &r.request, r.response.as_deref());
+                    crate::view_menu::ask(app, ui.ctx(), entry, "Intruder", cmd);
                 }
             }
             let chosen = w
@@ -1957,6 +1885,11 @@ pub fn attack_window(
                         })
                     },
                 );
+            }
+            if let Some(r) = &chosen
+                && comment_field(ui, state, r)
+            {
+                w.order_dirty = true;
             }
             let hops = chosen.as_ref().map_or(0, |r| r.redirects.len());
             if hops > 0 {
