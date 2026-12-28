@@ -9,10 +9,11 @@
 //!
 //! A server that runs JavaScript does so on one thread, so while the payload
 //! waits nobody else gets an answer. A page that answers quickly is therefore
-//! asked for the short delays of [`SHORT`]; the long ones of [`LONG`] are for
-//! a page whose own time could hide those.
+//! asked for the short delays of [`SHORT`], and its answers have to take just
+//! as long as asked: the loop cannot end early. The long ones of [`LONG`] are
+//! for a page whose own time could hide those or pass for them.
 
-use super::{Entry, Outcome, Schedule, Sent, TimedSend, TimingConfig, first_attack};
+use super::{Entry, Outcome, Probe, Schedule, Sent, TimedSend, TimingConfig, look};
 use crate::scan::ScanSpeed;
 use std::time::Duration;
 
@@ -217,7 +218,7 @@ pub struct JsHit<E> {
 /// `Zg_v.Zw` / `Zo`: each payload in turn; the first that delays against
 /// the baseline and then wins `cfg.repeats` pairs is reported. A failed
 /// pair moves on to the next payload, after a try with the long delays when it
-/// was one of the short: the page's own time may have been in the way.
+/// was one of the short.
 pub fn run_ssjs_check<S: TimedSend>(
     s: &mut S,
     value: &str,
@@ -227,17 +228,17 @@ pub fn run_ssjs_check<S: TimedSend>(
 ) -> Outcome<JsHit<S::Evidence>> {
     for p in list {
         let prefix = if p.append { value } else { "" };
-        let mut tried = Tried::LostPair;
+        let mut tried = Tried::Unclear;
         if cfg.baseline_ms <= QUICK_MS {
             tried = test_payload(s, prefix, p, &SHORT, cfg, canary);
         }
-        if matches!(tried, Tried::LostPair) {
+        if matches!(tried, Tried::Unclear) {
             tried = test_payload(s, prefix, p, &LONG, cfg, canary);
         }
         match tried {
             Tried::Hit(hit) => return Outcome::Hit(hit),
             Tried::Stopped => return Outcome::Stopped,
-            Tried::NoDelay | Tried::LostPair => {}
+            Tried::NoDelay | Tried::Unclear => {}
         }
     }
     Outcome::Miss
@@ -246,12 +247,32 @@ pub fn run_ssjs_check<S: TimedSend>(
 /// What one payload did with one set of delays.
 enum Tried<E> {
     Hit(JsHit<E>),
-    /// The first attack was not late.
+    /// The first attack was not late, or every form of the payload is.
     NoDelay,
-    /// It was, and a pair after it did not show the delay.
-    LostPair,
+    /// It was late, and what followed did not show the delay.
+    Unclear,
     Stopped,
 }
+
+impl Delays {
+    /// Whether `attack` waited as asked, when `reference_ms` is what the page
+    /// takes without. A short wait has to be met: the page's own time may be
+    /// as long, but hardly the one asked for each time.
+    fn shown(&self, schedule: &Schedule, attack: &Probe, reference_ms: u64) -> bool {
+        if *self != SHORT {
+            return schedule.delayed(attack, reference_ms);
+        }
+        let asked = schedule.delay_ms();
+        !attack.timed_out
+            && reference_ms <= QUICK_MS
+            && (asked - CLOCK_MS..=asked + reference_ms + SLACK_MS).contains(&attack.elapsed_ms)
+    }
+}
+
+/// How far the clocks of the target and of the scan may be apart over one wait.
+const CLOCK_MS: u64 = 50;
+/// How much longer than asked a short wait may take.
+const SLACK_MS: u64 = 1000;
 
 fn test_payload<S: TimedSend>(
     s: &mut S,
@@ -262,35 +283,51 @@ fn test_payload<S: TimedSend>(
     canary: &mut impl FnMut() -> String,
 ) -> Tried<S::Evidence> {
     let Delays { first, confirm } = delays;
-    let var = canary();
-    let text = render(&p.template, &var, first.attack.delay_s);
-    let sent = match first_attack(
+    let timeout = |schedule: &Schedule, side| schedule.timeout(side, cfg.baseline_ms);
+    let late = |probe: &Probe, reference_ms| first.delayed(probe, reference_ms);
+    // The look has a canary of its own: one that has run is a global variable
+    // of the target from then on, and its payload does not wait again.
+    let text = render(&p.template, &canary(), first.attack.delay_s);
+    let reference_ms = match look(
         s,
         &format!("{prefix}{text}"),
-        first.timeout(&first.attack, cfg.baseline_ms),
+        timeout(first, &first.attack),
         cfg.baseline_ms,
-        &|probe, reference_ms| first.delayed(probe, reference_ms),
+        &late,
     ) {
-        Outcome::Hit(sent) => sent,
+        Outcome::Hit(reference_ms) => reference_ms,
         Outcome::Miss => return Tried::NoDelay,
         Outcome::Stopped => return Tried::Stopped,
     };
+    let var = canary();
+    let text = render(&p.template, &var, first.attack.delay_s);
+    let Some(sent) = s.send(&format!("{prefix}{text}"), timeout(first, &first.attack)) else {
+        return Tried::Stopped;
+    };
+    if !late(&sent.probe, reference_ms) {
+        return Tried::NoDelay;
+    }
+    let first_shown = delays.shown(first, &sent.probe, reference_ms);
     for _ in 0..cfg.repeats {
         let mut probe = |side: &Entry| {
             let text = render(&p.template, &canary(), side.delay_s);
-            s.send(
-                &format!("{prefix}{text}"),
-                confirm.timeout(side, cfg.baseline_ms),
-            )
+            s.send(&format!("{prefix}{text}"), timeout(confirm, side))
         };
-        let Some(c) = probe(&confirm.control) else {
+        let Some(control) = probe(&confirm.control) else {
             return Tried::Stopped;
         };
-        let Some(a) = probe(&confirm.attack) else {
+        // Something keeps back whatever looks like the payload.
+        if control.probe.timed_out {
+            return Tried::NoDelay;
+        }
+        if !first_shown {
+            return Tried::Unclear;
+        }
+        let Some(attack) = probe(&confirm.attack) else {
             return Tried::Stopped;
         };
-        if !confirm.delayed_vs(&a.probe, &c.probe) {
-            return Tried::LostPair;
+        if !delays.shown(confirm, &attack.probe, control.probe.elapsed_ms) {
+            return Tried::Unclear;
         }
     }
     Tried::Hit(JsHit {

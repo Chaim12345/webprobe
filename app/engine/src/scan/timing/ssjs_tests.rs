@@ -83,10 +83,33 @@ fn the_where_member_goes_before_every_closing_brace_outside_strings() {
 }
 
 /// A target that evaluates the busy-wait when `accepts` likes the text,
-/// waiting the milliseconds in `b-a<N`; it logs every probe.
+/// waiting the milliseconds in `b-a<N`; it logs every probe. A canary it has
+/// set stays set, as a global variable does outside strict mode.
 struct Target<F: Fn(&str) -> bool> {
     accepts: F,
+    /// What the n-th request takes on top.
+    extra: Box<dyn Fn(usize, &str) -> u64>,
+    /// Never answers a payload.
+    drops: bool,
     sent: Vec<String>,
+    /// Every request so far, those for the page itself as well.
+    asked: usize,
+    canaries: std::collections::HashSet<String>,
+}
+
+fn target<F: Fn(&str) -> bool>(accepts: F) -> Target<F> {
+    Target {
+        accepts,
+        extra: Box::new(|_, _| 0),
+        drops: false,
+        sent: vec![],
+        asked: 0,
+        canaries: Default::default(),
+    }
+}
+
+fn canary_of(text: &str) -> String {
+    text[text.find("typeof ").unwrap() + 7..][..5].to_string()
 }
 
 fn wait_ms(text: &str) -> u64 {
@@ -103,20 +126,34 @@ fn wait_ms(text: &str) -> u64 {
 
 impl<F: Fn(&str) -> bool> TimedSend for Target<F> {
     type Evidence = usize;
-    fn send(&mut self, payload: &str, _t: Duration) -> Option<Sent<usize>> {
+    fn send(&mut self, payload: &str, timeout: Duration) -> Option<Sent<usize>> {
         self.sent.push(payload.to_string());
-        let d = if (self.accepts)(payload) {
-            wait_ms(payload)
-        } else {
-            0
-        };
+        self.asked += 1;
+        let mut elapsed_ms = 30 + (self.extra)(self.asked, payload);
+        if (self.accepts)(payload) && self.canaries.insert(canary_of(payload)) {
+            elapsed_ms += wait_ms(payload);
+        }
+        let limit = timeout.as_millis() as u64;
+        let timed_out = self.drops || elapsed_ms > limit;
         Some(Sent {
             probe: Probe {
-                elapsed_ms: 30 + d,
-                timed_out: false,
+                elapsed_ms: if timed_out { limit } else { elapsed_ms },
+                timed_out,
             },
             evidence: self.sent.len() - 1,
         })
+    }
+    fn may_delay(
+        &mut self,
+        payload: &str,
+        timeout: Duration,
+        late: &dyn Fn(&Probe) -> bool,
+    ) -> Option<bool> {
+        self.send(payload, timeout).map(|sent| late(&sent.probe))
+    }
+    fn reference(&mut self, _baseline_ms: u64, _timeout: Duration) -> Outcome<u64> {
+        self.asked += 1;
+        Outcome::Hit(30 + (self.extra)(self.asked, ""))
     }
 }
 
@@ -140,80 +177,95 @@ fn waits(sent: &[String]) -> Vec<u64> {
     sent.iter().map(|s| wait_ms(s)).collect()
 }
 
+/// The single-quoted payload after `abc`, which some targets below run.
+fn single(payload: &str) -> bool {
+    payload.starts_with("abc'+")
+}
+
+/// Checks the value `abc` of `t`.
+fn check<F: Fn(&str) -> bool>(t: &mut Target<F>, cfg: &TimingConfig) -> Outcome<JsHit<usize>> {
+    let list = payloads("abc", ScanSpeed::Normal, kind("abc"));
+    run_ssjs_check(t, "abc", &list, cfg, &mut canaries())
+}
+
+/// The look, the attack, and the pairs. A canary used twice would be a global
+/// variable by then, and the target would not wait again.
 #[test]
 fn a_quick_page_is_held_for_seconds_with_a_new_canary_each_time() {
-    let list = payloads("abc", ScanSpeed::Normal, kind("abc"));
-    let mut t = Target {
-        accepts: |p: &str| p.starts_with("abc'+"),
-        sent: vec![],
-    };
-    let Outcome::Hit(hit) = run_ssjs_check(&mut t, "abc", &list, &cfg(3), &mut canaries()) else {
+    let mut t = target(single);
+    let Outcome::Hit(hit) = check(&mut t, &cfg(3)) else {
         panic!("no hit: {:?}", t.sent);
     };
-    assert_eq!(waits(&t.sent), [4000, 0, 6000, 0, 6000, 0, 6000]);
-    let canaries: std::collections::HashSet<_> = t
-        .sent
-        .iter()
-        .map(|s| s[s.find("typeof ").unwrap() + 7..][..5].to_string())
-        .collect();
-    assert_eq!(canaries.len(), 7);
+    assert_eq!(waits(&t.sent), [4000, 4000, 0, 6000, 0, 6000, 0, 6000]);
+    assert_eq!(t.canaries.len(), 8);
     assert_eq!(hit.context, JsContext::Single);
-    assert_eq!(hit.canary, "cv001");
-    assert_eq!(hit.sent.evidence, 0);
-    assert!(
-        hit.text.starts_with("'+(function(){if(typeof cv001===") && hit.text.contains("b-a<4000")
-    );
+    // What is reported is what was measured.
+    assert_eq!(hit.canary, "cv002");
+    assert_eq!(hit.sent.evidence, 1);
+    assert!(t.sent[1].ends_with(&hit.text), "{}", hit.text);
+    assert!(hit.text.contains("typeof cv002===") && hit.text.contains("b-a<4000"));
 }
 
 /// The time of a slow page could hide the short delays.
 #[test]
 fn a_slow_page_gets_the_long_delays() {
-    let list = payloads("abc", ScanSpeed::Normal, kind("abc"));
-    let mut t = Target {
-        accepts: |p: &str| p.starts_with("abc'+"),
-        sent: vec![],
-    };
+    let mut t = target(single);
     let cfg = TimingConfig {
         baseline_ms: QUICK_MS + 1,
         ..cfg(1)
     };
-    let got = run_ssjs_check(&mut t, "abc", &list, &cfg, &mut canaries());
-    assert!(matches!(got, Outcome::Hit(_)), "{:?}", t.sent);
-    assert_eq!(waits(&t.sent), [20000, 2000, 22000]);
-}
-
-/// A server that adds up to five seconds of its own to every other answer.
-struct Unsteady(Target<fn(&str) -> bool>);
-
-impl TimedSend for Unsteady {
-    type Evidence = usize;
-    fn send(&mut self, payload: &str, t: Duration) -> Option<Sent<usize>> {
-        let mut sent = self.0.send(payload, t)?;
-        if self.0.sent.len().is_multiple_of(2) {
-            sent.probe.elapsed_ms += 5000;
-        }
-        Some(sent)
-    }
+    assert!(matches!(check(&mut t, &cfg), Outcome::Hit(_)));
+    assert_eq!(waits(&t.sent), [20000, 20000, 2000, 22000]);
 }
 
 #[test]
 fn a_pair_lost_with_short_delays_is_tried_with_long_ones() {
-    let list = payloads("abc", ScanSpeed::Normal, kind("abc"));
-    let run = |accepts: fn(&str) -> bool| {
-        let mut t = Unsteady(Target {
-            accepts,
-            sent: vec![],
-        });
-        let got = run_ssjs_check(&mut t, "abc", &list, &cfg(1), &mut canaries());
-        (matches!(got, Outcome::Hit(_)), waits(&t.0.sent))
-    };
-    // The control of the short pair took as long as its attack.
+    let mut t = target(single);
+    // The control of the short pair takes as long as its attack.
+    t.extra = Box::new(|n, _| if n == 4 { 5000 } else { 0 });
+    assert!(matches!(check(&mut t, &cfg(1)), Outcome::Hit(_)));
     assert_eq!(
-        run(|p| p.starts_with("abc'+")),
-        (true, vec![4000, 0, 6000, 20000, 2000, 22000])
+        waits(&t.sent),
+        [4000, 4000, 0, 6000, 20000, 20000, 2000, 22000]
     );
-    // Its own time alone is no finding.
-    assert_eq!(run(|_| false), (false, vec![4000]));
+}
+
+/// Run twice, each time in a scope of its own, the payload waits twice.
+#[test]
+fn a_payload_that_runs_twice_is_found_with_the_long_delays() {
+    let mut t = target(single);
+    t.extra = Box::new(|_, payload| if single(payload) { wait_ms(payload) } else { 0 });
+    assert!(matches!(check(&mut t, &cfg(3)), Outcome::Hit(_)));
+}
+
+/// One of two servers behind an address is slow, and gets every other
+/// request: the attacks, when it goes wrong.
+#[test]
+fn stalls_that_fall_on_the_attacks_are_no_finding() {
+    for turn in [0, 1] {
+        for stall in (1000..=15000).step_by(250) {
+            let mut t = target(|_: &str| false);
+            t.extra = Box::new(move |n, _| if n % 2 == turn { stall } else { 0 });
+            assert!(
+                matches!(check(&mut t, &cfg(1)), Outcome::Miss),
+                "{stall} ms, turn {turn}: {:?}",
+                waits(&t.sent)
+            );
+            // The look and the attack were both late.
+            let pairs = t.sent.iter().filter(|s| wait_ms(s) == 6000).count();
+            assert_eq!(pairs > 0, turn == 1 && (4000..=5000).contains(&stall));
+        }
+    }
+}
+
+/// A filter that never answers the payload holds up the scan for three
+/// timeouts, and is not asked for the long ones.
+#[test]
+fn a_dropped_payload_is_given_up_after_its_control() {
+    let mut t = target(|_: &str| false);
+    t.drops = true;
+    assert!(matches!(check(&mut t, &cfg(3)), Outcome::Miss));
+    assert_eq!(waits(&t.sent), [4000, 4000, 0]);
 }
 
 #[test]
@@ -231,35 +283,31 @@ fn a_canary_can_be_the_name_of_a_variable() {
 #[test]
 fn a_lost_pair_moves_on_to_the_next_payload() {
     let list = payloads("{\"q\":1}", ScanSpeed::Normal, kind("{\"q\":1}"));
-    // The Mongo payload delays only on its first try; the JSON break always.
-    let first_seen = std::cell::Cell::new(false);
-    let mut t = Target {
-        accepts: |p: &str| {
-            if p.contains("$where") {
-                !first_seen.replace(true)
-            } else {
-                p.starts_with("1);")
-            }
-        },
-        sent: vec![],
-    };
+    // The Mongo payload delays only the look and the attack after it; the JSON
+    // break always.
+    let mongo = std::cell::Cell::new(0);
+    let mut t = target(|p: &str| {
+        if p.contains("$where") {
+            mongo.set(mongo.get() + 1);
+            mongo.get() <= 2
+        } else {
+            p.starts_with("1);")
+        }
+    });
     let Outcome::Hit(hit) = run_ssjs_check(&mut t, "{\"q\":1}", &list, &cfg(1), &mut canaries())
     else {
         panic!("no hit: {:?}", t.sent);
     };
     assert_eq!(hit.context, JsContext::Json);
-    // Mongo: attack + one lost pair, and a long attack that delays no more;
-    // single-quoted: one attack; JSON break: attack + pair.
-    assert_eq!(t.sent.len(), 3 + 1 + 1 + 3);
+    // Mongo: look, attack and a lost pair, and a long look that delays no
+    // more; single-quoted: a look; JSON break: look, attack and pair.
+    assert_eq!(t.sent.len(), 4 + 1 + 1 + 4);
 }
 
 #[test]
 fn nothing_delays_nothing_is_reported() {
     let list = payloads("1", ScanSpeed::Thorough, kind("1"));
-    let mut t = Target {
-        accepts: |_: &str| false,
-        sent: vec![],
-    };
+    let mut t = target(|_: &str| false);
     assert!(matches!(
         run_ssjs_check(&mut t, "1", &list, &cfg(3), &mut canaries()),
         Outcome::Miss
