@@ -818,7 +818,7 @@ mod tests {
             page(if v.contains('=') && !v.contains("a=b") {
                 String::new()
             } else {
-                v.replace("script", "")
+                v.replace("script", "").replace("ScRiPt", "")
             })
         };
         sent.set(0);
