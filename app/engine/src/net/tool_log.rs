@@ -541,6 +541,10 @@ pub fn log_tool_exchange(
             shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
             shared.scan.run().errors.fetch_add(1, Ordering::SeqCst);
         }
+        // #2259: what only an attacked page links to goes back to the crawl.
+        if let Some(resp) = &up.resp {
+            super::late_links::read(shared, ctx, (https, host, port), request, resp);
+        }
     }
     crate::traffic_log::record(
         shared,

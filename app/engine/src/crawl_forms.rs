@@ -14,6 +14,7 @@ use webprobe_support::diagnostics::{Field, Level};
 use webprobe_support::util;
 
 use crate::crawl::{CrawlMemory, CrawlScope, crawl_linked, crawl_links, location_id, same_origin};
+use crate::crawled_pages::Way;
 use crate::net::{HistEntry, Shared};
 
 /// The location of an item, as the run tells items apart.
@@ -45,7 +46,7 @@ pub(crate) fn go_on(
     memory: &mut CrawlMemory,
 ) -> BTreeSet<String> {
     let origin = crate::net::origin_key(start);
-    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+    let limits = memory.limits(shared);
     let started = std::time::Instant::now();
     let scope = CrawlScope::of(shared, start);
     let mut have: BTreeSet<String> = items.iter().map(location).collect();
@@ -102,6 +103,9 @@ pub(crate) fn go_on(
                 };
                 let answer = send(&raw);
                 if let Ok(answer) = answer {
+                    // #2259: how far from the start its answer is.
+                    let method = &form.spec.method;
+                    crate::site_graph::reached(shared, &at, method, action, Way::Form);
                     submitted += 1;
                     items.push(answer);
                 }
