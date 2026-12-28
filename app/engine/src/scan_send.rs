@@ -119,6 +119,8 @@ fn exchange_one_inner(
     }
     // #2224: a form with a one-time token gets a fresh one for this send.
     let Some(form) = crate::form_tokens::kept(shared, https, host, port, raw) else {
+        let turns = crate::form_tokens::turns_of_look(shared, https, host, port, raw);
+        let _turn = turns.as_ref().map(|t| t.lock());
         return crate::resource_pool::pooled_timed(shared, ctx, https, host, port, raw);
     };
     let _turn = form.turns.lock();
