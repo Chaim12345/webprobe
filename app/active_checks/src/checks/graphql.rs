@@ -65,36 +65,40 @@ pub fn graphql_request_to(cx: &ScanCtx, path: &str, query: &str, style: GqlStyle
 }
 
 /// The existing exchange, when it is GraphQL (query in the request and a
-/// GraphQL response), with the query style.
-pub fn graphql_exchange(cx: &ScanCtx) -> Option<GqlStyle> {
+/// GraphQL response), with the query style. `None` too once `issue` is
+/// reported at the address: it is one of the server, whichever of its
+/// operations shows it.
+pub fn graphql_exchange(cx: &ScanCtx, issue: &str) -> Option<GqlStyle> {
+    if cx
+        .state()
+        .openapi_hosts
+        .lock()
+        .contains(&graphql_key(cx, issue))
+    {
+        return None;
+    }
     let (_, style) = graphql_query(cx.req.as_bytes())?;
     graphql_response(&cx.baseline.raw)?;
     Some(style)
 }
 
-pub fn graphql_issue(cx: &ScanCtx, name: &str, detail: String, ev: Vec<ScanEvidence>) -> ScanIssue {
+/// What `issue` of the GraphQL server at the request's address is filed under.
+fn graphql_key(cx: &ScanCtx, issue: &str) -> String {
+    let (scheme, _) = origin_of(cx);
+    let path = cx.entry.path.split('?').next().unwrap_or("/");
+    format!("{issue}|{scheme}://{}:{}{path}", cx.host, cx.port)
+}
+
+/// Report an issue of the GraphQL server, once an address.
+pub fn report_graphql(cx: &ScanCtx, name: &str, detail: String, ev: Vec<ScanEvidence>) {
+    if !(cx.state().openapi_hosts.lock()).insert(graphql_key(cx, name)) {
+        return;
+    }
     // Zmzr / Zgg2 / Zgck: Low, Certain.
     let mut i = mk("low", name, &cx.entry, detail).with_evidence(ev);
     i.confidence = "Certain".into();
-    i
+    cx.report(vec![i]);
 }
-
-/// The paths Burp probes for a GraphQL endpoint (burp.Zeuo.Zc, decoded).
-pub const GRAPHQL_PATHS: [&str; 13] = [
-    "/graphql",
-    "/api",
-    "/api/graphql",
-    "/graphql/api",
-    "/graphql/graphql",
-    "/v1/api",
-    "/v1/api/graphql",
-    "/api/v1",
-    "/api/graphql/v1",
-    "/v1/graphql/api",
-    "/graphql/api/v1",
-    "/v1/graphql",
-    "/graphql/v1",
-];
 
 /// GraphQL endpoint discovered, burp.Zmzj (per host): `query{__typename}`
 /// sent to each path of Zeuo.Zc as GET, JSON POST and form POST; every
@@ -179,19 +183,19 @@ impl RequestCheck for GraphqlIntrospection {
         if cx.stopped() || !cx.runs(self.issue()) {
             return;
         }
-        let Some(style) = graphql_exchange(cx) else {
+        let Some(style) = graphql_exchange(cx, self.issue()) else {
             return;
         };
         let detail =
             "The GraphQL endpoint answers introspection queries, which disclose its whole schema."
                 .to_string();
         if graphql_response(&cx.baseline.raw).is_some_and(|m| has_introspection(&m)) {
-            cx.report(vec![graphql_issue(
+            report_graphql(
                 cx,
                 self.issue(),
                 detail,
                 vec![ScanEvidence::new(cx.req.as_bytes(), Some(&cx.baseline.raw))],
-            )]);
+            );
             return;
         }
         let req = graphql_request(cx, INTROSPECTION_QUERY, style);
@@ -199,12 +203,12 @@ impl RequestCheck for GraphqlIntrospection {
             return;
         };
         if graphql_response(&resp).is_some_and(|m| has_introspection(&m)) {
-            cx.report(vec![graphql_issue(
+            report_graphql(
                 cx,
                 self.issue(),
                 detail,
                 vec![ScanEvidence::new(&req, Some(&resp))],
-            )]);
+            );
         }
     }
 }
@@ -228,7 +232,7 @@ impl RequestCheck for GraphqlSuggestions {
         if cx.stopped() || !cx.runs(self.issue()) {
             return;
         }
-        let Some(style) = graphql_exchange(cx) else {
+        let Some(style) = graphql_exchange(cx, self.issue()) else {
             return;
         };
         let req = graphql_request(cx, "query{__type}", style);
@@ -241,13 +245,13 @@ impl RequestCheck for GraphqlSuggestions {
                 b"must have a selection of subfields. Did you mean",
             )
         {
-            cx.report(vec![graphql_issue(cx, self.issue(), "The GraphQL endpoint suggests field names in its error messages, which can disclose its schema even with introspection disabled.".into(), vec![ScanEvidence::new(&req, Some(&resp))])]);
+            report_graphql(cx, self.issue(), "The GraphQL endpoint suggests field names in its error messages, which can disclose its schema even with introspection disabled.".into(), vec![ScanEvidence::new(&req, Some(&resp))]);
             return;
         }
         if crate::scan_config::run_extra_checks(&cx.shared)
             && let Some(ev) = graphql_field_suggestion(cx, style)
         {
-            cx.report(vec![graphql_issue(cx, self.issue(), "The GraphQL endpoint suggests field names in its error messages: a query naming a field that does not exist was answered with an error proposing a real field (\"Did you mean\"), twice with different random names. Suggestions disclose the schema even with introspection disabled.".into(), ev)]);
+            report_graphql(cx, self.issue(), "The GraphQL endpoint suggests field names in its error messages: a query naming a field that does not exist was answered with an error proposing a real field (\"Did you mean\"), twice with different random names. Suggestions disclose the schema even with introspection disabled.".into(), ev);
         }
     }
 }
@@ -304,7 +308,7 @@ impl RequestCheck for GraphqlContentType {
         if cx.stopped() || !cx.runs(self.issue()) {
             return;
         }
-        let Some(_) = graphql_exchange(cx) else {
+        let Some(_) = graphql_exchange(cx, self.issue()) else {
             return;
         };
         let Some((query, style)) = graphql_query(cx.req.as_bytes()) else {
@@ -343,7 +347,14 @@ impl RequestCheck for GraphqlContentType {
                 } else {
                     "as a POST request with a URL-encoded body (application/x-www-form-urlencoded)"
                 };
-                cx.report(vec![graphql_issue(cx, self.issue(), format!("The GraphQL endpoint also accepted the query sent {how}, so it does not validate the request's content type; this can make cross-site request forgery possible."), vec![ScanEvidence::new(&req, Some(&resp))])]);
+                report_graphql(
+                    cx,
+                    self.issue(),
+                    format!(
+                        "The GraphQL endpoint also accepted the query sent {how}, so it does not validate the request's content type; this can make cross-site request forgery possible."
+                    ),
+                    vec![ScanEvidence::new(&req, Some(&resp))],
+                );
                 return;
             }
         }

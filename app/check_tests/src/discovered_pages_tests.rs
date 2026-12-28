@@ -47,6 +47,8 @@ fn crawl() -> Vec<String> {
     let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     cfg.crawl.strategy = "fastest".into();
+    // Its requests for a GraphQL API are posts too.
+    cfg.crawl.api_definitions = false;
     cfg.crawl.discover_content = true;
     let cookies = webprobe_core::crawl_login::SessionCookies("sid=1".into());
     cfg.crawl.session_cookies = Some(cookies);

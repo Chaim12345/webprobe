@@ -95,6 +95,8 @@ fn a_file_field_is_sent_a_file_of_a_kind_the_field_accepts() {
     let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     cfg.crawl.strategy = "fastest".into();
+    // Its requests for a GraphQL API are posts too.
+    cfg.crawl.api_definitions = false;
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
     let sent = sent.lock().unwrap();
