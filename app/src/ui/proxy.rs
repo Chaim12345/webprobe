@@ -263,7 +263,23 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         app.icpt.open(id, bytes);
     }
     let table_h = (rows.len() as f32 * 20.0 + 4.0).clamp(24.0, 140.0);
-    crate::repeater_ops::intercept_table(ui, &app.shared, &mut app.rops, &rows, table_h);
+    super::held_menu::take_extension_edit(app, id);
+    let held = super::held_menu::Held::of(app, id);
+    let mut picked = None;
+    let mut row_menu = |ui: &mut Ui| {
+        if let Some(held) = &held {
+            let pick = held.menu(ui, &app.shared, None, || app.icpt.bytes());
+            picked = pick.or(picked);
+        }
+    };
+    crate::repeater_ops::intercept_table(
+        ui,
+        &app.shared,
+        &mut app.rops,
+        &rows,
+        table_h,
+        &mut row_menu,
+    );
     ui.add_space(6.0);
     let (heading, title) = match kind {
         net::InterceptKind::Request { https } => {
@@ -297,10 +313,6 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         kind,
         net::InterceptKind::Request { .. } | net::InterceptKind::Response { .. }
     );
-    let mut convert = None;
-    let mut menu =
-        |ui: &mut Ui, _sel: Option<String>| crate::convert_body_ui::menu(ui, &mut convert);
-    let request = matches!(kind, net::InterceptKind::Request { .. });
     // The extensions' message editors have the request shown, and a change
     // made there comes back (#1769).
     app.icpt.pane.editors = Default::default();
@@ -329,6 +341,20 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         }
         app.icpt.pane.editors = app.ext.follow.editors(false);
     }
+    // The extensions' items get the message as it was when the frame began.
+    // It can be large, so it is read only for a menu that is open or opens.
+    let menu_open = crate::dialog::popup_open(ui.ctx()) || ui.input(|i| i.pointer.any_click());
+    let shown = if menu_open {
+        app.icpt.bytes()
+    } else {
+        Vec::new()
+    };
+    let mut menu = |ui: &mut Ui, sel: Option<String>| {
+        if let Some(held) = &held {
+            let pick = held.menu(ui, &app.shared, Some(sel.is_some()), || shown.clone());
+            picked = pick.or(picked);
+        }
+    };
     crate::msgpane::editable_pane_ex(
         ui,
         "intercept_edit",
@@ -336,16 +362,13 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         &mut app.icpt.text,
         &mut app.icpt.pane,
         h,
-        request.then_some(&mut menu as crate::msgpane::PaneMenu),
+        Some(&mut menu),
     );
     if let Some(editor) = app.icpt.pane.editor_picked.take() {
         app.ext.follow.raise(&app.shared, ui.ctx(), editor);
     }
-    if let Some(to) = convert {
-        let binary = util::binary_body_of_raw(&app.icpt.bytes()).is_some();
-        if crate::convert_body_ui::convert(&mut app.icpt.text, to, binary) {
-            app.icpt.set_bytes(app.icpt.bytes());
-        }
+    if let Some(pick) = picked {
+        super::held_menu::run(app, ui.ctx(), id, pick);
     }
     if forward || drop {
         app.icpt.store(&app.shared);

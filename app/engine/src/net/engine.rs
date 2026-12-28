@@ -1536,7 +1536,7 @@ pub fn report_stream_skips(
     let mut reasons: Vec<&'static str> = Vec::new();
     if shared.intercept.on.load(Ordering::SeqCst) {
         let rules = shared.intercept.response_rules.lock().clone();
-        if rules.hold(shared, head, host, method, url, st) {
+        if st.hold_response || rules.hold(shared, head, host, method, url, st) {
             reasons.push("response interception");
         }
     }

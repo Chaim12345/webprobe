@@ -334,7 +334,7 @@ pub fn escape_pressed(ctx: &egui::Context) -> bool {
     ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
-fn popup_open(ctx: &egui::Context) -> bool {
+pub(crate) fn popup_open(ctx: &egui::Context) -> bool {
     egui::Popup::is_any_open(ctx) || ctx.any_popup_open()
 }
 
