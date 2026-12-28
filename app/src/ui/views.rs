@@ -855,7 +855,7 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
 
 /// The Logger's own columns; the user's regex columns and the Bambda column
 /// come after them.
-const LOGGER_COLUMNS: usize = 13;
+const LOGGER_COLUMNS: usize = 14;
 
 fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
     [
@@ -871,6 +871,8 @@ fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
         table::Column::new("Length", 70.0),
         table::Column::new("MIME type", 90.0),
         table::Column::new("Start response timer", 130.0),
+        table::Column::new("End response timer", 130.0),
+        // Last: `logger_view` writes a team's note into the last of these.
         table::Column::new("Notes", 160.0),
     ]
 }
@@ -878,6 +880,11 @@ fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
 /// Milliseconds from the request to the first byte of its response.
 fn logger_start_ms(e: &crate::logger::LogEntry) -> Option<u64> {
     e.timing?.start_ms()
+}
+
+/// Milliseconds from the request to the end of its response.
+fn logger_end_ms(e: &crate::logger::LogEntry) -> Option<u64> {
+    e.timing?.end_ms()
 }
 
 /// What the Logger shows of `e` in column `col` of [`logger_columns`].
@@ -896,6 +903,7 @@ fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
         9 => e.resp_len.to_string(),
         10 => logger_mime_label(&e.mime),
         11 => logger_start_ms(e).map_or_else(String::new, |ms| ms.to_string()),
+        12 => logger_end_ms(e).map_or_else(String::new, |ms| ms.to_string()),
         _ => e.note.clone(),
     }
 }
@@ -984,6 +992,7 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
         // Rows without a number come before those with one.
         7 => (e.param_count).map_or_else(String::new, |n| format!("{n:020}")),
         11 => (logger_start_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
+        12 => (logger_end_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
         _ if col < LOGGER_COLUMNS => logger_cell(e, col),
         // A regex column; past them is the Bambda column.
         _ => (rules_ui.verdict(e.id))
@@ -1422,6 +1431,10 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             col.cell(|ui| {
                 table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |id| *id);
                 let mut st = app.log.table.clone();
+                if st.hidden.is_empty() {
+                    // `true` is shown: "End response timer" is off at first.
+                    st.hidden = (0..LOGGER_COLUMNS).map(|col| col != 12).collect();
+                }
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
                 // #270: annotations set from the row menu, applied after the
@@ -2876,6 +2889,7 @@ mod logger_column_tests {
             param_count: Some(2),
             timing: Some(webprobe_core::hist::Timing {
                 start_nanos: Some(41_900_000),
+                end_nanos: Some(55_000_000),
                 ..Default::default()
             }),
             ..Default::default()
@@ -2884,9 +2898,15 @@ mod logger_column_tests {
         assert_eq!(cell(&e, "Query"), "x=1&next=/b?c");
         assert_eq!(cell(&e, "Param count"), "2");
         assert_eq!(cell(&e, "Start response timer"), "41");
+        assert_eq!(cell(&e, "End response timer"), "55");
         assert_eq!(cell(&e, "Notes"), "mine");
         (e.path, e.param_count, e.timing) = ("/a".into(), None, None);
-        for blank in ["Query", "Param count", "Start response timer"] {
+        for blank in [
+            "Query",
+            "Param count",
+            "Start response timer",
+            "End response timer",
+        ] {
             assert_eq!(cell(&e, blank), "", "{blank}");
         }
     }

@@ -22,6 +22,11 @@ impl Timing {
     pub fn start_ms(&self) -> Option<u64> {
         Some(self.start_nanos? / 1_000_000)
     }
+
+    /// Milliseconds until the response was complete ("End response timer").
+    pub fn end_ms(&self) -> Option<u64> {
+        Some(self.end_nanos? / 1_000_000)
+    }
 }
 
 /// Which tool an HTTP history row came from. One byte on the row: a scan
