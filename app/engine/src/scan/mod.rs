@@ -79,6 +79,7 @@ pub use api_definitions::{DefinitionReader, Operation, Unreadable, register_defi
 mod engine;
 mod hooks;
 pub mod moved_params;
+mod session_watch;
 mod state;
 mod target_health;
 pub use engine::*;

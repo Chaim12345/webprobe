@@ -482,6 +482,13 @@ pub fn session_lost(shared: &Shared, e: &net::HistEntry, creds: &LoginCredential
     fetch(shared, e, e.req_raw.to_vec()).is_some_and(|r| is_login_page(&r, creds))
 }
 
+/// Whether the page has a form that asks for a password.
+pub(crate) fn has_password_form(page: &str) -> bool {
+    webprobe_support::html_forms::forms(page, &page.to_ascii_lowercase())
+        .iter()
+        .any(|f| !f.passwords.is_empty())
+}
+
 /// Whether the server of `e` answers a plain GET at all, whatever the
 /// status. It asks for the start page, or for `e`'s own path without the
 /// query when the scope leaves the start page out.

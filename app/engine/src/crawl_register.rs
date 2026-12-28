@@ -241,12 +241,9 @@ fn login_asks_for_mail(pages: &[HistEntry]) -> bool {
 
 /// Whether the answer is a page to sign in or up on.
 fn asks_for_password(e: &HistEntry) -> bool {
-    e.resp_raw.as_ref().is_some_and(|r| {
-        let body = crawl_login::body_of(r);
-        webprobe_support::html_forms::forms(&body, &body.to_ascii_lowercase())
-            .iter()
-            .any(|f| !f.passwords.is_empty())
-    })
+    e.resp_raw
+        .as_ref()
+        .is_some_and(|r| crawl_login::has_password_form(&crawl_login::body_of(r)))
 }
 
 /// Sign up at `start_url`'s site and keep the session for this scan. None,

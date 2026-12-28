@@ -50,6 +50,8 @@ mod jwt_tests;
 #[cfg(test)]
 mod self_register_tests;
 #[cfg(test)]
+mod session_watch_tests;
+#[cfg(test)]
 mod sign_scan_tests;
 #[cfg(test)]
 mod site_graph_tests;

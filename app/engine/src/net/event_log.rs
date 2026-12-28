@@ -124,6 +124,31 @@ pub(super) fn push_event(
     }
 }
 
+/// How long a line of [`Shared::log_seldom`] is not written again.
+const SELDOM: std::time::Duration = std::time::Duration::from_secs(60);
+
+crate::net::tool_slot!(
+    /// When each line of [`Shared::log_seldom`] was last written.
+    SeldomLines(Mutex<std::collections::HashMap<String, std::time::Instant>>)
+);
+
+impl Shared {
+    /// [`Shared::log`] at most once a minute for the same text: for what is
+    /// said of every request, which would push everything else off the log.
+    pub(super) fn log_seldom(&self, msg: &str) {
+        let slot: SeldomLines = self.tool_state.get_or_insert();
+        {
+            let mut lines = slot.lock();
+            lines.retain(|_, at| at.elapsed() < SELDOM);
+            if lines.contains_key(msg) {
+                return;
+            }
+            lines.insert(msg.to_string(), std::time::Instant::now());
+        }
+        self.log(msg);
+    }
+}
+
 /// The type of a plain log line: an Error when it reports a failure, Info
 /// otherwise (the callers of `Shared::log` do not say).
 pub fn classify_type(msg: &str) -> EventType {
