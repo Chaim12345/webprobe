@@ -3000,6 +3000,7 @@ mod save_restore_tests {
                 matches: vec![true],
                 extracts: vec![None],
                 reflected: vec![false],
+                ..Default::default()
             }));
         app.intr.x.run = Some(run);
         app.intr.target = "http://h.test:80".into();
@@ -3133,6 +3134,7 @@ mod save_restore_tests {
                 matches: vec![true],
                 extracts: vec![None],
                 reflected: vec![false],
+                ..Default::default()
             }));
         app.intr.x.run = Some(run);
         app.intr.target = "http://h.test:80".into();
@@ -3344,6 +3346,7 @@ mod save_restore_tests {
                 matches: vec![true],
                 extracts: Vec::new(),
                 reflected: Vec::new(),
+                ..Default::default()
             }));
         app.intr.x.run = Some(run);
         app.intr.x.settings = editor.clone();
@@ -3377,8 +3380,8 @@ mod save_restore_tests {
             .as_ref()
             .expect("saved attack results restored");
         assert_eq!(restored.settings.grep_match.items, ["error"]);
-        let cols = result_columns(restored.sets, &restored.settings);
-        let cells = restored.snapshot_rows()[0].cells(restored.sets, &restored.settings);
+        let cols = result_columns(restored.shape(), &restored.settings);
+        let cells = restored.snapshot_rows()[0].cells(restored.shape(), &restored.settings);
         let at = cols
             .iter()
             .position(|c| c == "error")
@@ -3393,7 +3396,7 @@ mod save_restore_tests {
         apply_project(&mut legacy, &older, true);
         let legacy_run = legacy.intr.x.run.as_ref().expect("rows still restore");
         assert_eq!(legacy_run.settings.grep_match.items, ["welcome"]);
-        let legacy_cols = result_columns(legacy_run.sets, &legacy_run.settings);
+        let legacy_cols = result_columns(legacy_run.shape(), &legacy_run.settings);
         assert!(legacy_cols.iter().any(|c| c == "welcome"));
         assert!(!legacy_cols.iter().any(|c| c == "error"));
     }

@@ -97,6 +97,7 @@ mod intercept_release_tests;
 pub use webprobe_engine::intruder_run;
 pub use webprobe_engine::keystore;
 pub use webprobe_engine::live_active;
+pub use webprobe_engine::redirect_follow;
 pub use webprobe_intruder::{byte_text, counted, intruder};
 pub use webprobe_js_static::js_static;
 #[cfg(test)]

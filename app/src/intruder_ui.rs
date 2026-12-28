@@ -505,6 +505,9 @@ const CSV_EXPORT_ID: &str = "intruder_csv_export";
 pub struct AttackWindow {
     pub open: bool,
     pub row_sel: Option<usize>,
+    /// Which of the selected row's exchanges is shown, when it followed
+    /// redirections; `None` for the last, which the table is of.
+    pub exchange: Option<usize>,
     pub req_pane: crate::msgpane::PaneState,
     pub resp_pane: crate::msgpane::PaneState,
     pub table: crate::table::TableState,
@@ -527,6 +530,7 @@ impl Default for AttackWindow {
         Self {
             open: false,
             row_sel: None,
+            exchange: None,
             req_pane: crate::msgpane::PaneState::default(),
             resp_pane: crate::msgpane::PaneState::default(),
             table: crate::table::TableState::sorted(),
@@ -1247,7 +1251,7 @@ fn finish_preparing(app: &mut App, prepared: Prepared, request: String) {
 fn install_attack(app: &mut App, state: Arc<RunState>) {
     // The column set depends on the attack's sets and grep settings: drop
     // dragged widths, hidden columns and the sort when it changes shape.
-    let columns = run::result_columns(state.sets, &state.settings);
+    let columns = run::result_columns(state.shape(), &state.settings);
     if app.intr.win.shape != columns {
         app.intr.win.table = crate::table::TableState::sorted();
         app.intr.win.shape = columns;
@@ -1439,6 +1443,23 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
             ui.checkbox(&mut g.exclude_headers, "Exclude HTTP headers");
             ui.checkbox(&mut g.match_pre_encoded, "Match against pre-URL-encoded payloads");
         });
+        ui.add_space(10.0);
+        // ---------------- Attack results, Redirections ----------------
+        heading(ui, "Attack results");
+        note(ui, "This setting sends the request with its own values first, as request 0, to compare the other results with.");
+        ui.label("Make unmodified baseline request:");
+        for when in run::Baseline::ALL {
+            ui.radio_value(&mut x.settings.baseline, when, when.label());
+        }
+        ui.add_space(10.0);
+        heading(ui, "Redirections");
+        note(ui, "These settings control how redirections are handled when performing attacks. The results are those of the last response.");
+        let r = &mut x.settings.redirects;
+        ui.label("Follow redirections:");
+        for mode in FollowMode::ALL {
+            ui.radio_value(&mut r.follow, mode, mode.label());
+        }
+        ui.checkbox(&mut r.process_cookies, "Process cookies in redirections");
         ui.add_space(10.0);
         // ---------------- Auto-pause attack (burp.Zru1) ----------------
         heading(ui, "Auto-pause attack");
@@ -1731,9 +1752,9 @@ pub fn attack_window(
                             let mut sorted = state.snapshot_rows();
                             sorted.sort_by_key(|r| r.number);
                             let text = if xml {
-                                run::results_xml(&sorted, state.sets, &state.settings)
+                                run::results_xml(&sorted, state.shape(), &state.settings)
                             } else {
-                                run::results_csv(&sorted, state.sets, &state.settings)
+                                run::results_csv(&sorted, state.shape(), &state.settings)
                             };
                             let path = app.intr.x.csv_path.trim().to_string();
                             match std::fs::write(&path, text) {
@@ -1765,7 +1786,7 @@ pub fn attack_window(
             }
 
             let rows: Vec<Arc<ResultRow>> = state.snapshot_rows();
-            let labels = run::result_columns(state.sets, &state.settings);
+            let labels = run::result_columns(state.shape(), &state.settings);
             let cols: Vec<crate::table::Column> = labels
                 .iter()
                 .enumerate()
@@ -1804,7 +1825,7 @@ pub fn attack_window(
                     } else {
                         run::sort_order(
                             &rows,
-                            state.sets,
+                            state.shape(),
                             &state.settings,
                             st.sort_col,
                             st.sort_asc,
@@ -1841,7 +1862,7 @@ pub fn attack_window(
                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                     }
                     let cells: Vec<(usize, String, Option<egui::Color32>)> = r
-                        .cells(state.sets, &state.settings)
+                        .cells(state.shape(), &state.settings)
                         .into_iter()
                         .enumerate()
                         .map(|(k, v)| (k, v, None))
@@ -1873,6 +1894,7 @@ pub fn attack_window(
             w.table = st;
             if pick.is_some() {
                 w.row_sel = pick;
+                w.exchange = None;
             }
             if let Some((i, code)) = action
                 && let Some(r) = rows.get(i).cloned()
@@ -1933,11 +1955,16 @@ pub fn attack_window(
                     },
                 );
             }
-            let has_response = chosen.as_ref().is_some_and(|r| r.response.is_some());
-            let menu = chosen.as_ref().map(|r| {
-                ViewMenu::new(app, "Intruder", || {
-                    let (host, port, https) = &state.target;
-                    exchange(host, *port, *https, &r.request, r.response.as_deref())
+            let hops = chosen.as_ref().map_or(0, |r| r.redirects.len());
+            if hops > 0 {
+                exchange_tabs(ui, &mut w.exchange, hops);
+            }
+            let at = w.exchange.unwrap_or(hops).min(hops);
+            let shown = chosen.as_ref().map(|r| r.exchange(at, &state.target));
+            let has_response = shown.is_some_and(|(_, _, response)| response.is_some());
+            let menu = shown.map(|((host, port, https), request, response)| {
+                ViewMenu::new(app, "Intruder", move || {
+                    exchange(host, *port, *https, request, response)
                 })
             });
             let h =
@@ -1951,7 +1978,7 @@ pub fn attack_window(
                             menu.as_ref(),
                             ui,
                             &format!("intr_res_req{salt}"),
-                            chosen.as_ref().map(|r| r.request.as_slice()),
+                            shown.map(|(_, request, _)| request),
                             &mut w.req_pane,
                             false,
                             h,
@@ -1963,7 +1990,7 @@ pub fn attack_window(
                             menu.as_ref(),
                             ui,
                             &format!("intr_res_resp{salt}"),
-                            chosen.as_ref().and_then(|r| r.response.as_deref()),
+                            shown.and_then(|(_, _, response)| response),
                             &mut w.resp_pane,
                             true,
                             h,
@@ -1978,6 +2005,30 @@ pub fn attack_window(
     // Escape closes the window, as it closes the command palette, unless the
     // key belongs to something on top of it (#393): `show_panel` sees to it.
     !open
+}
+
+/// The exchanges of a result that followed `hops` redirections, to pick the
+/// one the views show: the attack's request, then each it was sent on to.
+fn exchange_tabs(ui: &mut Ui, shown: &mut Option<usize>, hops: usize) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Exchange:")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        for n in 0..=hops {
+            let label = match n {
+                0 => "Attack request".to_string(),
+                n => format!("Redirection {n}"),
+            };
+            if ui
+                .selectable_label(shown.unwrap_or(hops) == n, label)
+                .clicked()
+            {
+                *shown = Some(n);
+            }
+        }
+    });
 }
 
 /// Whether an Escape press should close a window: not while a text field
@@ -2001,6 +2052,7 @@ pub mod attack_config {
     use eframe::egui::{self, RichText};
     use serde::{Deserialize, Serialize};
     use webprobe_core::project::ProjectIntruder;
+    use webprobe_core::redirect_follow::FollowMode;
 
     use crate::App;
     use crate::dialog::WindowExt as _;
