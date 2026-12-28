@@ -7,6 +7,9 @@
 //! - Cross-site scripting (stored): an `.html` file (then `.hTmL`, `.svg`
 //!   and `.htm`, for case-sensitive blocklists) whose stored copy comes back
 //!   with its script, as HTML or SVG and not as an attachment.
+//! - PHP code injection: a `.php` file (then other endings that PHP servers
+//!   run, for blocklists) that prints the product of two numbers; the stored
+//!   copy comes back with the product, so the server ran it.
 //! - File path traversal: a file named `../<random>.txt` whose content is
 //!   then served from the parent of the location the answer names.
 //! - SSI injection: a `.shtml` page whose include runs a lookup of a
@@ -49,6 +52,57 @@ fn upload(
         }
     }
     Some(None)
+}
+
+/// The endings tried for a PHP file: the usual one, then those a list of
+/// forbidden endings may lack.
+const PHP_ENDINGS: [&str; 5] = ["php", "phtml", "pHp", "php5", "phar"];
+
+/// Upload a PHP file that prints a product, and load it.
+fn php_file(cx: &ScanCtx, rec: &Recorder) {
+    for ext in PHP_ENDINGS {
+        if cx.stopped() {
+            return;
+        }
+        let marker = format!("zq{}", rnd_letters(10));
+        let name = format!("{marker}.{ext}");
+        let (a, b) = {
+            use rand::Rng;
+            let mut rng = rand::thread_rng();
+            (
+                rng.gen_range(1000..10_000u32),
+                rng.gen_range(1000..10_000u32),
+            )
+        };
+        let content = format!("<?php echo \"{marker}\".({a}*{b}).\"{marker}\"; ?>");
+        let Some(loc) = upload(cx, rec, &name, "application/x-php", &content) else {
+            return;
+        };
+        let Some(loc) = loc else { continue };
+        let Some(get) = get_of(&cx.req, &resolve_location(&cx.req, &loc)) else {
+            continue;
+        };
+        let key = format!("{name} fetch");
+        let Some(served) = rec.send(cx, &key, get.as_bytes()) else {
+            return;
+        };
+        let printed = format!("{marker}{}{marker}", a * b);
+        if !String::from_utf8_lossy(status_body(&served).1).contains(&printed) {
+            continue;
+        }
+        let detail = format!(
+            "The server runs PHP files that are uploaded to it. A file named <b>{}</b> that prints the product of {a} and {b} was uploaded, the response named its location <b>{}</b>, and that URL returned the product, {}. An attacker who can upload a file can run any code on the server. Keep uploads outside the directories whose files the server runs, give them names and endings of your own, and accept only the types you need. The test file does nothing else and is still on the server: delete it.",
+            util::html_encode(&name),
+            util::html_encode(&loc),
+            a * b,
+        );
+        let mut i = mk("high", "PHP code injection", &cx.entry, detail);
+        i.confidence = "Certain".into();
+        cx.report(vec![
+            i.with_evidence(evidence([rec.last(&name), rec.last(&key)])),
+        ]);
+        return;
+    }
 }
 
 /// Upload a page with an include that calls the Collaborator, and load it.
@@ -237,6 +291,9 @@ impl RequestCheck for UploadedFile {
             return;
         }
         let rec = Recorder::default();
+        if cx.runs("PHP code injection") {
+            php_file(cx, &rec);
+        }
         if cx.runs("SSI injection") && !cx.stopped() {
             include_page(cx, &rec);
         }
@@ -374,25 +431,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_uploaded_include_page_is_proved_by_its_lookup() {
-        use webprobe_collab::collaborator::{DnsInteraction, InteractionDetail};
+    /// Audit an upload to the application at `port` with this check alone.
+    fn audit(port: u16) -> std::sync::Arc<crate::net::Shared> {
         crate::test_checks();
-        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
-        let log = seen.clone();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        // Keeps the file under its name and says where.
-        let port = super::super::tests::lab_serve(listener, move |_, _, raw| {
-            log.lock().unwrap().push(raw.to_string());
-            let name = (raw.split_once("filename=\""))
-                .and_then(|(_, rest)| rest.split_once('"'))
-                .map_or("", |(name, _)| name);
-            let body = format!("{{\"location\":\"/files/{name}\"}}");
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-        });
         let shared = crate::net::Shared::in_memory();
         let mut cfg = crate::scan_config::ScanConfig::default();
         for (id, ..) in crate::scan::check_catalogue() {
@@ -422,6 +463,91 @@ mod tests {
         assert_eq!(oob.len(), 1);
         crate::scan::start_active_scan(shared.clone(), e, &oob, &[]);
         shared.scan.wait_idle(None);
+        shared
+    }
+
+    /// The issues found in an application that keeps files under their names,
+    /// refuses the endings `refused`, and runs PHP files or shows their text.
+    fn php_issues(refused: &'static [&'static str], runs: bool) -> Vec<ScanIssue> {
+        let kept: std::sync::Mutex<std::collections::HashMap<String, String>> = Default::default();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |_, _, raw| {
+            let mut kept = kept.lock().unwrap();
+            let body = if let Some((_, rest)) = raw.split_once("filename=\"") {
+                let (name, rest) = rest.split_once('"').unwrap();
+                let content = rest.split_once("\r\n\r\n").unwrap().1;
+                let content = content.split("\r\n--B").next().unwrap();
+                if refused.iter().any(|ext| name.ends_with(&format!(".{ext}"))) {
+                    "not allowed".to_string()
+                } else {
+                    kept.insert(name.to_string(), content.to_string());
+                    format!("{{\"location\":\"/files/{name}\"}}")
+                }
+            } else {
+                let path = raw.split_whitespace().nth(1).unwrap_or("");
+                let name = path.rsplit('/').next().unwrap_or("");
+                let text = kept.get(name).cloned().unwrap_or_default();
+                match text.split('"').collect::<Vec<_>>()[..] {
+                    ["<?php echo ", before, sum, after, "; ?>"] if runs => {
+                        let sum = sum.trim_matches(['.', '(', ')']);
+                        let (a, b) = sum.split_once('*').unwrap();
+                        let product = a.parse::<u32>().unwrap() * b.parse::<u32>().unwrap();
+                        format!("{before}{product}{after}")
+                    }
+                    _ => text,
+                }
+            };
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = audit(port);
+        let issues = shared.issues.lock();
+        (issues.iter())
+            .filter(|i| i.name == "PHP code injection")
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn an_uploaded_php_file_that_runs_is_reported() {
+        let found = php_issues(&[], true);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].detail.contains(".php</b>"), "{}", found[0].detail);
+        // A blocklist that forgot an ending.
+        let found = php_issues(&["php"], true);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].detail.contains(".phtml</b>"),
+            "{}",
+            found[0].detail
+        );
+        // Kept and shown as text, or refused: nothing ran.
+        assert!(php_issues(&[], false).is_empty());
+        assert!(php_issues(&PHP_ENDINGS, true).is_empty());
+    }
+
+    #[test]
+    fn an_uploaded_include_page_is_proved_by_its_lookup() {
+        use webprobe_collab::collaborator::{DnsInteraction, InteractionDetail};
+        crate::test_checks();
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // Keeps the file under its name and says where.
+        let port = super::super::tests::lab_serve(listener, move |_, _, raw| {
+            log.lock().unwrap().push(raw.to_string());
+            let name = (raw.split_once("filename=\""))
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map_or("", |(name, _)| name);
+            let body = format!("{{\"location\":\"/files/{name}\"}}");
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = audit(port);
         let sent = seen.lock().unwrap().join("\n");
         let page = "<!--#exec cmd=\"nslookup -q=cname tok0.oast.test\" -->";
         assert!(sent.contains(".shtml\"") && sent.contains(page), "{sent}");
