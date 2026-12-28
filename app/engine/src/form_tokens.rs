@@ -57,6 +57,51 @@ pub(crate) struct FormTokens {
     looked: Mutex<Looked>,
     /// The pages that hand out a form's values: origin and path.
     pages: Mutex<HashSet<(bool, String, u16, String)>>,
+    /// The origins whose forms are being looked at now, once for each look.
+    looks: Mutex<Vec<(bool, String, u16)>>,
+}
+
+/// A look at a form of an origin goes on for as long as this lives.
+struct Looking(FormTokensSlot, (bool, String, u16));
+
+impl Looking {
+    fn begin(slot: FormTokensSlot, origin: (bool, String, u16)) -> Self {
+        slot.looks.lock().push(origin.clone());
+        Self(slot, origin)
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        let mut looks = self.0.looks.lock();
+        if let Some(at) = looks.iter().position(|o| *o == self.1) {
+            looks.swap_remove(at);
+        }
+    }
+}
+
+/// The lock a page load takes while a form of its origin is looked at. Any
+/// page may hand out a token there, and one handed out in the middle of the
+/// look would end the token the look is about to send: the form would then
+/// read as one that takes no fresh token either.
+pub(crate) fn turns_of_look(
+    shared: &Shared,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> Option<Turns> {
+    if !raw.starts_with(b"GET ") {
+        return None;
+    }
+    let slot: FormTokensSlot = shared.tool_state.get_or_insert();
+    let looked_at =
+        (slot.looks.lock().iter()).any(|(s, h, p)| (*s, *p) == (https, port) && h == host);
+    if !looked_at {
+        return None;
+    }
+    let turns = slot.turns.lock();
+    turns.get(&(https, host.to_string(), port)).cloned()
 }
 
 crate::net::tool_slot!(
@@ -245,7 +290,13 @@ fn refused(fresh: &[u8], fresh_again: &[u8], stale: &[u8]) -> bool {
         fingerprint(fresh_again),
         fingerprint(stale),
     );
-    (a.iter()).any(|(attr, v)| b.get(attr) == Some(v) && c.get(attr) != Some(v))
+    if (a.iter()).any(|(attr, v)| b.get(attr) == Some(v) && c.get(attr) != Some(v)) {
+        return true;
+    }
+    // A page load that was under way as the look began can have ended the
+    // first token: both refusals then read the same, and unlike the last.
+    let stale = words(stale);
+    said == stale && words(fresh_again) != stale
 }
 
 impl Form {
@@ -453,6 +504,7 @@ pub(crate) fn learn(shared: &Shared, e: &mut HistEntry) -> Option<Learned> {
     if slot.looked.lock().current(&key, &raw, Instant::now()) {
         return None;
     }
+    let _look = Looking::begin(slot.clone(), (e.https, e.host.clone(), e.port));
     let _turn = turns.lock();
     let (page, offered) = form.fetch(shared)?;
     form.stale = (offered.iter())
@@ -589,6 +641,10 @@ mod tests {
             &saved(22),
             &answer("403 Forbidden", "stale form")
         ));
+        // The first fresh token was lost to another page load.
+        let stale = || answer("403 Forbidden", "stale form");
+        assert!(refused(&stale(), &saved(22), &stale()));
+        assert!(!refused(&stale(), &stale(), &stale()));
         // The same page but for a word, beside the counter.
         let invalid = answer("200 OK", "<p>stale</p><small>4444</small>");
         assert!(refused(&saved(1), &saved(22), &invalid));

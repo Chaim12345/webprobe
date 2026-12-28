@@ -2501,6 +2501,8 @@ fn audit_items(
                     return true;
                 }
             }
+        } else {
+            health.answered(&again);
         }
         let found = (shared.issues.lock().iter().skip(known))
             .any(|i| super::audit_queue::worth_following(i, &again));
