@@ -4860,6 +4860,98 @@ mod logger_filter_strip {
         let mut q = LogQuery::default();
         q.methods.show_options = false;
         assert_eq!(logger_view_summary(&q), "Hiding OPTIONS requests");
+        q.methods = Default::default();
+        q.ticks.in_scope_only = true;
+        q.ticks.only_notes = true;
+        assert_eq!(logger_view_summary(&q), "In scope only; with notes only");
+    }
+
+    /// Burp's "Filter by request type" and "Filter by annotation": each tick
+    /// alone, on the table's own rows; the scope is the project's and is
+    /// followed when it changes.
+    #[test]
+    fn the_ticks_narrow_the_rows_of_the_table() {
+        use crate::logger::{LogEntry, LogTicks};
+        use webprobe_core::net;
+        let shared = net::Shared::in_memory();
+        let mut app = crate::App::new(shared.clone());
+        let row = |path: &str, answered: bool| LogEntry {
+            tool: "Repeater".into(),
+            method: "GET".into(),
+            host: "a.test".into(),
+            port: 80,
+            path: path.into(),
+            status: if answered {
+                "200".into()
+            } else {
+                String::new()
+            },
+            resp_len: if answered { 20 } else { 0 },
+            ..Default::default()
+        };
+        {
+            let mut store = app.log.store.lock();
+            store.logger.push(LogEntry {
+                note: "look".into(),
+                ..row("/noted", true)
+            });
+            store.logger.push(LogEntry {
+                highlight: Some(1),
+                ..row("/marked", true)
+            });
+            store.logger.push(row("/silent", false));
+            store.logger.push(row("/query?x=1", true));
+            store.logger.push(LogEntry {
+                host: "b.test".into(),
+                param_count: Some(2),
+                ..row("/form", true)
+            });
+        }
+        let ctx = egui::Context::default();
+        let mut shown = |ticks: LogTicks| -> Vec<String> {
+            app.log.filter.ticks = ticks;
+            ctx.run_ui(Default::default(), |ui| {
+                crate::ui::views::logger_view(&mut app, ui);
+            })
+            .drop_without_applying_deltas();
+            let store = app.log.store.clone();
+            let mut state = store.lock();
+            let items = state.items(&app.shared.history);
+            let mut ids = app.log.rows_cache.rows().to_vec();
+            ids.sort_unstable();
+            ids.iter()
+                .map(|id| state.logger.get(*id, &items).unwrap().path)
+                .collect()
+        };
+        let none = LogTicks::default();
+        assert_eq!(shown(none).len(), 5);
+        let only = LogTicks {
+            hide_without_response: true,
+            ..none
+        };
+        assert_eq!(shown(only), ["/noted", "/marked", "/query?x=1", "/form"]);
+        let only = LogTicks {
+            only_parameterized: true,
+            ..none
+        };
+        assert_eq!(shown(only), ["/query?x=1", "/form"]);
+        let only = LogTicks {
+            only_notes: true,
+            ..none
+        };
+        assert_eq!(shown(only), ["/noted"]);
+        let only = LogTicks {
+            only_highlighted: true,
+            ..none
+        };
+        assert_eq!(shown(only), ["/marked"]);
+        let only = LogTicks {
+            in_scope_only: true,
+            ..none
+        };
+        assert!(shown(only).is_empty(), "nothing is in an empty scope");
+        shared.scope.lock().add_url("http://b.test/", true);
+        assert_eq!(shown(only), ["/form"]);
     }
 }
 

@@ -1003,7 +1003,7 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
             .filter_from(&key.filter, from, &items)
             .into_iter()
             .rev()
-            .filter(|e| key.task.is_none_or(|t| e.task == t))
+            .filter(|e| key.in_scope(e) && key.task.is_none_or(|t| e.task == t))
             .filter(|e| app.bambdas.tables.logger.keeps(e.id))
             .collect();
         let oldest = logger.oldest_id().unwrap_or(0);
@@ -1164,6 +1164,18 @@ pub(crate) fn logger_view_summary(q: &crate::logger::LogQuery) -> String {
         parts.push(format!("MIME type containing \"{}\"", q.mime.trim()));
     }
     parts.extend(q.methods.summary());
+    let t = &q.ticks;
+    for (on, words) in [
+        (t.in_scope_only, "in scope only"),
+        (t.hide_without_response, "hiding items without a response"),
+        (t.only_parameterized, "with parameters only"),
+        (t.only_notes, "with notes only"),
+        (t.only_highlighted, "highlighted only"),
+    ] {
+        if on {
+            parts.push(words.into());
+        }
+    }
     if parts.is_empty() {
         "Showing all items".into()
     } else {
@@ -1223,12 +1235,29 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
             );
             ui.add_space(4.0);
             crate::history_filter::method_ticks(ui, &mut app.log.filter.methods);
+            ui.add_space(4.0);
+            let ticks = &mut app.log.filter.ticks;
+            ui.label("Request type");
+            ui.checkbox(&mut ticks.in_scope_only, "Show only in-scope items");
+            ui.checkbox(
+                &mut ticks.hide_without_response,
+                "Hide items without responses",
+            );
+            ui.checkbox(
+                &mut ticks.only_parameterized,
+                "Show only parameterized requests",
+            );
+            ui.add_space(4.0);
+            ui.label("Annotation");
+            ui.checkbox(&mut ticks.only_notes, "Show only items with notes");
+            ui.checkbox(&mut ticks.only_highlighted, "Show only highlighted items");
             ui.add_space(6.0);
             if ui.button("Show all").clicked() {
                 app.log.filter.methods = Default::default();
                 app.log.filter.tool = None;
                 app.log.filter.status_class = None;
                 app.log.filter.mime.clear();
+                app.log.filter.ticks = Default::default();
             }
         });
         ui.separator();
@@ -1340,12 +1369,14 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 {
                     // L-04/R-16: the export writes the rows the table shows, so a
                     // Bambda filter applies here too.
+                    let scope = app.log.scope(&app.shared);
                     let rows: Vec<crate::logger::LogEntry> = {
                         let mut state = store.lock();
                         let items = state.items(&app.shared.history);
                         let rows = state.logger.filter(&app.log.filter, &items);
                         rows.into_iter()
                             .rev()
+                            .filter(|e| crate::log_view::in_scope(scope.as_ref(), e))
                             .filter(|e| task.is_none_or(|t| e.task == t))
                             .filter(|e| app.bambdas.tables.logger.keeps(e.id))
                             .collect()
@@ -1412,6 +1443,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         rules,
         revision: store.lock().logger.revision,
         filter: app.log.filter.clone(),
+        scope: app.log.scope(&app.shared),
         task,
         bambda: app.bambdas.tables.logger.filter_version(),
         sort: (app.log.table.sort_col, app.log.table.sort_asc),
