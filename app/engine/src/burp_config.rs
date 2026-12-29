@@ -2851,6 +2851,28 @@ pub fn network_from_options(
     named.then_some(out)
 }
 
+/// For an import that the user did not start (an extension's, the API's):
+/// it adds no CA certificate, since one of its own would pass every server of
+/// its choice through the certificate check. When it names one that is not in
+/// force, the list stays as it is.
+pub fn keep_authorities(
+    imported: &mut crate::net::NetworkOptions,
+    now: &crate::net::NetworkOptions,
+    notes: &mut Vec<String>,
+) {
+    let known = |ca: &webprobe_support::tls::CustomCa| {
+        (now.custom_ca_certificates.iter()).any(|have| have.pem == ca.pem)
+    };
+    if !imported.custom_ca_certificates.iter().all(known) {
+        imported.custom_ca_certificates = now.custom_ca_certificates.clone();
+        notes.push(
+            "ssl.custom_ca_certificates is not applied by this import; add the certificate in \
+             Settings or with a --config-file"
+                .to_string(),
+        );
+    }
+}
+
 /// [`network_from_options`], put in force.
 pub fn apply_network_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
     if let Some(n) = network_from_options(json, &crate::net::network_options(shared), notes) {

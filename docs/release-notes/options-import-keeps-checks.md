@@ -6,7 +6,8 @@ server's certificate" so switched the check off. Now only the settings that the
 file names change.
 
 An import that an extension or an API client starts can no longer switch the
-certificate check off. It also cannot change where the Collaborator is polled,
+certificate check off, or add a CA certificate, which would get other servers
+past that check. It also cannot change where the Collaborator is polled,
 or have it polled over unencrypted HTTP, because each poll carries the
 session's secret. The event log says what was left out. You can still change
 these in Settings, load them from a file yourself, or pass a `--config-file`.

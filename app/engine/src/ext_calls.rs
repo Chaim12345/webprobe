@@ -2171,7 +2171,9 @@ pub fn dispatch(
                 switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
                 webprobe_support::dns::set_hostname_overrides(rows);
             }
-            if let Some(n) = crate::burp_config::network_from_options(&tree, &crate::net::network_options(shared), &mut notes) {
+            let network = crate::net::network_options(shared);
+            if let Some(mut n) = crate::burp_config::network_from_options(&tree, &network, &mut notes) {
+                crate::burp_config::keep_authorities(&mut n, &network, &mut notes);
                 switch_parts.push("DNS preference and CA certificates".to_string());
                 notes.extend(crate::net::set_network_options(shared, n));
             }
@@ -3599,6 +3601,41 @@ mod tests {
             "polling_location": "polls.mine.test"
         }}}));
         assert!(!line.contains("polling_location is not"), "{line}");
+    }
+
+    /// With the certificate check on, a CA certificate of the importer's own
+    /// would let it answer for any server.
+    #[test]
+    fn an_import_adds_no_certificate_authority() {
+        let ca = |name: &str| {
+            let made = webprobe_support::tls::MitmAuthority::in_memory().unwrap();
+            webprobe_support::tls::CustomCa {
+                name: name.into(),
+                pem: made.ca_pem().to_string(),
+            }
+        };
+        let (mine, theirs) = (ca("mine"), ca("theirs"));
+        let shared = crate::net::Shared::new();
+        let options = |list: &[&webprobe_support::tls::CustomCa]| json!({"json": json!({"ssl": {"custom_ca_certificates": list}}).to_string()});
+        let in_force = || crate::net::network_options(&shared).custom_ca_certificates;
+        let import = |list: &[&webprobe_support::tls::CustomCa]| {
+            let (id, args) = ("suite.import-project-options", options(list));
+            dispatch(&shared, "x", id, &args).unwrap();
+            let line = shared.events.lock().iter().next_back().cloned();
+            line.unwrap_or_default()
+        };
+        let line = import(&[&theirs]);
+        assert!(in_force().is_empty());
+        assert!(line.contains("custom_ca_certificates is not"), "{line}");
+        let mut set = crate::net::network_options(&shared);
+        set.custom_ca_certificates = vec![mine.clone()];
+        assert!(crate::net::set_network_options(&shared, set).is_empty());
+        import(&[&mine, &theirs]);
+        assert_eq!(in_force(), std::slice::from_ref(&mine));
+        // The user's own certificate is no news, as in an export read back.
+        let line = import(&[&mine]);
+        assert_eq!(in_force(), [mine]);
+        assert!(!line.contains("custom_ca_certificates is not"), "{line}");
     }
 
     /// #633 row 2: the top-level `repeater` section, as Burp's own export
