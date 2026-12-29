@@ -1,5 +1,6 @@
-//! #2162: on a slow page a point's independent checks run beside the others,
-//! and nothing changes on a fast one, with a limit of one, or in a full pool.
+//! #2162: on a slow page a point's independent checks run beside the others. On a
+//! fast one, or with a limit of one, the order stays; in a full pool they run
+//! last, on the point's own thread.
 
 use super::*;
 use std::sync::Mutex;

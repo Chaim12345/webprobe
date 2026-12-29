@@ -13,6 +13,8 @@ const SLOW_POINT: std::time::Duration = std::time::Duration::from_secs(1);
 /// another. While the page is slow and the request pool has room, a helper
 /// takes those of [`CHECKS_ON_THEIR_OWN`] out of that order: a slow page with
 /// two parameters used two of ten places for minutes (#2162).
+/// Once a helper is looked for, the point's own thread leaves those checks for
+/// last and runs what no helper has come to.
 pub(super) struct PointChecks<'a> {
     cx: &'a ScanCtx,
     checks: &'a [&'static dyn PointCheck],
