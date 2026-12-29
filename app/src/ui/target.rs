@@ -1219,10 +1219,11 @@ fn summary_card(
 /// configuration / progress / log cards.
 pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[&crate::scan::ScanIssue]) {
     egui_extras::StripBuilder::new(ui)
-        .size(egui_extras::Size::relative(0.5))
+        .size(egui_extras::Size::relative(0.52))
         .size(egui_extras::Size::remainder())
         .horizontal(|mut strip| {
             strip.cell(|ui| {
+                let mut opened = None;
                 let view_all = summary_card(ui, "Most serious vulnerabilities found (live)", theme::icon::WARNING, Some("View all"), &mut |ui| {
                     let mut v: Vec<&crate::scan::ScanIssue> = issues.iter().copied().filter(|i| !i.false_positive).collect();
                     let rank = |s: &str| match s { "high" => 0, "medium" => 1, "low" => 2, _ => 3 };
@@ -1230,21 +1231,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[&crate::sc
                     egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height((ui.available_height() - 20.0).max(200.0));
-                        egui::Grid::new("dash_top").num_columns(3).striped(crate::ui_prefs::striped()).min_col_width(80.0).show(ui, |ui| {
-                            for h in ["Issue type", "Host", "Time"] {
-                                ui.label(RichText::new(h).size(12.5).color(theme::ink()));
-                            }
-                            ui.end_row();
-                            for i in v.iter().take(30) {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("\u{25CF}").size(10.0).color(theme::issue_colour(&i.sev)));
-                                    ui.label(RichText::new(&i.name).size(12.5).color(theme::ink_dim()));
-                                });
-                                ui.label(RichText::new(&i.host).size(12.5).color(theme::ink_dim()));
-                                ui.label(RichText::new(if i.ts > 0 { time_of_day(i.ts) } else { String::new() }).size(12.5).color(theme::ink_dim()));
-                                ui.end_row();
-                            }
-                        });
+                        opened = top_issues(ui, &v);
                         if v.is_empty() {
                             ui.add_space(60.0);
                             ui.vertical_centered(|ui| {
@@ -1255,13 +1242,124 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[&crate::sc
                         }
                     });
                 });
-                if view_all {
-                    // Burp's "View all" opens the task's Issues sub-tab (#1207).
+                // Burp's "View all" opens the task's Issues sub-tab (#1207),
+                // and a row opens it on that issue.
+                if view_all || opened.is_some() {
                     app.dash.sub = 2;
+                }
+                if let Some(id) = opened {
+                    app.dash.scan_sel = Some(id);
+                    let own = issues.iter().map(|i| i.id).collect();
+                    let (_, rows) = super::scanner::issue_rows(app, Some(&own));
+                    app.dash.scan_table.reveal_row = rows.iter().position(|i| i.id == id);
                 }
             });
             strip.cell(|ui| task_side_cards(app, ui));
         });
+}
+
+/// How many issues the Summary lists; "View all" has the rest.
+const TOP_ISSUES: usize = 30;
+
+/// The Summary's issue rows, as wide as their card: a long name is cut, not
+/// the cards beside it. Returns the issue whose row was clicked.
+fn top_issues(ui: &mut Ui, issues: &[&crate::scan::ScanIssue]) -> Option<u64> {
+    const ROW: f32 = 20.0;
+    const TIME: f32 = 64.0;
+    ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+    let full = ui.available_width();
+    let host = (full * 0.24).clamp(70.0, 200.0);
+    let name = (full - host - TIME - 30.0).max(80.0);
+    let cell = |ui: &mut Ui, width: f32, text: RichText| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, ROW),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(width);
+                ui.add(egui::Label::new(text).truncate().selectable(false));
+            },
+        );
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        for (title, width) in [("Issue type", name), ("Host", host), ("Time", TIME)] {
+            cell(
+                ui,
+                width,
+                RichText::new(title).size(12.5).color(theme::ink()),
+            );
+        }
+    });
+    let mut clicked = None;
+    for (n, i) in issues.iter().take(TOP_ISSUES).enumerate() {
+        let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(full, ROW));
+        let row = ui.interact(
+            rect,
+            ui.scope_id().with(("dash_top_issue", i.id)),
+            egui::Sense::click(),
+        );
+        if row.hovered() {
+            ui.painter().rect_filled(rect, 0.0, theme::row_hover_bg());
+        } else if n % 2 == 1 && crate::ui_prefs::striped() {
+            ui.painter()
+                .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            let dot = RichText::new("\u{25CF}").size(10.0);
+            cell(ui, 6.0, dot.color(theme::issue_colour(&i.sev)));
+            let time = if i.ts > 0 {
+                time_of_day(i.ts)
+            } else {
+                String::new()
+            };
+            for (text, width) in [(&i.name, name), (&i.host, host), (&time, TIME)] {
+                let text = RichText::new(text.as_str()).size(12.5);
+                cell(ui, width, text.color(theme::ink_dim()));
+            }
+        });
+        // The same finding on several pages is told apart by its path.
+        let row = row.on_hover_text(format!("{}{}\nClick to open this issue", i.host, i.path));
+        row.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("{} {}{}", i.name, i.host, i.path),
+            )
+        });
+        if row.clicked() {
+            clicked = Some(i.id);
+        }
+    }
+    clicked
+}
+
+/// An event line for the Task log: without the code that the diagnostics
+/// put first, and with their counts in brackets. The Event log keeps the
+/// line as it was written.
+fn task_log_line(message: &str) -> String {
+    let coded = message.split_once(": ").filter(|(code, _)| {
+        code.contains('.')
+            && code
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || matches!(c, '.' | '_'))
+    });
+    let Some((_, text)) = coded else {
+        return message.to_string();
+    };
+    let words: Vec<&str> = text.split(' ').collect();
+    let first = words
+        .iter()
+        .rposition(|w| !w.contains('='))
+        .map_or(0, |at| at + 1);
+    if first == words.len() {
+        return text.to_string();
+    }
+    let fields: Vec<String> = words[first..]
+        .iter()
+        .map(|w| w.replacen('=', " ", 1).replace('_', " "))
+        .collect();
+    format!("{} ({})", words[..first].join(" "), fields.join(", "))
 }
 
 /// The Summary's right-hand cards: Task configuration, Task progress
@@ -1480,6 +1578,7 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
             .collect();
         for ev in events {
             let msg = ev.split_once("] ").map(|x| x.1.to_string()).unwrap_or(ev);
+            let msg = task_log_line(&msg);
             ui.label(RichText::new(msg).size(12.0).color(theme::ink_dim()));
         }
     });
@@ -4777,5 +4876,97 @@ mod site_filter_summary_tests {
             site_filter_summary(&SiteFilterRules::default()),
             "Showing all items"
         );
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn a_task_log_line_reads_as_a_sentence() {
+        for (line, shown) in [
+            (
+                "scan.issues.merged: Scanner reported new issues new=5 consolidated=0",
+                "Scanner reported new issues (new 5, consolidated 0)",
+            ),
+            ("scan.failed: Scan failed", "Scan failed"),
+            // Not one of ours: a host, an address, plain words.
+            (
+                "Proxied GET a.test/x?q=1 -> 200",
+                "Proxied GET a.test/x?q=1 -> 200",
+            ),
+            ("a.test:443: refused by=peer", "a.test:443: refused by=peer"),
+        ] {
+            assert_eq!(task_log_line(line), shown);
+        }
+    }
+
+    /// A row of the Summary opens the Issues tab on that issue, and a long
+    /// name does not push the cards beside it out of the window.
+    #[test]
+    fn a_summary_row_opens_its_issue_and_the_cards_fit() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.tab = super::super::Tab::Dashboard;
+        app.dash.task = crate::dash_view::DashCard::Audit;
+        app.dash.sub = 0;
+        let mk = |id: u64, sev: &str, name: &str| crate::scan::ScanIssue {
+            id,
+            name: name.into(),
+            host: "x.test".into(),
+            path: format!("/{id}"),
+            sev: sev.into(),
+            ..Default::default()
+        };
+        app.shared.issues.lock().extend([
+            mk(1, "low", "Second row"),
+            mk(2, "high", &"A finding with a long name ".repeat(8)),
+        ]);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| dashboard(app, ui));
+            let texts: Vec<(String, egui::Rect)> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.text().to_string(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            texts
+        };
+        frame(&mut app, vec![]);
+        let texts = frame(&mut app, vec![]);
+        let at = |label: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("{label} shows"))
+        };
+        assert!(at("View configuration").right() < 1440.0);
+        let pos = at("Second row").center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut app, vec![button(true)]);
+        frame(&mut app, vec![button(false)]);
+        assert_eq!((app.dash.sub, app.dash.scan_sel), (2, Some(1)));
     }
 }
