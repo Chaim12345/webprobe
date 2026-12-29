@@ -59,6 +59,9 @@ impl Sent {
             host: saved.host.clone(),
             port: saved.port,
             https: saved.https,
+            // The project does not say which tab it was, so a tag in it is
+            // sent as text.
+            tab: None,
         })
     }
 

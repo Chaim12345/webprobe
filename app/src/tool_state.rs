@@ -963,6 +963,7 @@ mod comparer_selection_tests {
             host: "a.test".into(),
             port: 8443,
             https: true,
+            tab: None,
         };
         let open = |app: &mut crate::App| {
             let data = crate::project_io::project_snapshot(app);
