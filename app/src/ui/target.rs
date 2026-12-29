@@ -4304,7 +4304,7 @@ mod site_selection_tests {
         };
         site_rows_command(&mut app, &rows, "decoder");
         assert!(app.decoder.input.starts_with(b"GET /x HTTP/1.1"));
-        assert!(app.tab == Tab::Decoder);
+        assert!(app.shell.arrivals.contains(&Tab::Decoder));
         site_rows_command(&mut app, &rows, "sequencer");
         assert_eq!(app.sequencer.requests.len(), 1);
         site_rows_command(&mut app, &rows, "req_browser_original");

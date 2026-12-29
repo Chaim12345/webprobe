@@ -54,6 +54,15 @@ fn icon(tab: Tab) -> &'static str {
     }
 }
 
+/// The colour of a tab's text: one that was sent something stands out until
+/// it is opened.
+fn tab_ink(app: &App, tab: Tab) -> egui::Color32 {
+    if app.shell.arrivals.contains(&tab) {
+        return theme::accent_strong();
+    }
+    theme::tab_label_ink(app.tab == tab)
+}
+
 /// A tab's text: the user's own name for it, if there is one, and its icon
 /// where the style has one.
 fn label(style: TabStyle, name: &str, tab: Tab) -> String {
@@ -174,7 +183,7 @@ pub(super) fn row(app: &mut App, ui: &mut Ui) {
                         ui.painter().layout_no_wrap(
                             text,
                             egui::FontId::proportional(size),
-                            theme::tab_label_ink(app.tab == *tab),
+                            tab_ink(app, *tab),
                         )
                     })
                     .collect();
@@ -207,7 +216,7 @@ pub(super) fn row(app: &mut App, ui: &mut Ui) {
                             rect.center().y - galley.size().y / 2.0,
                         ),
                         galley,
-                        theme::tab_label_ink(sel),
+                        tab_ink(app, *tab),
                     );
                     let thick = theme::tab_underline();
                     if sel && thick > 0.0 {
@@ -399,7 +408,7 @@ pub(super) fn column(app: &mut App, ui: &mut Ui) {
             ui.painter().layout_no_wrap(
                 crate::ui_prefs::tab_label(name),
                 egui::FontId::proportional(style.font_size),
-                theme::tab_label_ink(app.tab == *tab),
+                tab_ink(app, *tab),
             )
         })
         .collect();
@@ -454,7 +463,7 @@ pub(super) fn column(app: &mut App, ui: &mut Ui) {
                         if resp.hovered() && !selected && style.hover_highlight {
                             ui.painter().rect_filled(rect, 0.0, theme::tab_hover());
                         }
-                        let ink = theme::tab_label_ink(selected);
+                        let ink = tab_ink(app, *tab);
                         ui.painter().text(
                             egui::pos2(rect.left() + ICON_COLUMN / 2.0, rect.center().y),
                             egui::Align2::CENTER_CENTER,

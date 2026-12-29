@@ -9,9 +9,17 @@ use crate::view_menu::ViewMenu;
 pub(crate) use webprobe_core::search::SearchKind;
 use webprobe_core::search::{SearchHit, SearchSource};
 
-/// Mark the Locator's name, drawn in `rect` with those of `tabs`, while a
-/// watch has matches nobody has seen: a few flashes, then a dot that stays.
+/// Mark a name, drawn in `rect` with those of `tabs`: the Locator's while a
+/// watch has matches nobody has seen (a few flashes, then a dot that stays),
+/// and a tool's that was sent something, with the dot.
 pub(crate) fn news_mark(app: &App, ui: &Ui, tabs: &[Tab], rect: egui::Rect) {
+    let dot = |ui: &Ui| {
+        let at = egui::pos2(rect.right() - 6.0, rect.top() + 8.0);
+        ui.painter().circle_filled(at, 3.5, theme::accent());
+    };
+    if tabs.iter().any(|tab| app.shell.arrivals.contains(tab)) {
+        dot(ui);
+    }
     if !app.search.has_news() || !tabs.contains(&Tab::Search) {
         return;
     }
@@ -26,8 +34,7 @@ pub(crate) fn news_mark(app: &App, ui: &Ui, tabs: &[Tab], rect: egui::Rect) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(next));
     }
-    let at = egui::pos2(rect.right() - 6.0, rect.top() + 8.0);
-    ui.painter().circle_filled(at, 3.5, theme::accent());
+    dot(ui);
 }
 
 /// Results table columns: label and default width.

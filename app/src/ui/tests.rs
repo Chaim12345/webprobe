@@ -842,6 +842,37 @@ mod logger_menu_tests {
         }
     }
 
+    /// As in Burp, sending leaves the user where they are: the tool's tab is
+    /// marked until it is opened. A setting opens the tool.
+    #[test]
+    fn sending_marks_the_tool_and_stays() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.tab = Tab::Logger;
+        let e = log_row_entry(&app.shared, &tool_row()).unwrap();
+        let ctx = egui::Context::default();
+        logger_command(&mut app, &e, "repeater");
+        logger_command(&mut app, &e, "repeater");
+        logger_command(&mut app, &e, "cmp_req");
+        assert!(app.tab == Tab::Logger);
+        assert_eq!(app.shell.arrivals, [Tab::Repeater, Tab::Comparer]);
+        app.tab = Tab::Repeater;
+        let out = ctx.run_ui(Default::default(), |ui| show(&mut app, ui));
+        out.drop_without_applying_deltas();
+        assert_eq!(app.shell.arrivals, [Tab::Comparer]);
+        // What is sent to the tool on the screen is seen.
+        logger_command(&mut app, &e, "repeater");
+        assert_eq!(app.shell.arrivals, [Tab::Comparer]);
+        // A test's settings are its thread's own.
+        let before = crate::ui_prefs::get();
+        crate::ui_prefs::set(crate::ui_prefs::UiPrefs {
+            open_tool_on_send: true,
+            ..before.clone()
+        });
+        logger_command(&mut app, &e, "intruder");
+        crate::ui_prefs::set(before);
+        assert!(app.tab == Tab::Intruder);
+    }
+
     /// Logger rows offer the Proxy history Send-to commands (Burp parity).
     #[test]
     fn logger_menu_lists_burp_send_to_actions() {
@@ -941,10 +972,10 @@ mod logger_menu_tests {
         let reps_before = app.shared.repeaters.lock().len();
         logger_command(&mut app, &e, "repeater");
         assert_eq!(app.shared.repeaters.lock().len(), reps_before + 1);
-        assert!(app.tab == Tab::Repeater);
+        assert!(app.shell.arrivals.contains(&Tab::Repeater));
         logger_command(&mut app, &e, "intruder");
         assert!(app.intr.req.starts_with("GET /a?x=1"));
-        assert!(app.tab == Tab::Intruder);
+        assert!(app.shell.arrivals.contains(&Tab::Intruder));
         logger_command(&mut app, &e, "cmp_resp");
         assert!(app.comparer.items.last().unwrap().ends_with("hi"));
     }
@@ -2307,13 +2338,13 @@ fn organizer_send_to_entries_reach_every_tool() {
     let tabs = app.shared.repeaters.lock().len();
     super::views::organizer_command(&mut app, id, "repeater");
     assert_eq!(app.shared.repeaters.lock().len(), tabs + 1);
-    assert!(app.tab == Tab::Repeater);
+    assert!(app.shell.arrivals.contains(&Tab::Repeater));
 
     super::views::organizer_command(&mut app, id, "intruder");
-    assert!(app.tab == Tab::Intruder);
+    assert!(app.shell.arrivals.contains(&Tab::Intruder));
 
     super::views::organizer_command(&mut app, id, "sequencer");
-    assert!(app.tab == Tab::Sequencer);
+    assert!(app.shell.arrivals.contains(&Tab::Sequencer));
     assert_eq!(app.sequencer.requests.last().unwrap().path, "/org-933");
 
     super::views::organizer_command(&mut app, id, "cmp_req");
@@ -2326,7 +2357,7 @@ fn organizer_send_to_entries_reach_every_tool() {
     );
     super::views::organizer_command(&mut app, id, "cmp_resp");
     assert!(app.comparer.items.last().unwrap().ends_with("org-body"));
-    assert!(app.tab == Tab::Comparer);
+    assert!(app.shell.arrivals.contains(&Tab::Comparer));
 
     super::views::organizer_command(&mut app, id, "organizer");
     let organizer_slot = app.shared.organizer();
@@ -3950,7 +3981,7 @@ mod search_tool_tests {
         assert!(reps.last().unwrap().request.starts_with("GET /item2 "));
         assert_eq!(reps.last().unwrap().host, "b.example");
         drop(reps);
-        assert!(app.tab == crate::ui::Tab::Repeater);
+        assert!(app.shell.arrivals.contains(&crate::ui::Tab::Repeater));
         super::search_command(&mut app, 0, "organizer");
         assert_eq!(app.shared.organizer().lock().len(), 1);
         super::search_command(&mut app, 0, "cmp_resp");
@@ -5598,7 +5629,7 @@ mod api_tab_tests {
             egui::PointerButton::Secondary,
         );
         click(&mut app, &ctx, "Send to Repeater");
-        assert!(app.tab == Tab::Repeater);
+        assert!(app.shell.arrivals.contains(&Tab::Repeater));
         let tabs = app.shared.repeaters.lock();
         let last = tabs.last().unwrap();
         assert!(

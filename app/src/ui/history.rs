@@ -715,7 +715,7 @@ fn bulk_command_now(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
                     send_to_comparer(app, e, true);
                 }
             }
-            app.tab = Tab::Comparer;
+            app.sent_to_tool(Tab::Comparer);
         }
         "delete" => {
             delete_history_rows(app, &ids);
@@ -754,7 +754,6 @@ fn history_item_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
         "scan" => run_active_scan_on(app, e),
         "intruder" => {
             send_entry_to_intruder(app, e);
-            app.tab = Tab::Intruder;
         }
         "repeater" => {
             send_entry_to_repeater(app, e);
@@ -764,11 +763,11 @@ fn history_item_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
             {
                 send_to_comparer(app, e, false);
             }
-            app.tab = Tab::Comparer;
+            app.sent_to_tool(Tab::Comparer);
         }
         "cmp_resp" => {
             send_to_comparer(app, e, true);
-            app.tab = Tab::Comparer;
+            app.sent_to_tool(Tab::Comparer);
         }
         "passive" => {
             crate::scan::add_passive_issues(
@@ -808,7 +807,7 @@ fn history_item_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
         "sequencer" => {
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
-            app.tab = Tab::Sequencer;
+            app.sent_to_tool(Tab::Sequencer);
         }
         _ => {}
     }
