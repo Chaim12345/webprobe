@@ -4442,6 +4442,12 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                     comments.lock().push(c);
                 }
                 Some("<html><body>thanks</body></html>".to_string())
+            } else if head.starts_with("POST /welcome") {
+                // Stored as above, and the answer leads to the page.
+                if let Some(c) = field("c=") {
+                    comments.lock().push(c);
+                }
+                None
             } else if head.starts_with("POST /prefs") {
                 // Every submission replaces the one stored value with c,
                 // whichever field the scanner changed.
@@ -4449,6 +4455,17 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                     *slot.lock() = c.split('&').next().unwrap_or("").to_string();
                 }
                 Some("<html><body>saved</body></html>".to_string())
+            } else if head.starts_with("GET /greeting") {
+                // The newest value is evaluated when all of it is one
+                // expression, as in a template that is built from it.
+                let last = comments.lock().last().cloned().unwrap_or_default();
+                let sum = last
+                    .strip_prefix("#{")
+                    .and_then(|v| v.strip_suffix('}'))
+                    .and_then(|v| v.split_once('*'))
+                    .and_then(|(a, b)| Some(a.parse::<u64>().ok()? * b.parse::<u64>().ok()?));
+                let shown = sum.map_or(last, |n| n.to_string());
+                Some(format!("<html><body>Hello {shown}</body></html>"))
             } else if head.starts_with("POST /session") {
                 if let Some(id) = field("id=") {
                     *sid.lock() = id.split('&').next().unwrap_or("").to_string();
@@ -4579,7 +4596,11 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
             // open-redirection lab).
             let go = head
                 .starts_with("GET /go")
-                .then(|| comments.lock().last().cloned().unwrap_or_default());
+                .then(|| comments.lock().last().cloned().unwrap_or_default())
+                .or_else(|| {
+                    head.starts_with("POST /welcome")
+                        .then(|| "/greeting".to_string())
+                });
             let resp = match page {
                 Some(b) => format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
@@ -5020,6 +5041,64 @@ fn stage_a4_finds_stored_open_redirection() {
         run("/list").is_empty(),
         "a page that shows the input does not redirect"
     );
+}
+
+/// A value stored by POST /comment is evaluated by GET /greeting when all of
+/// it is an expression. GET /list shows it as it is.
+#[test]
+fn stage_a4_finds_stored_template_injection() {
+    let name = "Server-side template injection";
+    let run = |retrieval: &str, extra: bool| {
+        // The form itself is the page: its answer redirects to the greeting.
+        let own = retrieval == "/welcome";
+        let (method, body) = if own { ("POST", "c=hi") } else { ("GET", "") };
+        let store = if own { retrieval } else { "/comment" };
+        let (port, hits) = guestbook(false);
+        let shared = Shared::in_memory();
+        shared.scan_cfg.extra_checks.store(extra, Ordering::SeqCst);
+        let item = |method: &str, path: &str, body: &str| {
+            let entry = guestbook_entry(port, method, path, body);
+            webprobe_stored::stored::Item {
+                req: String::from_utf8_lossy(&entry.req_raw).into_owned(),
+                entry,
+                host: "127.0.0.1".into(),
+                port,
+                https: false,
+            }
+        };
+        let pair = webprobe_stored::stored::Pair {
+            item: item("POST", store, "c=hi"),
+            point: InsertionPoint::new(IpKind::Body, "c", "hi"),
+            retrieval: item(method, retrieval, body),
+            injection: (vec![], None),
+            influence: false,
+        };
+        let cx = checks::PairCtx::new(shared.clone(), pair);
+        checks::STORED_CHECKS
+            .iter()
+            .find(|c| c.id() == "active.server-side-template-injection-stored")
+            .unwrap()
+            .run(&cx);
+        (issues_named(&shared, name), hits.load(Ordering::SeqCst))
+    };
+    let (found, _) = run("/greeting", true);
+    assert_eq!(found.len(), 1);
+    let h = &found[0];
+    assert_eq!(
+        (h.path.as_str(), h.sev.as_str(), h.confidence.as_str()),
+        ("/comment", "high", "Firm")
+    );
+    assert!(
+        h.detail.contains("\"#{") && h.detail.contains("\"GET /greeting HTTP/1.1\""),
+        "{}",
+        h.detail
+    );
+    assert_eq!(h.evidence.len(), 4, "two expressions, stored and shown");
+    let (found, _) = run("/welcome", true);
+    assert_eq!(found.len(), 1, "a form that leads to the page");
+    assert_eq!(found[0].evidence.len(), 4);
+    assert!(run("/list", true).0.is_empty(), "shown, not evaluated");
+    assert_eq!(run("/greeting", false).1, 0, "one of WebProbe's own checks");
 }
 
 /// S-04, stored variant: a value stored by POST /comment comes back as a
