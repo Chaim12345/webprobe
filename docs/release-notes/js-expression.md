@@ -1,0 +1,3 @@
+# Injection into server-side JavaScript is found without a wait
+
+"Server-side JavaScript code injection" was only looked for with payloads that keep the server busy. Those need well over a hundred characters, so an application that cuts a value short, or that forbids long loops, was never reported. With WebProbe's own checks on, the scanner now first adds a short condition to the value, such as `'||[]=='`, which is true in JavaScript and false or an error in SQL, PHP and Python, and a twin that is false. When the false one is answered like the original request and the true one is not, for two different pairs and twice over, the issue is reported and the timed payloads are left out. Requests that write data are not tested this way.
