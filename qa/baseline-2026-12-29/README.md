@@ -10,7 +10,7 @@
 
 No safe twin is reported above Information. Two are reported as reflected XSS at Information, on a `text/plain` answer; the text says that browsers do not run it there.
 
-This is not one full run. Each count adds the rows found in the steps before it.
+These counts add up over several scans. With the two fixes, one scan of the main port, with live tokens, a Collaborator and the reset mailbox, finds 280. The other 13 need TLS, a port of their own, the CSRF cookie or the login's fields, and one is reported once for a host. The safe twins on the main port were scanned with the same build.
 
 ## Setup that a row needs
 
