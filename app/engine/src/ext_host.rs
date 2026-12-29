@@ -4053,6 +4053,7 @@ mod tests {
         for want in [
             "[out] tab: true true GET /old/edit HTTP/1.1 | GET /old/edit HTTP/1.1 | HTTP/1.1 200 OK | qa.test",
             "[out] tab: false false HTTP/1.1 200 OK | GET /old/edit HTTP/1.1 | HTTP/1.1 200 OK | qa.test",
+            "[out] removed beside the Swing thread: true",
             "[out] editor: false 2 2 true",
             "[out] emptied: 0",
             "[out] decoded: 100% A%zz%4 2",

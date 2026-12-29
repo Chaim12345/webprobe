@@ -151,7 +151,13 @@ final class Legacy {
         List<Object> listed = new CopyOnWriteArrayList<>();
         o.on("register" + kind, a -> { synchronized (REGISTRATIONS) { addUnique(listed, a[0]); register.accept(a[0]); } return null; })
          .on("get" + (kind.endsWith("y") ? kind.substring(0, kind.length() - 1) + "ies" : kind + "s"), a -> new ArrayList<>(listed))
-         .on("remove" + kind, a -> { synchronized (REGISTRATIONS) { removeIdentity(listed, a[0]); dereg(hook, a[0]); } return null; });
+         .on("remove" + kind, a -> {
+             Object made;
+             synchronized (REGISTRATIONS) { removeIdentity(listed, a[0]); made = REGISTRATIONS.remove(new RegKey(hook, a[0])); }
+             // Outside the lock: an editor's goes through the Swing thread, where a listener may be waiting for the lock.
+             if (made instanceof burp.api.montoya.core.Registration r) r.deregister();
+             return null;
+         });
     }
 
     // ------------------------------------------------------------ lookup
