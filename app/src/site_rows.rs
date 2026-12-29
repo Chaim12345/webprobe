@@ -76,6 +76,8 @@ pub struct SiteRows {
     /// looked at.
     made: Option<u64>,
     seen: (usize, usize),
+    /// How many of the replaced items were taken out.
+    replaced: usize,
 }
 
 impl SiteRows {
@@ -114,6 +116,14 @@ impl SiteRows {
             })
             .collect();
         self.seen = contents.counts();
+        // An item that came in may stand for one that is here.
+        let gone = contents.replaced_after(self.replaced);
+        self.replaced += gone.len();
+        if !gone.is_empty() && !self.rows.is_empty() {
+            let gone: std::collections::HashSet<_> = gone.iter().collect();
+            self.rows.retain(|row| !gone.contains(&row.key));
+            self.keys = self.rows.iter().map(|r| site_key(r.key)).collect();
+        }
         let order = |a: (&str, &SiteRow), b: (&str, &SiteRow)| {
             let by_text = a.0.cmp(b.0);
             let by_text = if shown.sort_asc {
@@ -214,7 +224,10 @@ mod tests {
                     assert_eq!(rows.keys, anew.keys, "{shown:?} at {id}");
                 }
                 assert_eq!(rows.rows.len(), rows.keys.len());
-                assert_eq!(rows.keys.len() == 60, origin.is_empty());
+                if origin.is_empty() {
+                    assert_eq!(rows.keys.len(), contents.len());
+                    assert!(rows.keys.len() < 60, "requests that were repeated");
+                }
                 let old = contents.version;
                 assert_eq!(rows.unread(&shown, &SiteContents::in_place_of(old)), None);
                 assert_eq!(rows.unread(&Shown::default(), &contents), None);
