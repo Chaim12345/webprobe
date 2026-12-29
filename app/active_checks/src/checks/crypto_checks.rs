@@ -128,7 +128,8 @@ fn value_point(ip: &InsertionPoint) -> bool {
         | IpKind::EntireBody
         | IpKind::XmlAttr { .. }
         | IpKind::ParamName(_)
-        | IpKind::Base64 { .. } => false,
+        | IpKind::Base64 { .. }
+        | IpKind::Extension(_) => false,
     }
 }
 

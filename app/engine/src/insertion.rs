@@ -32,7 +32,7 @@ pub use webprobe_support::insertion::*;
 /// burp.Zwez.ZV without the limit: Zick (the point type is switched off;
 /// nested points are exempt), Zgai (nested points need "Use nested
 /// insertion points" and an allowed parent), Zb9c (skip-all list).
-fn allowed(p: &InsertionPoint, config: &ScanConfig) -> bool {
+pub(super) fn allowed(p: &InsertionPoint, config: &ScanConfig) -> bool {
     match &p.parent {
         None => {
             if let Some(t) = insertion_type(&p.kind)
@@ -1732,6 +1732,7 @@ fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
         | IpKind::PathFolder(_)
         | IpKind::PathFilename(_)
         | IpKind::EntireBody
+        | IpKind::Extension(_)
         | IpKind::ParamName(_) => content.to_string(),
     }
 }
@@ -1761,6 +1762,7 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
         IpKind::PathFolder(_)
         | IpKind::PathFilename(_)
         | IpKind::EntireBody
+        | IpKind::Extension(_)
         | IpKind::ParamName(_) => inject(req, parent, content),
     }
 }
@@ -1844,6 +1846,7 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             | IpKind::PathFolder(_)
             | IpKind::PathFilename(_)
             | IpKind::EntireBody
+            | IpKind::Extension(_)
             | IpKind::ParamName(_) => payload.to_string(),
         };
         return inject(req, ip, &encoded);
@@ -1864,7 +1867,9 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             &encode_keeping_value(ip, payload, encode_query_payload),
         ),
         IpKind::Header => inject(req, ip, &encode_query_payload(payload)),
-        IpKind::EntireBody | IpKind::Base64 { .. } => inject(req, ip, payload),
+        IpKind::EntireBody | IpKind::Base64 { .. } | IpKind::Extension(_) => {
+            inject(req, ip, payload)
+        }
         IpKind::GraphqlArg { bare, .. } => inject(req, ip, &graphql_written(payload, *bare)),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => {
             inject(req, ip, &xml_text_escape(payload))
@@ -1907,6 +1912,9 @@ fn bytes_marker(req: &str) -> String {
 /// encoder (Base64, for one), which rewrites the marker; such a point takes
 /// the text path with the payload decoded lossily, as before.
 pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> Vec<u8> {
+    if let IpKind::Extension(p) = &ip.kind {
+        return p.0.build(payload).unwrap_or_else(|| req.into());
+    }
     let lossy = || inject_payload(req, ip, &String::from_utf8_lossy(payload)).into_bytes();
     if ip.parent.is_some() {
         return lossy();
@@ -2036,7 +2044,10 @@ fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
         IpKind::ParamName(NameSite::Multipart) | IpKind::MultipartFilename { .. } => {
             escape_text(multipart_name_escape)
         }
-        IpKind::Multipart { .. } | IpKind::EntireBody | IpKind::Base64 { .. } => payload.to_vec(),
+        IpKind::Multipart { .. }
+        | IpKind::EntireBody
+        | IpKind::Base64 { .. }
+        | IpKind::Extension(_) => payload.to_vec(),
     }
 }
 
@@ -2047,6 +2058,14 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
     if let Some(parent) = &ip.parent {
         let content = place_in_content(&parent.nested_content(), ip, value);
         return compose_into_parent(req, parent, &content);
+    }
+    // The extension encodes for its own point.
+    if let IpKind::Extension(p) = &ip.kind {
+        let built = p.0.build(value.as_bytes());
+        return built.map_or_else(
+            || req.to_string(),
+            |r| String::from_utf8_lossy(&r).into_owned(),
+        );
     }
     let encoded = value;
     let parts = util::parse_http(req.as_bytes());
@@ -2087,7 +2106,7 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
         }
         IpKind::EntireBody => with_body(req, encoded),
         // Only ever nested (handled above through the parent).
-        IpKind::GraphqlArg { .. } => req.to_string(),
+        IpKind::GraphqlArg { .. } | IpKind::Extension(_) => req.to_string(),
         IpKind::XmlParam { start, end } | IpKind::XmlAttr { start, end } => {
             with_body(req, &splice(body, *start, *end, encoded))
         }

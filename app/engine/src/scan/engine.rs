@@ -114,12 +114,14 @@ pub fn start_active_scan_collecting(
     }
     let (host, port) = net::split_h_p(&host_header, entry.port);
     let config = crate::scan_config::run_config(&shared).lock().clone();
+    let mut all = audit_points(&req, &config);
+    all.extend(super::extension_points(&shared, &entry, &req, &config));
     let points: Vec<InsertionPoint> = crate::scan::audit_ranges::restrict_running(
         &shared,
         &entry.req_raw,
         plain.as_ref(),
         &req,
-        audit_points(&req, &config),
+        all,
     );
     if points.is_empty() {
         // Burp still runs its per-request and per-host checks (CORS,
@@ -507,7 +509,8 @@ impl ExperimentalEngine {
         let _timeouts = crate::scan_config::enter_run(shared);
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let config = crate::scan_config::run_config(shared).lock().clone();
-            let points = audit_points(&req, &config);
+            let mut points = audit_points(&req, &config);
+            points.extend(super::extension_points(shared, &entry, &req, &config));
             let settings = Settings {
                 speed: ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
                 accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(

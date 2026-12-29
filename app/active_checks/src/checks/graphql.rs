@@ -1077,7 +1077,8 @@ impl PointCheck for LightProbes {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -1191,7 +1192,8 @@ impl PointCheck for OsCommandInjection {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => !is_bool_word(&ip.decoded_value()),
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => !is_bool_word(&ip.decoded_value()),
         }
     }
     fn server_side(&self) -> bool {
@@ -1419,7 +1421,8 @@ impl PointCheck for PathTraversal {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -1504,7 +1507,8 @@ impl PointCheck for LinkManipulation {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -1575,7 +1579,8 @@ macro_rules! g11_reflected_check {
                     | IpKind::XmlTag { .. }
                     | IpKind::XmlAttr { .. }
                     | IpKind::ParamName(_)
-                    | IpKind::Base64 { .. } => true,
+                    | IpKind::Base64 { .. }
+                    | IpKind::Extension(_) => true,
                 }
             }
             fn server_side(&self) -> bool {
@@ -1673,7 +1678,8 @@ impl PointCheck for FilePathManipulation {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => {
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => {
                 let v = ip.decoded_value().to_ascii_lowercase();
                 !v.starts_with("http:") && !v.starts_with("https:")
             }
@@ -1766,7 +1772,8 @@ impl PointCheck for SsiInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -1876,7 +1883,8 @@ impl PointCheck for TemplateInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -2009,7 +2017,8 @@ impl PointCheck for ReflectedXss {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -2256,7 +2265,8 @@ impl StoredCheck for StoredXss {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -2363,7 +2373,8 @@ macro_rules! g11_stored_check {
                     | IpKind::XmlTag { .. }
                     | IpKind::XmlAttr { .. }
                     | IpKind::ParamName(_)
-                    | IpKind::Base64 { .. } => true,
+                    | IpKind::Base64 { .. }
+                    | IpKind::Extension(_) => true,
                 }
             }
             fn server_side(&self) -> bool {
@@ -2494,7 +2505,8 @@ impl PointCheck for ClientTemplateInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -2569,7 +2581,8 @@ impl PointCheck for PhpCodeInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => false,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => false,
         }
     }
     fn server_side(&self) -> bool {
@@ -2684,7 +2697,8 @@ impl PointCheck for InputReflected {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -2772,7 +2786,8 @@ impl PointCheck for HeaderInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -2877,7 +2892,8 @@ impl PointCheck for OpenRedirect {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -2947,7 +2963,8 @@ impl PointCheck for SqlErrorInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -3147,7 +3164,8 @@ impl PointCheck for SqlBooleanInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -3241,7 +3259,8 @@ impl PointCheck for XmlInjectionOob {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -3312,7 +3331,8 @@ impl PointCheck for XmlInjectionError {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -3402,7 +3422,8 @@ impl PointCheck for LdapInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -3483,7 +3504,8 @@ impl PointCheck for SmtpHeaderInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -3634,7 +3656,8 @@ impl PointCheck for StoredEcho {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {

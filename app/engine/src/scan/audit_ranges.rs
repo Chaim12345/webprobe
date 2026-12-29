@@ -49,9 +49,12 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
     }
     let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
     let config = crate::scan_config::run_config(shared).lock().clone();
-    let all = audit_points(&req, &config);
+    let mut all = audit_points(&req, &config);
     let points = match &plan.ranges {
-        Some(ranges) => restrict(&req, all, &text_ranges(&entry.req_raw, ranges)),
+        Some(ranges) => {
+            all.extend(super::extension_points(shared, entry, &req, &config));
+            restrict(&req, all, &text_ranges(&entry.req_raw, ranges))
+        }
         None => all,
     };
     let n = points.len();

@@ -502,8 +502,11 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
         request: cx.req.clone().into_bytes(),
         response: cx.baseline.resp.clone(),
         service: crate::ext_host::HttpService::new(&cx.entry.host, cx.entry.port, cx.entry.https),
+        // An extension adds its own to these; they are WebProbe's last points,
+        // so the others keep their numbers.
         points: points
             .iter()
+            .filter(|p| !matches!(p.kind, IpKind::Extension(_)))
             .map(|p| {
                 crate::ext_host::ScanPoint::new(
                     p.name.clone(),

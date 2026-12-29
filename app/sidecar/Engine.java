@@ -1398,6 +1398,33 @@ final class Engine {
         out.addAll(r.auditIssues().stream().map(Engine::issueJson).toList());
     }
 
+    private static List<AuditInsertionPoint> provided(HttpRequestResponse base) {
+        List<AuditInsertionPoint> out = new ArrayList<>();
+        for (AuditInsertionPointProvider p : POINT_PROVIDERS) {
+            try { List<AuditInsertionPoint> more = p.provideInsertionPoints(base); if (more != null) for (var x : more) if (x != null) out.add(x); }
+            catch (Throwable t) { Logs.error("[bridge] insertion point provider failed: " + Logs.trace(t)); }
+        }
+        return out;
+    }
+
+    /** The extension's points that WebProbe's own checks are using, by the
+     *  id of the message that asked for them. */
+    static final Map<Integer, List<AuditInsertionPoint>> SCAN_POINTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String points(int id, Map<String, Object> m) {
+        List<AuditInsertionPoint> points = provided(Ui.pair(m));
+        String said = points.stream().map(p -> "{\"name\":" + Wire.Json.esc(String.valueOf(p.name())) + ",\"base\":"
+                + Wire.Json.esc(p.baseValue() == null ? "" : p.baseValue()) + "}").toList().toString();
+        if (!points.isEmpty()) SCAN_POINTS.put(id, points);
+        return "{\"id\":" + id + ",\"points\":" + said + "}";
+    }
+
+    static String buildPoint(int id, Map<String, Object> m) {
+        AuditInsertionPoint p = SCAN_POINTS.get((int) Wire.num(m.get("set"))).get((int) Wire.num(m.get("point")));
+        byte[] built = Messages.rawOf(p.buildHttpRequestWithPayload(ByteArray.byteArray(Wire.unb64(Wire.str(m, "payload", "")))));
+        return "{\"id\":" + id + ",\"request\":" + Wire.Json.esc(Wire.b64(built)) + "}";
+    }
+
     /** WebProbe's active scan reached the extension checks for one request. */
     @SuppressWarnings("unchecked")
     static String scanActive(int id, Map<String, Object> m) {
@@ -1411,10 +1438,7 @@ final class Engine {
                 points.add(hostPoint(id, k++, Wire.str(p, "name", ""), Wire.str(p, "base", ""), Wire.str(p, "type", ""), base.request().httpService()));
             }
         }
-        for (AuditInsertionPointProvider p : POINT_PROVIDERS) {
-            try { List<AuditInsertionPoint> more = p.provideInsertionPoints(base); if (more != null) points.addAll(more); }
-            catch (Throwable t) { Logs.error("[bridge] insertion point provider failed: " + Logs.trace(t)); }
-        }
+        points.addAll(provided(base));
         List<String> issues = new ArrayList<>();
         burp.api.montoya.http.Http http = scanHttp(id);
         AuditInsertionPoint whole = points.isEmpty() ? null : points.get(0);
