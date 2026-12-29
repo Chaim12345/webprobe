@@ -4993,7 +4993,7 @@ fn a_stored_breakout_does_not_hide_the_style_position() {
             body.len()
         )
     });
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let item = |method: &str, path: &str, body: &str| {
         let entry = guestbook_entry(port, method, path, body);
         webprobe_stored::stored::Item {

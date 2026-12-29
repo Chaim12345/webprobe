@@ -295,11 +295,8 @@ mod tests {
             });
         }
         cx.req = format!("GET /me HTTP/1.1\r\nHost: t\r\nCookie: session={T}\r\n\r\n");
-        std::sync::Arc::make_mut(&mut cx.baseline).resp = Some(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\nWelcome, alice"
-                .to_vec()
-                .into(),
-        );
+        std::sync::Arc::make_mut(&mut cx.baseline).resp =
+            Some(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\nWelcome, alice".to_vec());
         for _ in 0..pages {
             JwtHandling.run(&cx);
         }
