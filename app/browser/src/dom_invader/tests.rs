@@ -648,6 +648,61 @@ fn a_gadget_run_is_for_one_load_of_the_page() {
     assert!(resend_notice(&bench.shared).contains("no longer"));
 }
 
+/// An empty frame has no request to hold. It is the document's that holds
+/// it: watched when that one was checked, and only while the script in it
+/// is of the holder's own site.
+#[test]
+fn an_empty_frame_is_its_holders_document() {
+    let page = "http://in.test/page";
+    // An empty frame "B" in the tab's frame, with a script context of `from`.
+    let frame = |bench: &mut Bench, url: &str, from: &str| {
+        let inner = json!({"id": "B", "parentId": "F", "url": url});
+        bench.event(Some("S"), "Page.frameNavigated", json!({"frame": inner}));
+        bench.context += 1;
+        let context = json!({"id": bench.context, "origin": from,
+            "auxData": {"frameId": "B", "isDefault": true}});
+        let created = json!({"context": context});
+        bench.event(Some("S"), "Runtime.executionContextCreated", created);
+    };
+    let taken = |bench: &Bench| {
+        let visit = bench.visit();
+        (visit.findings.len(), visit.not_taken)
+    };
+
+    let mut bench = Bench::new();
+    bench.load(page);
+    for (at, url) in ["about:blank", "about:srcdoc"].into_iter().enumerate() {
+        frame(&mut bench, url, "http://in.test");
+        bench.script_reports(&message("sink", "eval", &format!("canary77 {at}"), url));
+        assert_eq!(taken(&bench), (at + 1, 0));
+        assert_eq!(bench.visit().findings[at].frame_url, url);
+    }
+    // It cannot say that it is another document.
+    bench.script_reports(&message(
+        "sink",
+        "eval",
+        "canary77 x",
+        "http://in.test/other",
+    ));
+    assert_eq!(taken(&bench), (2, 1));
+    // Another site filled the frame.
+    frame(&mut bench, "about:blank", "http://other.test");
+    bench.script_reports(&message("sink", "eval", "canary77 y", "about:blank"));
+    assert_eq!(taken(&bench), (2, 2));
+    // The holder left the scope.
+    frame(&mut bench, "about:blank", "http://in.test");
+    bench.shared.scope.lock().add_url(page, false);
+    bench.script_reports(&message("sink", "eval", "canary77 z", "about:blank"));
+    assert_eq!(taken(&bench), (2, 3));
+
+    // The holder was not checked: neither is the frame.
+    let mut bench = Bench::new();
+    bench.commit(page);
+    frame(&mut bench, "about:blank", "http://in.test");
+    bench.script_reports(&message("sink", "eval", "canary77", "about:blank"));
+    assert_eq!(taken(&bench), (0, 1));
+}
+
 #[test]
 fn a_page_that_floods_is_no_longer_listened_to() {
     let mut bench = Bench::new();

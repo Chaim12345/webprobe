@@ -47,11 +47,12 @@ Off by default; the "DOM clobbering" box switches it on for pages loaded after t
 ## Limits
 
 - Linux and macOS. On Windows the switch is greyed out.
-- Not watched: frames without an address of their own (`about:blank`, `srcdoc`), `blob:` and `data:` documents, a page that was open before DOM Invader was switched on (it is listed with "not watched: reload it"), and a page that comes back with the Back button.
+- A frame without an address of its own (`about:blank`, `srcdoc`) is watched with the document that holds it, and its results are on that page's row with the frame named. An empty window that is not a frame (a pop-up opened on nothing) is not watched, and neither is an empty frame that another site filled.
+- Not watched: `blob:` and `data:` documents, a page that was open before DOM Invader was switched on (it is listed with "not watched: reload it"), and a page that comes back with the Back button.
 - While a page is watched, `eval` called through its usual name runs in the global scope. A page that relies on `eval` seeing the local names of the function it is called in can behave differently.
 - Direct changes of `location` are seen through the browser's Navigation API, so only where the browser has it. Sinks of jQuery are seen as the browser calls they end in; the call stack shows the jQuery frames.
 - The results are kept until WebProbe closes or "Clear" is pressed. They are not saved in the project file.
 - A message to another window is not seen as a sink: only the window that gets it is watched.
-- Pollution is seen as a new property of `Object.prototype`, looked for when the document starts, has loaded and changes its address, and three times in its first two seconds. One written later, or one that changes a property that is there already, is not seen.
+- Pollution is seen as a new property of `Object.prototype`, looked for when the document starts, has loaded and changes its address, three times in its first two seconds, and shortly after a click, a key, a changed field, a sent form or a web message. One written at another time (by a timer, say) is seen at the next of these. One that changes a property that is there already is not seen.
 - A gadget run tries a fixed list of property names. A gadget behind another name is not found.
 - Clobbering is seen only where the element itself reaches a sink. A page that first takes a property of the element (its `href`, say) passes on text, which looks like any other.
