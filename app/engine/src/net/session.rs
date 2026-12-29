@@ -368,19 +368,21 @@ pub fn apply_session_rules(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
+    let (host, port) = host_of(&util::parse_http(req), default_port);
+    apply_session_rules_at(shared, req, (&host, port, https)).map_err(|e| e.0)
+}
+
+/// [`apply_session_rules`] for a request to this host and port, whatever its
+/// Host header says (#2358).
+pub(super) fn apply_session_rules_at(
+    shared: &Shared,
+    req: &[u8],
+    at: (&str, u16, bool),
+) -> Result<Vec<u8>, Refused> {
     let ctx = SendContext::capture();
-    let (host, _) = host_of(&util::parse_http(req), default_port);
-    let with_cookies = super::tool_log::jar_cookies(shared, &ctx, "Proxy", (&host, https), req);
+    let with_cookies = super::tool_log::jar_cookies(shared, &ctx, "Proxy", (at.0, at.2), req);
     // The Proxy signs later, after match and replace (`sign_proxied`).
-    apply_rules(
-        shared,
-        &ctx,
-        "Proxy",
-        (req, &with_cookies),
-        (default_port, https),
-        false,
-    )
-    .map_err(|e| e.0)
+    apply_rules(shared, &ctx, "Proxy", (req, &with_cookies), at, false)
 }
 
 /// #2025: the "sign request" rules that take this request of `tool`, each
@@ -449,6 +451,16 @@ pub fn sign_proxied(
     default_port: u16,
     https: bool,
 ) -> Result<Option<Vec<u8>>, crate::signing::SignError> {
+    let (host, port) = host_of(&util::parse_http(req), default_port);
+    sign_proxied_at(shared, req, (&host, port, https))
+}
+
+/// [`sign_proxied`] for a request to this host and port (#2358).
+pub fn sign_proxied_at(
+    shared: &Shared,
+    req: &[u8],
+    at: (&str, u16, bool),
+) -> Result<Option<Vec<u8>>, crate::signing::SignError> {
     let rules: Vec<SessionRule> = (shared.session.rules.lock().iter())
         .filter(|r| r.action == SIGN_ACTION && r.enabled)
         .cloned()
@@ -456,12 +468,10 @@ pub fn sign_proxied(
     if rules.is_empty() {
         return Ok(None);
     }
-    let (host, port) = host_of(&util::parse_http(req), default_port);
-    let at = (host.as_str(), port, https);
     if !(rules.iter()).any(|rule| rule_applies(shared, rule, "Proxy", at, req)) {
         return Ok(None);
     }
-    let trace = shared.session.tracer.follow("Proxy", &host, req);
+    let trace = shared.session.tracer.follow("Proxy", at.0, req);
     let fill = |value: &str| expand_placeholders(shared, value);
     let out = sign_pass(shared, &trace, "Proxy", at, req.to_vec(), &rules, &fill)?;
     trace.done(&out);
@@ -533,14 +543,8 @@ fn rule_skipped(
 
 /// Whether a session rule for this proxied request, of which only the head
 /// is there, would look at its body, change it or send the request itself.
-pub(super) fn rules_need_body(
-    shared: &Shared,
-    head: &[u8],
-    default_port: u16,
-    https: bool,
-) -> bool {
+pub(super) fn rules_need_body(shared: &Shared, head: &[u8], at: (&str, u16, bool)) -> bool {
     let rules = shared.session.rules.lock().clone();
-    let (host, port) = host_of(&util::parse_http(head), default_port);
     rules.into_iter().any(|mut rule| {
         let head_only = matches!(
             rule.action.as_str(),
@@ -552,7 +556,7 @@ pub(super) fn rules_need_body(
                 .any(|blank| rule.value.contains(blank));
         // The parameters may be in the body: only the rest of the scope says.
         rule.named_params.clear();
-        !head_only && rule_applies(shared, &rule, "Proxy", (&host, port, https), head)
+        !head_only && rule_applies(shared, &rule, "Proxy", at, head)
     })
 }
 
@@ -595,7 +599,8 @@ pub fn apply_session_rules_for(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
-    apply_rules_to(shared, ctx, tool, (req, req), (default_port, https)).map_err(|e| e.0)
+    let (host, port) = host_of(&util::parse_http(req), default_port);
+    apply_rules_to(shared, ctx, tool, (req, req), (&host, port, https)).map_err(|e| e.0)
 }
 
 /// `e` with the `Authorization` header the Scanner's session rules give it,
@@ -647,7 +652,7 @@ pub(super) fn apply_rules_to(
     ctx: &SendContext,
     tool: &str,
     (built, req): (&[u8], &[u8]),
-    at: (u16, bool),
+    at: (&str, u16, bool),
 ) -> Result<Vec<u8>, Refused> {
     apply_rules(shared, ctx, tool, (built, req), at, true)
 }
@@ -663,7 +668,7 @@ fn apply_rules(
     ctx: &SendContext,
     tool: &str,
     (built, req): (&[u8], &[u8]),
-    (default_port, https): (u16, bool),
+    (host, port, https): (&str, u16, bool),
     sign: bool,
 ) -> Result<Vec<u8>, Refused> {
     if ctx.in_session {
@@ -673,8 +678,7 @@ fn apply_rules(
     if rules.is_empty() {
         return Ok(req.to_vec());
     }
-    let parts = util::parse_http(req);
-    let (host, port) = host_of(&parts, default_port);
+    let host = host.to_string();
     let mut out = req.to_vec();
     let trace = shared.session.tracer.follow(tool, &host, req);
     // To the event log, and to the tracer while it is open.

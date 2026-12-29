@@ -695,11 +695,38 @@ fn a_header_made_from_the_body_makes_the_proxy_read_the_body() {
     let head = b"POST / HTTP/1.1\r\nHost: h.test\r\nContent-Length: 3\r\n\r\n";
     let needs = |value: &str| {
         *shared.session.rules.lock() = vec![rule("set header", value, &["Proxy"])];
-        super::session::rules_need_body(&shared, head, 80, false)
+        super::session::rules_need_body(&shared, head, ("h.test", 80, false))
     };
     assert!(!needs("X-Sig: <@md5>{request:path}</@md5>"));
     assert!(needs("X-Sig: <@md5>{request:body}</@md5>"));
     assert!(needs("X-Sig: <@md5>{request:param:a}</@md5>"));
+}
+
+/// #2358: a tool sends to its target, whatever the Host header of its request
+/// says. The rules go by the target too: one for the target applies, one for
+/// the named host does not.
+#[test]
+fn a_tools_rules_go_by_its_target_and_not_by_the_host_header() {
+    let shared = Shared::in_memory();
+    let scoped = |header: &str, host: &str| {
+        let mut rule = rule("set header", header, &["Repeater"]);
+        rule.host_match = host.into();
+        rule
+    };
+    *shared.session.rules.lock() = vec![
+        scoped("X-Target: yes", "target.test"),
+        scoped("X-Named: yes", "evil.test"),
+    ];
+    let _tool = tool_scope("Repeater");
+    let ctx = SendContext::capture();
+    let raw = b"GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n";
+    let at = ("target.test", 443, true);
+    let out = session_request(&shared, &ctx, raw, at, raw[..].into()).unwrap();
+    let out = String::from_utf8(out.into_owned()).unwrap();
+    assert!(
+        out.contains("X-Target: yes") && !out.contains("X-Named"),
+        "{out}"
+    );
 }
 
 /// Post-request macros send on the same thread as the outer request. Their
@@ -786,7 +813,7 @@ fn an_audits_payload_stays_and_the_rest_is_refreshed() {
         });
         let built = raw;
         let raw = jar_request(&shared, &ctx, "h", false, built);
-        let raw = session_request(&shared, &ctx, built, 80, false, raw).unwrap();
+        let raw = session_request(&shared, &ctx, built, ("h", 80, false), raw).unwrap();
         String::from_utf8(raw.into_owned()).unwrap()
     };
     let _tool = tool_scope("Scanner");

@@ -257,7 +257,8 @@ fn intercept_request(
     let req = incoming_request(shared, req);
     let (host, port) = host_of(&util::parse_http(&req), default_port);
     let service = webprobe_support::ext::HttpService::new(&host, port, https);
-    hold_request(shared, req, &service, None, &|| true)
+    let (req, state, _) = hold_request(shared, req, &service, None, &|| true);
+    (req, state)
 }
 
 /// #1827: HTTPS on another port than 443 is shown as what it is, with the

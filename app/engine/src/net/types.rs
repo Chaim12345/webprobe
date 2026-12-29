@@ -598,6 +598,9 @@ pub struct InterceptItem {
     /// its response is held whatever the rules say. The thread that waits
     /// with the request reads it when the request goes out.
     pub hold_response: Arc<AtomicBool>,
+    /// "Edit target": where the user sends a held request instead. The
+    /// thread that waits with the request reads it, as `hold_response`.
+    pub target: Arc<Mutex<Option<(String, u16)>>>,
 }
 
 impl InterceptItem {
@@ -622,7 +625,16 @@ impl InterceptItem {
             method: String::new(),
             url: String::new(),
             hold_response: Arc::default(),
+            target: Arc::default(),
         }
+    }
+
+    /// Send the held request to another host and port. Its bytes stay as
+    /// they are, the Host header too.
+    pub fn retarget(&mut self, host: &str, port: u16) {
+        self.host = host.to_string();
+        self.port = port;
+        *self.target.lock() = Some((host.to_string(), port));
     }
 
     /// The user edited the text: the bytes get the same edit, and a file in

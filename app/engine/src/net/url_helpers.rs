@@ -28,6 +28,22 @@ pub fn host_of(parts: &util::HttpParts, default_port: u16) -> (String, u16) {
         })
 }
 
+/// Where a request on a connection that is no tunnel goes: the address in its
+/// request line, else its Host header. The line wins (RFC 9112 3.2.2): it is
+/// what a client set up to use the proxy says it wants, and the header may be
+/// what is being tested.
+pub fn request_target(parts: &util::HttpParts, default_port: u16) -> (String, u16) {
+    let address = parts.path.strip_prefix("http://").unwrap_or_default();
+    let address = address.split(['/', '?', '#']).next().unwrap_or_default();
+    // A login in front of the host is no part of it.
+    let address = address.rsplit('@').next().unwrap_or_default();
+    if address.is_empty() {
+        host_of(parts, default_port)
+    } else {
+        split_host_port(address, 80)
+    }
+}
+
 /// A request as rules, extensions and the user see it, however it reached the
 /// proxy (#2050). A client set up to use the proxy writes the whole address of
 /// an `http://` site in the request line: the scheme and the host are taken out

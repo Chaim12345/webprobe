@@ -232,7 +232,7 @@ pub fn record_entry_verbatim(
     originals: Originals,
 ) -> u64 {
     let parts = util::parse_http(req);
-    let (host, port) = host_of(&parts, default_port);
+    let (host, port) = (ann.origin.clone()).unwrap_or_else(|| host_of(&parts, default_port));
     // Proxied responses feed the session-handling cookie jar (Burp's default).
     if let Some(r) = &resp {
         let mut jar = shared.session.cookie_jar.lock();

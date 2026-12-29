@@ -5396,14 +5396,13 @@ fn connect_tunnel_websocket_refusal_is_relayed_recorded_and_closed() {
 }
 
 #[test]
-fn connect_tunnel_requests_resolve_by_their_own_destination() {
-    // Cleartext in a tunnel resolves like a direct connection: the request's
-    // Host / absolute-form picks the destination, not the CONNECT authority
-    // (the authority only defaults the port). Both forms reach the named
-    // origin; the authority's server sees nothing.
+fn requests_in_a_tunnel_go_to_the_connect_authority() {
+    // #2358: neither the Host header nor an address in the request line moves
+    // a request out of the tunnel its client asked for. The server they name
+    // sees nothing.
     let shared = Shared::new();
-    let authority_origin = TcpListener::bind("127.0.0.1:0").unwrap();
-    let authority_port = authority_origin.local_addr().unwrap().port();
+    let named_origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let named_port = named_origin.local_addr().unwrap().port();
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_port = origin.local_addr().unwrap().port();
     // The origin serves every connection the proxy opens: one for both
@@ -5448,14 +5447,14 @@ fn connect_tunnel_requests_resolve_by_their_own_destination() {
         .unwrap();
     write!(
         client,
-        "CONNECT 127.0.0.1:{authority_port} HTTP/1.1\r\nHost: 127.0.0.1:{authority_port}\r\n\r\n"
+        "CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
     )
     .unwrap();
     let head = read_response_head(&mut client).unwrap();
     assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
     write!(
         client,
-        "GET http://127.0.0.1:{origin_port}/abs HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
+        "GET http://127.0.0.1:{named_port}/abs HTTP/1.1\r\nHost: 127.0.0.1:{named_port}\r\n\r\n"
     )
     .unwrap();
     let head = read_response_head(&mut client).expect("absolute-form request not served");
@@ -5469,7 +5468,7 @@ fn connect_tunnel_requests_resolve_by_their_own_destination() {
     assert_eq!(&body, b"abs");
     write!(
         client,
-        "GET /other HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nConnection: close\r\n\r\n"
+        "GET /other HTTP/1.1\r\nHost: 127.0.0.1:{named_port}\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let head = read_response_head(&mut client).expect("origin-form request not served");
@@ -5484,21 +5483,151 @@ fn connect_tunnel_requests_resolve_by_their_own_destination() {
     assert_eq!(history[0].port, origin_port);
     assert_eq!(history[1].path, "/other");
     assert_eq!(history[1].port, origin_port);
-    authority_origin.set_nonblocking(true).unwrap();
+    named_origin.set_nonblocking(true).unwrap();
     assert!(
-        authority_origin.accept().is_err(),
-        "the CONNECT authority is not the destination"
+        named_origin.accept().is_err(),
+        "the named server is not the destination"
     );
+}
+
+/// Serve one connection of `shared`'s proxy: the client sends `request`,
+/// `meanwhile` runs while it waits, and what it gets is returned.
+#[cfg(test)]
+fn one_exchange(shared: &Arc<Shared>, request: &str, meanwhile: impl FnOnce()) -> String {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(proxy.local_addr().unwrap()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (server_side, _) = proxy.accept().unwrap();
+    let sh = shared.clone();
+    let served = std::thread::spawn(move || handle_conn(sh, server_side));
+    client.write_all(request.as_bytes()).unwrap();
+    meanwhile();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    served.join().unwrap();
+    answer
+}
+
+/// A server for one request. It answers with the Host header it was sent.
+#[cfg(test)]
+fn says_its_host() -> (u16, std::thread::JoinHandle<()>) {
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let served = std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let head = read_request_head(&mut s);
+        let host = util::get_header(&util::parse_http(&head).headers, "Host").unwrap_or_default();
+        write!(
+            s,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\nsaw {host}",
+            host.len() + 4
+        )
+        .unwrap();
+    });
+    (port, served)
+}
+
+/// The held request, once there is one.
+#[cfg(test)]
+fn when_held(shared: &Shared, change: impl FnOnce(&mut InterceptItem)) {
+    let t0 = std::time::Instant::now();
+    let mut item = loop {
+        if let Some(item) = shared.intercept.queue.lock().pop() {
+            break item;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "no request held");
+        std::thread::yield_now();
+    };
+    change(&mut item);
+    item.tx.send(Some(item.bytes)).unwrap();
+}
+
+#[test]
+fn the_address_in_the_request_line_wins_over_the_host_header() {
+    let shared = Shared::in_memory();
+    let (port, served) = says_its_host();
+    let request = format!(
+        "GET http://127.0.0.1:{port}/a HTTP/1.1\r\nHost: other.invalid\r\nConnection: close\r\n\r\n"
+    );
+    let answer = one_exchange(&shared, &request, || {});
+    assert!(answer.ends_with("saw other.invalid"), "{answer}");
+    served.join().unwrap();
+    let history = shared.history.snapshot();
+    assert_eq!(
+        (history[0].host.as_str(), history[0].port),
+        ("127.0.0.1", port)
+    );
+}
+
+/// #2358: how a server treats another Host is tested on that server.
+#[test]
+fn a_host_header_edited_in_interception_does_not_move_the_request() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let (port, served) = says_its_host();
+    let request = format!(
+        "GET http://127.0.0.1:{port}/a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    let answer = one_exchange(&shared, &request, || {
+        when_held(&shared, |item| {
+            let text =
+                (item.edited).replace(&format!("Host: 127.0.0.1:{port}"), "Host: evil.invalid");
+            item.set_text(text);
+        });
+    });
+    assert!(answer.ends_with("saw evil.invalid"), "{answer}");
+    served.join().unwrap();
+    let history = shared.history.snapshot();
+    assert_eq!(
+        (history[0].host.as_str(), history[0].port),
+        ("127.0.0.1", port)
+    );
+}
+
+/// "Edit target" moves the request and leaves its bytes alone.
+#[test]
+fn a_held_request_goes_to_the_target_the_user_gives_it() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let (port, served) = says_its_host();
+    let request =
+        "GET http://first.invalid/a HTTP/1.1\r\nHost: first.invalid\r\nConnection: close\r\n\r\n";
+    let answer = one_exchange(&shared, request, || {
+        when_held(&shared, |item| item.retarget("127.0.0.1", port));
+    });
+    assert!(answer.ends_with("saw first.invalid"), "{answer}");
+    served.join().unwrap();
+    let history = shared.history.snapshot();
+    assert_eq!(
+        (history[0].host.as_str(), history[0].port),
+        ("127.0.0.1", port)
+    );
+}
+
+/// A client that knows of no proxy says where it wants to go in its Host
+/// header only.
+#[test]
+fn without_an_address_in_the_line_the_host_header_is_the_target() {
+    let shared = Shared::in_memory();
+    let (port, served) = says_its_host();
+    let request = format!("GET /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let answer = one_exchange(&shared, &request, || {});
+    assert!(
+        answer.ends_with(&format!("saw 127.0.0.1:{port}")),
+        "{answer}"
+    );
+    served.join().unwrap();
 }
 
 #[test]
 fn connect_tunnel_inner_destination_follows_configured_listener_redirect() {
-    // Route selection applies to the inner effective destination: a request
-    // naming an undialable host is delivered by the listener's configured
-    // redirect with its Host header unchanged. History records the
-    // client-requested origin, not the redirect's transport destination:
-    // the assertion below pins history[0].host to the requested name while
-    // the bytes demonstrably went to the redirect target.
+    // The listener's redirect applies in a tunnel as well: the request is
+    // delivered to it with its Host header unchanged. History records the
+    // origin the client asked for, here the CONNECT authority (#2358), not
+    // where the redirect took the bytes.
     let shared = Shared::new();
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_port = origin.local_addr().unwrap().port();
@@ -5567,7 +5696,10 @@ fn connect_tunnel_inner_destination_follows_configured_listener_redirect() {
     server.join().unwrap();
     let history = shared.history.snapshot();
     assert_eq!(history.len(), 1);
-    assert_eq!(history[0].host, "no-such-host.invalid");
+    assert_eq!(
+        (history[0].host.as_str(), history[0].port),
+        ("127.0.0.1", 9)
+    );
     assert_eq!(history[0].status, "200");
 }
 

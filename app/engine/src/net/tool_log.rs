@@ -186,14 +186,14 @@ pub(super) fn jar_cookies<'a>(
 }
 
 /// The session rules scoped to the tool working on this thread, applied to
-/// the request it is about to send. `built` is the request before the
-/// cookie jar's cookies ([`jar_request`]).
+/// the request it is about to send to the host, port and scheme in `at`: the
+/// request's own Host header may say another (#2358). `built` is the request
+/// before the cookie jar's cookies ([`jar_request`]).
 pub fn session_request<'a>(
     shared: &Shared,
     ctx: &SendContext,
     built: &[u8],
-    port: u16,
-    https: bool,
+    at: (&str, u16, bool),
     request: std::borrow::Cow<'a, [u8]>,
 ) -> Result<std::borrow::Cow<'a, [u8]>, String> {
     let Some(tool) = session_tool(ctx) else {
@@ -202,7 +202,7 @@ pub fn session_request<'a>(
     if shared.session.rules.lock().is_empty() {
         return Ok(request);
     }
-    super::session::apply_rules_to(shared, ctx, tool, (built, &request), (port, https))
+    super::session::apply_rules_to(shared, ctx, tool, (built, &request), at)
         .map(Into::into)
         .map_err(|e| e.0)
 }

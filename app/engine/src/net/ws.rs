@@ -998,8 +998,6 @@ struct Handshake<'a> {
     host: &'a str,
     port: u16,
     secure: bool,
-    /// The port a Host header without one means, for the history entry.
-    default_port: u16,
     /// The request as sent to the server.
     req_out: &'a [u8],
     /// The server's answer, and what the client gets of it.
@@ -1034,11 +1032,14 @@ fn finish_handshake<C: ProxyIo>(
         h.req_out,
         Some(h.delivered.to_vec()),
         None,
-        h.default_port,
+        h.port,
         h.secure,
         listener_port(&*client, shared),
         false,
-        &Default::default(),
+        &webprobe_support::ext::Annotations {
+            origin: Some((h.host.to_string(), h.port)),
+            ..Default::default()
+        },
         handshake_originals(h.response, h.delivered),
     );
     let setup = both_upgraded(h.response, h.delivered).then(|| {
@@ -1066,25 +1067,23 @@ fn keep_own_server(shared: &Shared, ann: &mut webprobe_support::ext::Annotations
     }
 }
 
-/// `default_port` is the port a portless Host means: 80 on a direct proxy
-/// connection, the CONNECT port inside a cleartext tunnel, as for every
-/// other request the tunnel carries (`serve_plain`).
+/// The handshake goes to `host` and `port`, as every other request of the
+/// connection would (`serve_plain`), whatever its Host header says.
 pub fn handle_websocket<C: ProxyIo>(
     shared: Arc<Shared>,
     mut client: C,
     req: Vec<u8>,
-    default_port: u16,
+    (host, port): (String, u16),
 ) {
     let parts = util::parse_http(&req);
-    let (host, port) = host_of(&parts, default_port);
     if super::engine::redirect_forces_tls(&shared, listener_port(&client, &shared)) {
         // The listener's redirect asks for TLS to the server.
         return handle_tls_websocket(&shared, &mut client, req, host, port);
     }
-    let req_session = match apply_session_rules(&shared, &req, default_port, false) {
+    let req_session = match apply_session_rules_at(&shared, &req, (&host, port, false)) {
         Ok(request) => request,
         Err(error) => {
-            shared.log(&error);
+            shared.log(&error.0);
             return;
         }
     };
@@ -1095,7 +1094,7 @@ pub fn handle_websocket<C: ProxyIo>(
         req_out = ws_strip_extensions(&req_out);
     }
     // #2025: a "sign request" rule for the Proxy signs the handshake too.
-    match sign_proxied(&shared, &req_out, default_port, false) {
+    match sign_proxied_at(&shared, &req_out, (&host, port, false)) {
         Ok(Some(signed)) => req_out = signed,
         Ok(None) => {}
         Err(error) => {
@@ -1179,7 +1178,6 @@ pub fn handle_websocket<C: ProxyIo>(
         host: &host,
         port,
         secure: false,
-        default_port,
         req_out: &req_out,
         response: &response,
         delivered: &delivered,
@@ -1461,10 +1459,10 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     port: u16,
 ) {
     let parts = util::parse_http(&req);
-    let req_session = match apply_session_rules(shared, &req, port, true) {
+    let req_session = match apply_session_rules_at(shared, &req, (&host, port, true)) {
         Ok(request) => request,
         Err(error) => {
-            shared.log(&error);
+            shared.log(&error.0);
             return;
         }
     };
@@ -1475,7 +1473,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         req_out = ws_strip_extensions(&req_out);
     }
     // #2025: a "sign request" rule for the Proxy signs the handshake too.
-    match sign_proxied(shared, &req_out, port, true) {
+    match sign_proxied_at(shared, &req_out, (&host, port, true)) {
         Ok(Some(signed)) => req_out = signed,
         Ok(None) => {}
         Err(error) => {
@@ -1625,7 +1623,6 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo + ResponseRead>(
         host,
         port,
         secure: true,
-        default_port: port,
         req_out,
         response: &response,
         delivered: &delivered,

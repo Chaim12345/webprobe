@@ -379,8 +379,7 @@ fn the_proxy_signs_after_match_and_replace() {
     assert!(rules_need_body(
         &shared,
         b"POST /papi/v1 HTTP/1.1\r\nHost: 127.0.0.1:8443\r\n\r\n",
-        443,
-        true
+        ("127.0.0.1", 8443, true)
     ));
 }
 

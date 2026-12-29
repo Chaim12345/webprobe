@@ -428,6 +428,11 @@ pub(crate) fn edit_target_window(app: &mut App, ui: &mut Ui) {
                     );
                     ui.end_row();
                 });
+            ui.checkbox(
+                &mut app.icpt.target_in_header,
+                "Update the Host header as well",
+            )
+            .on_hover_text("Off, the request goes to the new target with the header it has");
             ui.add_space(8.0);
             if ui.button(RichText::new("Apply").strong()).clicked() {
                 let port = app.icpt.target_port.trim().parse::<u16>().unwrap_or(0);
@@ -442,13 +447,14 @@ pub(crate) fn edit_target_window(app: &mut App, ui: &mut Ui) {
                     }
                     let mut q = app.shared.intercept.queue.lock();
                     if let Some(item) = q.iter_mut().find(|i| i.id == id) {
-                        item.set_text(crate::repeater_ops::retarget_request(
-                            &item.edited,
-                            &host,
-                            port,
-                        ));
-                        item.host = host;
-                        item.port = port;
+                        if app.icpt.target_in_header {
+                            item.set_text(crate::repeater_ops::retarget_request(
+                                &item.edited,
+                                &host,
+                                port,
+                            ));
+                        }
+                        item.retarget(&host, port);
                         if shown {
                             app.icpt.set_bytes(item.bytes.clone());
                         }

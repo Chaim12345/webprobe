@@ -278,8 +278,7 @@ fn jar_and_session_hooks_pass_through_without_a_tool() {
         &shared,
         &SendContext::capture(),
         req,
-        80,
-        false,
+        ("h", 80, false),
         std::borrow::Cow::Borrowed(&req[..]),
     )
     .expect("no tool scope: passthrough cannot fail");

@@ -57,7 +57,7 @@ pub(super) fn refuse_request<S: ProxyIo>(
     shared: &Shared,
     client: &mut S,
     captured: &[u8],
-    (default_port, https): (u16, bool),
+    origin: engine::Origin<'_>,
     needs: &str,
 ) {
     let limit = size(body_limit(shared));
@@ -73,17 +73,20 @@ pub(super) fn refuse_request<S: ProxyIo>(
         .into_bytes()
     });
     let parts = util::parse_http(captured);
-    let (host, port) = host_of(&parts, default_port);
+    let (host, port) = origin.target(&parts);
     record_entry_verbatim(
         shared,
         captured,
         (page.clone()).map(webprobe_support::body::Body::from),
         Some(format!("Large request: not forwarded, {why}")),
-        default_port,
-        https,
+        origin.port,
+        origin.https,
         engine::listener_port(&*client, shared),
         false,
-        &webprobe_support::ext::Annotations::default(),
+        &webprobe_support::ext::Annotations {
+            origin: Some((host.clone(), port)),
+            ..Default::default()
+        },
         false,
         Default::default(),
     );
@@ -141,7 +144,7 @@ impl Upload {
     fn admit(
         shared: &Shared,
         captured: &[u8],
-        (default_port, https): (u16, bool),
+        origin: engine::Origin<'_>,
         listener: u16,
     ) -> Result<Self, &'static str> {
         let head_len = head_end(captured).unwrap_or(captured.len());
@@ -162,7 +165,7 @@ impl Upload {
         {
             return Err("unpacking gzip and deflate in requests");
         }
-        let (host, port) = host_of(&parts, default_port);
+        let ((host, port), https) = (origin.target(&parts), origin.https);
         let service = webprobe_support::ext::HttpService::new(&host, port, https);
         if super::intercept::holds_large_request(shared, &head, &service) {
             return Err("request interception");
@@ -172,7 +175,7 @@ impl Upload {
         if super::proxy_ntlm::known(shared, &shared.upstream_for(&up_host)) {
             return Err("the NTLM login at the upstream proxy");
         }
-        if super::session::rules_need_body(shared, &head, default_port, https) {
+        if super::session::rules_need_body(shared, &head, (&host, port, https)) {
             return Err("a session handling rule");
         }
         if mr_applies(shared, &host, port, https, &head)
@@ -314,14 +317,13 @@ impl Upload {
 
 /// Serve a request whose body is over the limit: `captured` is the head and
 /// what of the body was read. It is passed on as it arrives, or refused
-/// where something needs the whole of it. `origin`: the port a Host without
-/// one means, and whether the client speaks HTTPS. Returns whether the client's
-/// connection closes; if not, what it sent behind the body is in `pending`.
+/// where something needs the whole of it. `origin`: where the client's
+/// requests go. Returns whether the client's connection closes; if not, what it sent behind the body is in `pending`.
 pub(super) fn serve<S: ProxyIo>(
     shared: &Shared,
     client: &mut S,
     captured: &[u8],
-    origin: (u16, bool),
+    origin: engine::Origin<'_>,
     pending: &mut Vec<u8>,
 ) -> bool {
     let listener = engine::listener_port(&*client, shared);
@@ -341,7 +343,16 @@ pub(super) fn serve<S: ProxyIo>(
     }
     let head = std::mem::take(&mut upload.head);
     let state = ReqState::default();
-    let closes = engine::deliver(shared, client, head, origin, state, None, Some(&mut upload));
+    let received = engine::Received::to(origin.target(&util::parse_http(&head)));
+    let closes = engine::deliver(
+        shared,
+        client,
+        head,
+        (origin.port, origin.https),
+        state,
+        Some(received),
+        Some(&mut upload),
+    );
     *pending = std::mem::take(&mut upload.behind);
     closes || !upload.complete
 }

@@ -241,7 +241,13 @@ pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<
     let expanded = expanded_of(shared, item).map_err(|e| e.to_string())?;
     let expanded = expanded.as_deref().unwrap_or(&item.request);
     let req = net::jar_request(shared, &ctx, &item.host, item.https, expanded);
-    let req = net::session_request(shared, &ctx, expanded, item.port, item.https, req)?;
+    let req = net::session_request(
+        shared,
+        &ctx,
+        expanded,
+        (&item.host, item.port, item.https),
+        req,
+    )?;
     let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
     Ok((req.into_owned(), hooked))
 }

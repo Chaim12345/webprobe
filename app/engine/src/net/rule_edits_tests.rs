@@ -31,7 +31,7 @@ fn sent_by(shared: &Shared, request: &str) -> String {
     let ctx = SendContext::capture();
     let built = request.as_bytes();
     let out = jar_request(shared, &ctx, "h", false, built);
-    let out = session_request(shared, &ctx, built, 80, false, out).unwrap();
+    let out = session_request(shared, &ctx, built, ("h", 80, false), out).unwrap();
     String::from_utf8(out.into_owned()).unwrap()
 }
 
