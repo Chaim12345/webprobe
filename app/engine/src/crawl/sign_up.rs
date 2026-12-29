@@ -196,19 +196,33 @@ fn submit(cdp: &mut Cdp, origin: &str, kind: &str, values: &Values<'_>) -> Resul
     if !yes(cdp, &script(SEND, kind, values)) {
         return Err(NotMade::Refused("the form's button stayed disabled"));
     }
-    cdp.settle(4000, false);
-    cdp.collect_bodies(origin);
-    Ok(cdp.seen.iter().skip(first).any(|r| {
-        let carried = r.body.as_deref().is_some_and(|b| {
-            b.contains(values.password) || b.contains(&values.password.replace('!', "%21"))
-        });
-        let taken = r
-            .resp_head
-            .as_deref()
-            .and_then(|h| h.split_whitespace().nth(1))
-            .is_some_and(|s| s.starts_with(['2', '3']));
-        carried && taken
-    }))
+    // A page may take its time before it sends, and a busy machine takes more:
+    // a quiet moment is no refusal.
+    let give_up = std::time::Instant::now() + ANSWER;
+    loop {
+        cdp.settle(4000, false);
+        cdp.collect_bodies(origin);
+        let answers: Vec<bool> = (cdp.seen.iter().skip(first))
+            .filter(|r| carries(r, values.password))
+            .filter_map(|r| r.resp_head.as_deref()?.split_whitespace().nth(1))
+            .map(|status| status.starts_with(['2', '3']))
+            .collect();
+        if answers.contains(&true) {
+            return Ok(true);
+        }
+        if !answers.is_empty() || cdp.stopped() || std::time::Instant::now() >= give_up {
+            return Ok(false);
+        }
+    }
+}
+
+/// How long the answer to a form that was sent is waited for.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(8);
+
+fn carries(r: &SeenRequest, password: &str) -> bool {
+    r.body
+        .as_deref()
+        .is_some_and(|b| b.contains(password) || b.contains(&password.replace('!', "%21")))
 }
 
 /// The page with a form of `kind`: the one shown, or one its links lead to,

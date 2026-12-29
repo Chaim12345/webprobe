@@ -147,8 +147,9 @@ function view() {
     const check = () => go.disabled = !(val('email') && val('pw') && val('pw') === val('again') && ask.textContent);
     app.oninput = check;
     ask.onkeydown = e => { if (e.key === 'ArrowDown') { ask.textContent = 'First pet'; check(); } };
-    go.onclick = () => post('/api/users', {email: val('email'), password: val('pw')})
-      .then(() => location.hash = '#/login');
+    // The request comes well after the click, as from a page that checks first.
+    go.onclick = () => setTimeout(() => post('/api/users', {email: val('email'), password: val('pw')})
+      .then(() => location.hash = '#/login'), 2000);
   } else if (at === '#/login') {
     app.innerHTML = '<div><input id=email><input id=pw type=password><button id=in>Log in</button></div>' +
       '<a href="#/register">Sign up</a>';
@@ -198,8 +199,7 @@ fn a_sign_up_form_drawn_by_a_script_is_filled_against_live_browser() {
     let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     cfg.crawl.engine = "Chromium".into();
-    // Only a limit: under coverage two minutes were not always enough (#2374).
-    cfg.crawl.max_minutes = 5;
+    cfg.crawl.max_minutes = 2;
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
     let seen = seen.lock();
