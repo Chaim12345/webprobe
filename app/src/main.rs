@@ -92,6 +92,7 @@ use webprobe_core::intercept_rules;
 use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
+mod issue_origin;
 mod issue_view;
 mod item_commands;
 mod jwt_tab;
