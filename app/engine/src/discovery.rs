@@ -712,6 +712,8 @@ impl Run {
             return (req, resp);
         }
         let (_, greq, gresp) = self.send_one(path, "GET");
+        // This may be the run's last request, with no later one to say why.
+        self.halted();
         if gresp.is_empty() {
             (req, resp)
         } else {
@@ -1407,6 +1409,47 @@ mod tests {
             seen_by_later.lock().take(),
             Some(vec!["/admin".to_string()]),
             "results at the time of the wave's last request"
+        );
+    }
+
+    /// #1850: the refetch of the last result is refused, and no request
+    /// comes after it. The result stays, and the run says why it stopped.
+    #[test]
+    fn a_refused_last_refetch_gives_the_reason() {
+        let send: Sender = Arc::new(|req: &[u8]| {
+            Ok(match (path_of(req).as_str(), req.starts_with(b"HEAD ")) {
+                ("/admin", true) => answer(200, ""),
+                ("/admin", false) => {
+                    b"HTTP/1.1 429 X\r\nRetry-After: 3600\r\nContent-Length: 0\r\n\r\n".to_vec()
+                }
+                _ => answer(404, ""),
+            })
+        });
+        let cfg = DiscoveryConfig {
+            file_words: vec!["admin".into()],
+            extensions: Vec::new(),
+            test_variants: false,
+            case: CaseMode::Sensitive,
+            slash_probe: false,
+            head_first: true,
+            threads: 1,
+            ..Default::default()
+        };
+        let prog = Arc::new(Progress::default());
+        Run {
+            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
+            steady: Steady::new(send, &cfg.match_status),
+            cfg,
+            host_header: "example.test".into(),
+            prog: prog.clone(),
+        }
+        .run();
+        let found: Vec<String> = prog.found.lock().iter().map(|f| f.path.clone()).collect();
+        assert_eq!(found, ["/admin"]);
+        let why = prog.error.lock().clone();
+        assert!(
+            why.as_deref().is_some_and(|w| w.contains("3600 s")),
+            "reason: {why:?}"
         );
     }
 

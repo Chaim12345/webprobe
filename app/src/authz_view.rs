@@ -20,6 +20,19 @@ use crate::row_cache::RowCache;
 use crate::{feedback, msgpane, table, theme};
 
 pub(crate) const FOLLOW_LABEL: &str = "Replay proxied requests as they arrive";
+pub(crate) const EXPORT_LABEL: &str = "Export";
+pub(crate) const EXPORTS: [(&str, &str, authz::Format); 2] = [
+    ("As CSV", "webprobe-authorization.csv", authz::Format::Csv),
+    (
+        "As HTML",
+        "webprobe-authorization.html",
+        authz::Format::Html,
+    ),
+];
+pub(crate) const STATE_LABEL: &str = "Include state-changing methods";
+pub(crate) const AGENT_SENDS_ALL: &str = ", switched on by an agent, with state-changing methods";
+pub(crate) const AGENT_SENDS_SAFE: &str =
+    ", switched on by an agent, without state-changing methods";
 const REFUSAL_LABEL: &str = "Access is also refused when";
 pub(crate) const REFUSAL_HINT: &str =
     "for example status == 200 AND response.body contains \"access denied\"";
@@ -61,6 +74,9 @@ impl Draft {
                 login_env: i.login_env.clone(),
                 expired_if: i.expired_if.clone(),
                 rules: i.rules.clone(),
+                remove_params: i.remove_params.join(", "),
+                refused_if: i.refused_if.clone(),
+                replace: i.replace.clone(),
             },
         }
     }
@@ -71,22 +87,23 @@ impl Draft {
             .lines()
             .filter(|l| !l.trim().is_empty())
             .collect();
-        let remove: Vec<&str> = self
-            .remove
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .collect();
+        let names = |text: &str| -> Vec<String> {
+            let names = text.split(',').map(str::trim);
+            names.filter(|n| !n.is_empty()).map(String::from).collect()
+        };
         serde_json::json!({
             "name": self.name,
             "cookies": self.cookies,
             "headers": headers,
-            "remove": remove,
+            "remove": names(&self.remove),
             "login": self.sign_in.login,
             "keep_login": self.sign_in.keep_login,
             "login_env": self.sign_in.login_env,
             "expired_if": self.sign_in.expired_if,
             "rules": self.sign_in.rules,
+            "remove_params": names(&self.sign_in.remove_params),
+            "refused_if": self.sign_in.refused_if,
+            "replace": self.sign_in.replace,
         })
     }
 }
@@ -187,7 +204,6 @@ pub struct AuthzView {
     live: RuleDraft,
     pub branch: String,
     pub items: String,
-    include_state_changing: bool,
     filter: Option<Verdict>,
     matrix: RowCache<(u64, Option<Verdict>), Matrix>,
     table: table::TableState,
@@ -210,7 +226,6 @@ impl Default for AuthzView {
             live: RuleDraft::default(),
             branch: String::new(),
             items: String::new(),
-            include_state_changing: false,
             filter: None,
             matrix: RowCache::default(),
             table: table::TableState::new(),
@@ -247,12 +262,17 @@ pub enum Command<P> {
 pub type IssueMenu<'a, P> = &'a dyn Fn(&mut Ui) -> Option<P>;
 
 /// Test `entries` (a history selection) on a worker thread.
-pub fn run_items(view: &AuthzView, shared: &Arc<Shared>, entries: Vec<HistEntry>) {
-    let options = RunOptions {
-        include_state_changing: view.include_state_changing,
+pub fn run_items(shared: &Arc<Shared>, entries: Vec<HistEntry>) {
+    report(authz::start(shared, entries, options(shared)));
+}
+
+/// How a run sends: by the box, which only the user sets. What an agent's
+/// live replay may send is not a word on the user's runs.
+fn options(shared: &Shared) -> RunOptions {
+    RunOptions {
+        include_state_changing: follow::status(shared).include_state_changing,
         max_requests: 0,
-    };
-    report(authz::start(shared, entries, options));
+    }
 }
 
 fn report(result: Result<(), authz::AuthzError>) {
@@ -281,7 +301,7 @@ pub fn show<P: Copy>(
     issue_menu: IssueMenu<'_, P>,
     ui: &mut Ui,
 ) -> Option<Command<P>> {
-    follow_bar(view, shared, ui);
+    follow_bar(shared, ui);
     view.live.show(
         ui,
         LIVE_LABEL,
@@ -313,7 +333,7 @@ pub fn show<P: Copy>(
     matrix(view, shared, issue_menu, ui)
 }
 
-fn follow_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
+fn follow_bar(shared: &Arc<Shared>, ui: &mut Ui) {
     let status = follow::status(shared);
     ui.horizontal_wrapped(|ui| {
         let mut on = status.enabled;
@@ -327,15 +347,16 @@ fn follow_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
         {
             follow::set_paused(shared, !status.paused);
         }
+        let mut include = status.include_state_changing;
         if ui
-            .checkbox(
-                &mut view.include_state_changing,
-                "Include state-changing methods",
+            .checkbox(&mut include, STATE_LABEL)
+            .on_hover_text(
+                "Also send POST, PUT, PATCH, DELETE and the rest, in your runs and in \
+                 the live replay you switch on",
             )
-            .on_hover_text("Also send POST, PUT, PATCH, DELETE and the rest")
             .changed()
         {
-            follow::set_include_state_changing(shared, view.include_state_changing);
+            follow::set_include_state_changing(shared, include);
         }
         if status.enabled {
             let mut text = format!("{} waiting", status.queued);
@@ -347,6 +368,12 @@ fn follow_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
             }
             if status.filtered > 0 {
                 text.push_str(&format!(", {} not matching", status.filtered));
+            }
+            // The box is not about what an agent switched on.
+            match status.granted {
+                Some(true) => text.push_str(AGENT_SENDS_ALL),
+                Some(false) => text.push_str(AGENT_SENDS_SAFE),
+                None => {}
             }
             ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
         }
@@ -544,11 +571,7 @@ fn run_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                     }
                 }
             };
-            let options = RunOptions {
-                include_state_changing: view.include_state_changing,
-                max_requests: 0,
-            };
-            report(entries.and_then(|list| authz::start(shared, list, options)));
+            report(entries.and_then(|list| authz::start(shared, list, options(shared))));
         }
         if progress.running {
             if ui.button("Stop").clicked() {
@@ -564,6 +587,16 @@ fn run_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                     ui.selectable_value(&mut view.filter, Some(v), filter_label(Some(v)));
                 }
             });
+        ui.menu_button(EXPORT_LABEL, |ui| {
+            for (label, name, format) in EXPORTS {
+                if ui.button(label).clicked() {
+                    export(view.filter, shared, name, format);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("The rows listed below, without messages and credentials");
         if ui.button("Clear results").clicked() {
             crate::confirm::open(ui.ctx(), clear_id);
         }
@@ -579,6 +612,23 @@ fn run_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
         authz::clear_results(shared);
         view.sel = None;
     }
+}
+
+/// Ask where to save the rows the table lists.
+fn export(filter: Option<Verdict>, shared: &Shared, name: &str, format: authz::Format) {
+    let section = authz::current(shared);
+    let listed = |r: &Row| shows(filter, r);
+    if !section.rows.iter().any(|r| listed(r)) {
+        feedback::toast(feedback::Level::Info, "There are no rows to export");
+        return;
+    }
+    let text = authz::export(&section, format, &listed);
+    crate::save_as::ask(vec![(name.to_string(), text.into_bytes())]);
+}
+
+/// Whether the table lists `row` with this filter.
+fn shows(filter: Option<Verdict>, row: &Row) -> bool {
+    filter.is_none_or(|v| row.cells.iter().any(|c| c.verdict == v))
 }
 
 fn filter_label(filter: Option<Verdict>) -> &'static str {
@@ -606,7 +656,7 @@ fn build(section: &ProjectAuthz, filter: Option<Verdict>) -> Matrix {
     let rows = section
         .rows
         .iter()
-        .filter(|r| filter.is_none_or(|v| r.cells.iter().any(|c| c.verdict == v)))
+        .filter(|r| shows(filter, r))
         .map(|r| {
             let original = r.original.id;
             let plain = |text: String| ViewCell {

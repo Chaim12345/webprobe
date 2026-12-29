@@ -37,9 +37,12 @@ pub struct InsertionPoint {
     pub place: Option<Place>,
 }
 
-/// Builds the base request with a value at one insertion point.
+/// Builds the base request with a value at one insertion point; None when
+/// there is no such request (an extension's point it cannot build).
 #[derive(Clone)]
-pub struct Place(pub std::sync::Arc<dyn Fn(&str) -> RequestData + Send + Sync>);
+pub struct Place(pub std::sync::Arc<PlaceFn>);
+
+type PlaceFn = dyn Fn(&str) -> Option<RequestData> + Send + Sync;
 
 impl std::fmt::Debug for Place {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -414,7 +417,8 @@ fn apply_payload(
     combined: &str,
 ) -> Result<(), ExecError> {
     if let Some(place) = &ip.place {
-        *req = (place.0)(combined);
+        *req = (place.0)(combined)
+            .ok_or_else(|| IoError::NoResponse("no request for the payload".into()))?;
         return Ok(());
     }
     // The combined value is decoded; it goes back through the insertion

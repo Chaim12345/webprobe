@@ -95,6 +95,16 @@ impl TargetView {
         self.authz = Default::default();
     }
 
+    /// Test `items` in the Authorization sub-tab, and show it.
+    pub fn test_access(
+        &mut self,
+        shared: &std::sync::Arc<net::Shared>,
+        items: Vec<net::HistEntry>,
+    ) {
+        self.sub = crate::authz_view::SUB_TAB;
+        crate::authz_view::run_items(shared, items);
+    }
+
     /// Open the second site map window; an open one stays as it is.
     pub fn open_window(&mut self) {
         self.window.get_or_insert_with(Default::default);

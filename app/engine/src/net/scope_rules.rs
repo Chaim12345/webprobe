@@ -25,6 +25,96 @@ impl ScopeRule {
             is_regex,
         }
     }
+
+    /// The rule for a URL prefix. One that names no protocol
+    /// (`example.com/admin`) holds for both, at that host and no other: as
+    /// plain text, `10.0.0.5` was in `10.0.0.50` and in a query string too.
+    /// It is kept as the expression that a Burp file's prefix becomes.
+    pub fn for_prefix(prefix: &str, include: bool) -> Self {
+        let bare = !prefix.contains("://");
+        let pattern = if bare {
+            let cut = prefix.find('/').unwrap_or(prefix.len());
+            let (host, path) = prefix.split_at(cut);
+            let host = host.to_ascii_lowercase();
+            prefix_pattern(&format!("{host}{path}"), false)
+        } else {
+            prefix.to_string()
+        };
+        Self {
+            enabled: true,
+            include,
+            pattern,
+            is_regex: bare,
+        }
+    }
+
+    /// The rule for what the user typed as a prefix, `None` when it is
+    /// neither a URL nor a host.
+    pub fn typed_prefix(text: &str, include: bool) -> Option<Self> {
+        let host = simple_prefix(text.trim())?;
+        Some(Self::for_prefix(&host, include))
+    }
+}
+
+/// Host labels before the host of a simple rule with `include_subdomains`.
+const SUBDOMAINS: &str = "([A-Za-z0-9_-]+\\.)*";
+/// The protocols of a simple prefix that names none.
+const ANY_PROTOCOL: &str = "https?";
+
+/// The regex a Burp simple-scope `prefix` becomes: the URL must start with
+/// it, after either protocol when it names none (`example.com/admin`, #1848).
+/// A prefix that ends in the host (no path) must end at a host boundary,
+/// so `http://corp.test` does not admit `http://corp.test.evil.example`.
+/// With `subdomains`, host labels may come before the host, and only host
+/// labels: nothing from a query string or a path can stand in for them.
+pub fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
+    let (protocol, rest) = match prefix.split_once("://") {
+        // Not the "://" of a URL further on.
+        Some((protocol, rest)) if !protocol.contains(['/', '?', '#']) => {
+            (regex::escape(protocol), rest)
+        }
+        _ => (ANY_PROTOCOL.to_string(), prefix),
+    };
+    let labels = if subdomains { SUBDOMAINS } else { "" };
+    let boundary = if rest.contains('/') { "" } else { "([/:?#]|$)" };
+    format!("^{protocol}://{labels}{}{boundary}", regex::escape(rest))
+}
+
+/// The Burp prefix a simple rule stands for, with its `include_subdomains`:
+/// a literal rule that is a URL start, or a regex this module made from a
+/// prefix ([`prefix_pattern`], recognised by making it again). Any other
+/// rule has no form in Burp's simple list.
+pub fn burp_prefix_of(rule: &ScopeRule) -> Option<(String, bool)> {
+    let is_url_start = |s: &str| s.starts_with("http://") || s.starts_with("https://");
+    if !rule.is_regex {
+        return is_url_start(&rule.pattern).then(|| (rule.pattern.clone(), false));
+    }
+    // Undo regex::escape: a backslash before a character that is not a
+    // letter or digit.
+    let unescape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek()) {
+                ('\\', Some(n)) if !n.is_alphanumeric() => {}
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    let body = rule.pattern.strip_prefix('^')?;
+    let body = body.strip_suffix("([/:?#]|$)").unwrap_or(body);
+    let (protocol, rest) = body.split_once("://")?;
+    let (rest, subdomains) = match rest.strip_prefix(SUBDOMAINS) {
+        Some(rest) => (unescape(rest), true),
+        None => (unescape(rest), false),
+    };
+    let candidate = if protocol == ANY_PROTOCOL {
+        rest
+    } else {
+        Some(format!("{}://{rest}", unescape(protocol))).filter(|url| is_url_start(url))?
+    };
+    (prefix_pattern(&candidate, subdomains) == rule.pattern).then_some((candidate, subdomains))
 }
 
 /// The protocol an advanced scope rule applies to (Burp's `burp.Zik7.ZcT`
@@ -210,6 +300,33 @@ pub fn parse_url_list(text: &str, include: bool) -> (Vec<AdvancedScopeRule>, usi
         }
     }
     (out, bad)
+}
+
+/// The simple rule's prefix for a line of a URL list; `None` when it is
+/// neither a URL nor a host.
+fn simple_prefix(line: &str) -> Option<String> {
+    let whole = line.contains("://");
+    if line.contains(|c: char| c.is_whitespace() || c == '*') {
+        return None;
+    }
+    let url = if whole {
+        line.to_string()
+    } else {
+        format!("http://{line}")
+    };
+    let parts = UrlParts::parse(&url)?;
+    let of_host = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':');
+    if !parts.host.chars().all(of_host) {
+        return None;
+    }
+    let prefix = line.split(['?', '#']).next().unwrap_or_default();
+    // As `add_url`: a URL with no port is the default port's.
+    let path = if whole && is_bare_origin(prefix) {
+        "/"
+    } else {
+        ""
+    };
+    Some(format!("{prefix}{path}"))
 }
 
 /// Read a URL-list file, refusing one past [`URL_LIST_MAX_BYTES`].
@@ -915,6 +1032,37 @@ impl ScopeRules {
         }
         if out.added > 0 {
             *self = Self::with_advanced(self.rules.clone(), advanced, self.advanced_mode);
+        }
+        out
+    }
+
+    /// The same for the simple list, whatever the mode: each line a URL, or
+    /// a host with or without a path (`example.com/admin`), which holds for
+    /// both protocols. The query is left out, as in an advanced rule.
+    pub fn import_prefix_list(&mut self, text: &str, include: bool) -> UrlListImport {
+        let mut out = UrlListImport::default();
+        let mut seen: std::collections::HashSet<String> = self
+            .rules
+            .iter()
+            .filter(|r| r.include == include)
+            .map(|r| r.pattern.clone())
+            .collect();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some(prefix) = simple_prefix(line) else {
+                out.bad += 1;
+                continue;
+            };
+            let rule = ScopeRule::for_prefix(&prefix, include);
+            if seen.insert(rule.pattern.clone()) {
+                self.push(rule);
+                out.added += 1;
+            } else {
+                out.present += 1;
+            }
         }
         out
     }
@@ -1709,6 +1857,70 @@ mod tests {
         // retain keeps the advanced side.
         scope.retain(|_| false);
         assert!(scope.advanced_mode() && scope.advanced_rules().len() == 1);
+    }
+
+    /// Paste URL and Load in the simple list: URLs and hosts become
+    /// prefixes, once each; what is neither is counted.
+    #[test]
+    fn a_url_list_becomes_simple_prefixes() {
+        let mut s = ScopeRules::default();
+        let list = "\u{feff}https://a.test\n# note\n\nhttps://a.test/shop?x=1#y\nb.test/admin\n10.0.0.5:8080\nnot a host\n*.c.test\n{x}\nftp://d.test/\n";
+        let out = s.import_prefix_list(list, true);
+        assert_eq!((out.added, out.present, out.bad), (4, 0, 4));
+        let prefix = |r| burp_prefix_of(r).unwrap().0;
+        let kept: Vec<String> = s.rules().iter().map(prefix).collect();
+        assert_eq!(
+            kept,
+            [
+                "https://a.test/",
+                "https://a.test/shop",
+                "b.test/admin",
+                "10.0.0.5:8080"
+            ]
+        );
+        assert!(s.in_scope("https://b.test/admin/x") && s.in_scope("http://10.0.0.5:8080/"));
+        assert!(!s.in_scope("http://a.test/") && !s.in_scope("https://a.test:8443/"));
+        let again = s.import_prefix_list(list, true);
+        assert_eq!((again.added, again.present), (0, 4));
+        assert_eq!(s.import_prefix_list("https://a.test/shop", false).added, 1);
+        assert!(!s.in_scope("https://a.test/shop") && s.in_scope("https://a.test/"));
+    }
+
+    /// A pasted host is that host: not another that has its name in it, and
+    /// not a page that names it.
+    #[test]
+    fn a_pasted_host_lets_in_no_other_host() {
+        let mut s = ScopeRules::default();
+        s.import_prefix_list("10.0.0.5\nShop.test\napi.test:8443\nb.test/admin", true);
+        for inside in [
+            "http://10.0.0.5/",
+            "https://10.0.0.5:8443/x",
+            "http://shop.test/a",
+            "https://api.test:8443/",
+            "http://b.test:81/admin/x",
+        ] {
+            assert!(s.in_scope(inside), "{inside}");
+        }
+        for outside in [
+            "http://10.0.0.50/",
+            "http://110.0.0.5/",
+            "http://10.0.0.5.evil.test/",
+            "http://other.test/?next=10.0.0.5",
+            "http://myshop.test/",
+            "http://shop.test.evil.test/",
+            "http://a.shop.test/",
+            "http://api.test/",
+            "http://api.test:84430/",
+            "http://b.test/other",
+            "http://evil.test/b.test/admin",
+        ] {
+            assert!(!s.in_scope(outside), "{outside}");
+        }
+        // The same for what is left out: no more than what was named.
+        let mut s = ScopeRules::default();
+        s.import_prefix_list("https://a.test/", true);
+        s.import_prefix_list("10.0.0.5", false);
+        assert!(s.in_scope("https://a.test/?ip=10.0.0.5"));
     }
 
     /// #1825: every way of asking gives one answer, for a site on a port of

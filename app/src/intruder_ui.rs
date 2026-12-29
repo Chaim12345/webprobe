@@ -1158,13 +1158,14 @@ fn begin_attack(app: &mut App, request: &str, asked: bool) -> Result<(), String>
     archive_tab_attack(app);
     app.intr.win.open = true;
     app.intr.attack_no = app.dash.attacks.next_number();
-    let (shared, kind, settings, procs, rules) = (
+    let (shared, kind, mut settings, procs, rules) = (
         app.shared.clone(),
         app.intr.attack,
         app.intr.x.settings.clone(),
         app.intr.ext_proc.clone(),
         app.intr.rules.clone(),
     );
+    settings.text_tags = app.intr.text_tags.clone();
     // Extension calls and Collaborator minting can both wait on a slow
     // supplier, and a word list can be large: those attacks are prepared on a worker thread, never the UI.
     let texts = app.intr.sets.clone();
@@ -2023,6 +2024,11 @@ pub mod attack_config {
                 } else {
                     String::new()
                 },
+                text_tags: if with_positions {
+                    app.intr.text_tags.clone()
+                } else {
+                    Default::default()
+                },
                 payload_sets: app.intr.sets.clone(),
                 results: Vec::new(),
                 sources: app.intr.sources.clone(),
@@ -2047,6 +2053,7 @@ pub mod attack_config {
         }
         if with_positions && file.with_positions {
             app.intr.req = cfg.base_request.clone();
+            app.intr.text_tags = cfg.text_tags.clone();
             app.intr.https = cfg.https;
             if !cfg.host.trim().is_empty() {
                 app.intr.target = cfg.host.clone();

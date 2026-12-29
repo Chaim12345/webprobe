@@ -424,6 +424,7 @@ fn site_of(ip: &InsertionPoint) -> Option<InsertionPointKind> {
         | IpKind::PathFilename(_)
         | IpKind::ParamName(NameSite::PhpPathInfo)
         | IpKind::Base64 { .. }
+        | IpKind::Extension(_)
         | IpKind::GraphqlArg { .. } => None,
     }
 }
@@ -447,7 +448,7 @@ fn to_bcheck_ip(ip: &InsertionPoint, req: &str, https: bool, host_hdr: &str) -> 
         let (point, req, host_hdr) = (ip.clone(), req.to_string(), host_hdr.to_string());
         Place(Arc::new(move |value| {
             let raw = inject_payload(&req, &point, value).into_bytes();
-            request_data(&raw, &util::parse_http(&raw), https, &host_hdr)
+            (!raw.is_empty()).then(|| request_data(&raw, &util::parse_http(&raw), https, &host_hdr))
         }))
     });
     BcheckIp {

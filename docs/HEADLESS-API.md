@@ -1609,6 +1609,7 @@ optional `delay_ms` between them).
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
 | `api_stream_run` | Open a saved WebSocket or server-sent events request, send its messages and list what comes back. |
 | `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove, login request and value rules) and the rule for what a refusal looks like. |
+| `authz_live` | Switch live replay on or off, pause it or choose what it takes: each proxied request in scope and in the call's origins is tested as every identity as it arrives. |
 | `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
 | `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |

@@ -44,7 +44,8 @@ pub fn reflected_xss_severity(kind: &IpKind) -> &'static str {
         | IpKind::XmlTag { .. }
         | IpKind::XmlAttr { .. }
         | IpKind::ParamName(_)
-        | IpKind::Base64 { .. } => "high",
+        | IpKind::Base64 { .. }
+        | IpKind::Extension(_) => "high",
     }
 }
 

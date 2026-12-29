@@ -278,6 +278,8 @@ impl PairCtx {
     }
 
     pub fn report(&self, mut issues: Vec<ScanIssue>) {
+        let builds = &self.shared.scan.binary_builds;
+        super::show_sent_bytes(&mut issues, |text| builds.raw_of(text).map(|b| b.to_vec()));
         if !crate::scan_config::run_extra_checks(&self.shared) {
             issues.retain(|i| is_burp_issue(&i.name));
         }

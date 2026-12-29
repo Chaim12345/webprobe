@@ -15,8 +15,8 @@ use serde_json::Value;
 use webprobe_session::cookie_jar::CookieJar;
 use webprobe_support::util;
 
-use super::message::{REDACTED, redacted};
-use super::{AuthzError, Identity, header_name_is_valid};
+use super::message::{REDACTED, names_secret, redacted};
+use super::{AuthzError, Identity, header_name_is_valid, params};
 use crate::api_client::decoded_body;
 use crate::intruder_run::ExtractItem;
 use crate::macros;
@@ -46,15 +46,18 @@ pub enum Source {
     Json,
     /// A form field or JSON member of the response body, by name.
     Field,
+    /// Nothing is read: the value is the expression itself.
+    Fixed,
 }
 
 impl Source {
-    pub const ALL: [Source; 5] = [
+    pub const ALL: [Source; 6] = [
         Source::Header,
         Source::Cookie,
         Source::Regex,
         Source::Json,
         Source::Field,
+        Source::Fixed,
     ];
 
     pub fn label(self) -> &'static str {
@@ -64,6 +67,7 @@ impl Source {
             Source::Regex => "Body regex (one group)",
             Source::Json => "JSON pointer",
             Source::Field => "Form field or JSON member",
+            Source::Fixed => "Fixed value",
         }
     }
 }
@@ -105,8 +109,8 @@ impl Place {
 pub struct ValueRule {
     pub name: String,
     pub from: Source,
-    /// The header, cookie or field name, the expression or the pointer.
-    /// Empty means the rule's name.
+    /// The header, cookie or field name, the expression or the pointer;
+    /// empty means the rule's name. For a fixed value, the value.
     pub expr: String,
     pub into: Place,
     /// The cookie, header or parameter name, or the placeholder's text.
@@ -135,6 +139,25 @@ impl ValueRule {
         }
     }
 
+    /// Whether it reads its value from the answers.
+    pub(super) fn reads(&self) -> bool {
+        self.from != Source::Fixed
+    }
+
+    /// A fixed value whose parameter's name says that it is a credential. It
+    /// is not saved in the project and is taken out of kept messages.
+    pub(super) fn is_secret(&self) -> bool {
+        !self.reads() && names_secret(self.field())
+    }
+
+    /// The fixed value as it is put into the request.
+    fn fixed(&self) -> Option<String> {
+        (!self.reads()).then(|| match self.format.as_str() {
+            "" => self.expr.clone(),
+            format => format.replace(HOLE, &self.expr),
+        })
+    }
+
     /// Why the rule cannot be used, if it cannot.
     pub(super) fn problem(&self) -> Option<String> {
         let name = self.name.trim();
@@ -155,6 +178,14 @@ impl ValueRule {
                     Ok(_) => return bad("the expression needs exactly one group"),
                     Err(_) => return bad("the expression does not compile"),
                 }
+            }
+            Source::Fixed if !matches!(self.into, Place::Parameter | Place::Placeholder) => {
+                return bad(
+                    "a fixed value goes into a parameter or a placeholder; the identity has fields of its own for cookies and headers",
+                );
+            }
+            Source::Fixed if self.expr.chars().any(char::is_control) => {
+                return bad("the value holds a control character");
             }
             Source::Json if !self.expr.starts_with('/') => {
                 return bad("a JSON pointer starts with /");
@@ -186,6 +217,7 @@ impl ValueRule {
                 .find(|c| c.name == self.expr())
                 .map(|c| c.value.clone()),
             Source::Regex | Source::Json | Source::Field => self.read_body(plain),
+            Source::Fixed => None,
         }?;
         (!value.is_empty() && value.len() <= MAX_VALUE && !value.chars().any(char::is_control))
             .then_some(value)
@@ -213,7 +245,7 @@ impl ValueRule {
                 }
             }
             Source::Field => macros::extract_value(plain, self.expr()),
-            Source::Header | Source::Cookie => None,
+            Source::Header | Source::Cookie | Source::Fixed => None,
         }
     }
 
@@ -234,6 +266,33 @@ impl ValueRule {
             Place::Placeholder => fill(request, self.field(), &value),
         }
     }
+}
+
+/// `request` with what `identity` takes out of it and sets by itself, and
+/// the names of its fixed credentials the request has no place for.
+pub(super) fn shaped(identity: &Identity, request: Vec<u8>) -> (Vec<u8>, Vec<String>) {
+    let mut fixed = identity.rules.iter().filter(|r| !r.reads()).peekable();
+    if fixed.peek().is_none() && identity.remove_params.is_empty() {
+        return (request, Vec::new());
+    }
+    // A chunked body is put in one piece, so that it can be looked into.
+    let request = webprobe_codec::plain_body::plain_body(&request);
+    let mut out = params::remove(&request, &identity.remove_params);
+    let mut unplaced = Vec::new();
+    for rule in fixed {
+        let put = |value: &str| match rule.into {
+            Place::Placeholder => fill(&out, rule.field(), value),
+            _ => params::set(&out, rule.field(), value),
+        };
+        let value = rule.fixed().unwrap_or_default();
+        let with = put(&value);
+        // The same request can also have had this very value.
+        if rule.is_secret() && with == out && put(&format!("{value}0")) == out {
+            unplaced.push(rule.name.clone());
+        }
+        out = with;
+    }
+    (out, unplaced)
 }
 
 /// `json` as it stands between the quotes of a JSON string.
@@ -360,6 +419,14 @@ impl Session {
         }
     }
 
+    /// Remember the identity's own secrets for the scrubbing.
+    pub(super) fn note_secrets(&mut self, identity: &Identity) {
+        let secrets = identity.rules.iter().filter(|r| r.is_secret());
+        self.seen.extend(secrets.map(|r| r.expr.clone()));
+        let replaced = identity.replace.iter().flat_map(|r| r.secrets());
+        self.seen.extend(replaced);
+    }
+
     pub(super) fn note_cookies(&mut self) {
         self.seen
             .extend(self.jar.cookies.iter().map(|c| c.value.clone()));
@@ -386,7 +453,7 @@ impl Session {
     pub(super) fn missing<'a>(&self, rules: &'a [ValueRule]) -> Option<&'a str> {
         rules
             .iter()
-            .find(|r| !self.values.contains_key(&r.name))
+            .find(|r| r.reads() && !self.values.contains_key(&r.name))
             .map(|r| r.name.as_str())
     }
 }

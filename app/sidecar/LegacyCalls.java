@@ -3,18 +3,22 @@
 // calls, Proxy history, the site map, scan issues, the cookie jar, markers,
 // project options and HTTP/2 sends; and the hooks beside the listeners and
 // checks of Legacy: scanner and scope listeners, insertion point providers,
-// payload generators, session handling actions, and the Collaborator client.
+// payload generators, session handling actions, message editor tabs, and the
+// Collaborator client.
 // Each goes through the bridge object the Montoya API uses for the same thing.
 
 import burp.api.montoya.collaborator.Interaction;
 import burp.api.montoya.collaborator.PayloadOption;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.core.Marker;
 import burp.api.montoya.core.Range;
+import burp.api.montoya.core.Registration;
 import burp.api.montoya.http.HttpMode;
 import burp.api.montoya.http.message.HttpHeader;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.http.sessions.ActionResult;
 import burp.api.montoya.http.sessions.SessionHandlingAction;
 import burp.api.montoya.http.sessions.SessionHandlingActionData;
@@ -25,6 +29,13 @@ import burp.api.montoya.intruder.PayloadGeneratorProvider;
 import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint;
 import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType;
 import burp.api.montoya.scanner.audit.issues.AuditIssue;
+import burp.api.montoya.ui.Selection;
+import burp.api.montoya.ui.editor.extension.EditorCreationContext;
+import burp.api.montoya.ui.editor.extension.EditorMode;
+import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpRequestEditor;
+import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpResponseEditor;
+import burp.api.montoya.ui.editor.extension.HttpRequestEditorProvider;
+import burp.api.montoya.ui.editor.extension.HttpResponseEditorProvider;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +50,7 @@ final class LegacyCalls {
          .on("sendToIntruder", a -> {
              if (a.length < 5 || a[4] == null) { Engine.intruder().sendToIntruder(request(a)); return null; }
              List<Range> at = new ArrayList<>();
-             for (Object p : (List<?>) a[4]) at.add(Ui.range(((int[]) p)[0], ((int[]) p)[1]));
+             for (int[] p : offsets((List<?>) a[4])) at.add(Ui.range(p[0], p[1]));
              Engine.intruder().sendToIntruder(request(a).httpService(), Engine.template(Messages.bytes((byte[]) a[3]), at));
              return null;
          })
@@ -73,9 +84,7 @@ final class LegacyCalls {
              return null;
          })
          .on("setProxyInterceptionEnabled", a -> { Wire.call("proxy.intercept", "{\"on\":" + a[0] + "}"); return null; })
-         .on("applyMarkers", a -> Legacy.proxy("burp.IHttpRequestResponseWithMarkers", Legacy.messageTable(Legacy.unpack(a[0]))
-                 .on("getRequestMarkers", x -> a[1] == null ? List.of() : a[1])
-                 .on("getResponseMarkers", x -> a[2] == null ? List.of() : a[2])))
+         .on("applyMarkers", a -> marked(a[0], offsets((List<?>) a[1]), offsets((List<?>) a[2])))
          .on("saveConfigAsJson", a -> Bridge.exportOptions("suite.project-options", a))
          .on("loadConfigFromJson", a -> { Bridge.importOptions("suite.import-project-options", a[0]); return null; })
          // (service, headers, body[, force HTTP/2[, connection id]]).
@@ -88,6 +97,45 @@ final class LegacyCalls {
              HttpRequestResponse got = Bridge.sendWith(HttpRequest.http2Request(Messages.service(Legacy.svcOf(a[0])), headers, body), opts);
              return got.response() == null ? new byte[0] : Messages.rawOf(got.response());
          });
+    }
+
+    /** A copy of an old message with {start, end} pairs marked on each side. */
+    static Object marked(Object message, List<int[]> request, List<int[]> response) {
+        return Legacy.proxy("burp.IHttpRequestResponseWithMarkers", Legacy.messageTable(Legacy.unpack(message))
+                .on("getRequestMarkers", a -> request)
+                .on("getResponseMarkers", a -> response));
+    }
+
+    /** The {start, end} pairs of a list as the interface has them. Jython and
+     *  JRuby convert an argument to its declared type, but not what is in a
+     *  list: there a script's own [start, end] is a List of numbers and its
+     *  array('l') a long[]. What is no pair (a null too) is left out. */
+    static List<int[]> offsets(List<?> l) {
+        List<int[]> out = new ArrayList<>();
+        if (l != null) for (Object p : l) { int[] at = offset(p); if (at != null) out.add(at); }
+        return out;
+    }
+
+    /** One {start, end} pair from an array or a List of numbers, or null. */
+    static int[] offset(Object p) {
+        List<?> l = p instanceof List<?> x ? x : null;
+        if (p == null || l == null && !p.getClass().isArray()) return null;
+        if ((l != null ? l.size() : java.lang.reflect.Array.getLength(p)) < 2) return null;
+        Object from = l != null ? l.get(0) : java.lang.reflect.Array.get(p, 0), to = l != null ? l.get(1) : java.lang.reflect.Array.get(p, 1);
+        return from instanceof Number a && to instanceof Number b ? new int[] { a.intValue(), b.intValue() } : null;
+    }
+
+    static List<int[]> pairs(List<Marker> l) {
+        return l == null ? List.of() : l.stream().map(m -> new int[] { m.range().startIndexInclusive(), m.range().endIndexExclusive() }).toList();
+    }
+
+    /** What an old message has marked on one side. */
+    static List<Marker> markers(Object message, String side) {
+        String iface = "burp.IHttpRequestResponseWithMarkers";
+        List<Marker> out = new ArrayList<>();
+        if (Legacy.cls(iface).isInstance(message) && of(iface, message, side) instanceof List<?> l)
+            for (int[] at : offsets(l)) out.add(new Ui.MarkerV(Ui.range(at[0], at[1])));
+        return out;
     }
 
     static void hooks(Api.Obj o) {
@@ -117,6 +165,12 @@ final class LegacyCalls {
                     return ActionResult.actionResult((HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class));
                 })
                 .as(SessionHandlingAction.class)));
+        // One factory makes the tabs of requests and those of responses.
+        hook(o, "MessageEditorTabFactory", x -> {
+            var q = (Registration) Ui.registerEditors((HttpRequestEditorProvider) c -> (ExtensionProvidedHttpRequestEditor) tab(x, c, true), Ui.Kind.REQUEST);
+            var r = (Registration) Ui.registerEditors((HttpResponseEditorProvider) c -> (ExtensionProvidedHttpResponseEditor) tab(x, c, false), Ui.Kind.RESPONSE);
+            return Api.registration(() -> { q.deregister(); r.deregister(); });
+        });
         o.on("createBurpCollaboratorClientContext", a -> collaborator());
     }
 
@@ -135,11 +189,41 @@ final class LegacyCalls {
                 .on("buildHttpRequestWithPayload", a -> Messages.request((byte[]) of(iface, own, "buildRequest", ((ByteArray) a[0]).getBytes()),
                         Messages.svcOf(base.request().httpService()), null, HttpRequest.class))
                 .on("issueHighlights", a -> {
-                    int[] at = (int[]) of(iface, own, "getPayloadOffsets", ((ByteArray) a[0]).getBytes());
+                    int[] at = offset(of(iface, own, "getPayloadOffsets", ((ByteArray) a[0]).getBytes()));
                     return at == null ? List.of() : List.of(Ui.range(at[0], at[1]));
                 })
                 .on("type", a -> AuditInsertionPointType.EXTENSION_PROVIDED)
                 .as(AuditInsertionPoint.class);
+    }
+
+    /** An old message editor tab, for requests or for responses, which cannot
+     *  be edited. Its controller answers from the message shown. */
+    private static Object tab(Object factory, EditorCreationContext ctx, boolean request) {
+        String iface = "burp.IMessageEditorTab";
+        HttpRequestResponse[] shown = { null };
+        Object made = of("burp.IMessageEditorTabFactory", factory, "createNewInstance", Legacy.proxy("burp.IMessageEditorController", Api.obj()
+                .on("getHttpService", a -> shown[0] == null ? null : Legacy.service(Messages.svcOf(shown[0].request().httpService())))
+                .on("getRequest", a -> shown[0] == null ? null : Messages.rawOf(shown[0].request()))
+                .on("getResponse", a -> shown[0] == null ? null : Messages.rawOf(shown[0].response()))),
+                request && ctx.editorMode() != EditorMode.READ_ONLY);
+        java.util.function.Supplier<byte[]> side = () -> Messages.rawOf(request ? shown[0].request() : shown[0].response());
+        java.util.function.Supplier<byte[]> now = () -> of(iface, made, "getMessage") instanceof byte[] b ? b : side.get();
+        return Api.obj()
+                .on("caption", a -> of(iface, made, "getTabCaption"))
+                .on("uiComponent", a -> of(iface, made, "getUiComponent"))
+                .on("isEnabledFor", a -> {
+                    shown[0] = (HttpRequestResponse) a[0];
+                    return side.get() != null && Boolean.TRUE.equals(of(iface, made, "isEnabled", side.get(), request));
+                })
+                .on("setRequestResponse", a -> {
+                    shown[0] = (HttpRequestResponse) a[0];
+                    return of(iface, made, "setMessage", side.get(), request);
+                })
+                .on("isModified", a -> of(iface, made, "isModified"))
+                .on("selectedData", a -> of(iface, made, "getSelectedData") instanceof byte[] b ? Selection.selection(Messages.bytes(b)) : null)
+                .on("getRequest", a -> Messages.request(now.get(), Messages.svcOf(shown[0].request().httpService()), null, HttpRequest.class))
+                .on("getResponse", a -> Messages.response(now.get(), null, HttpResponse.class))
+                .as(request ? ExtensionProvidedHttpRequestEditor.class : ExtensionProvidedHttpResponseEditor.class);
     }
 
     /** The generator an old factory makes for one attack. */

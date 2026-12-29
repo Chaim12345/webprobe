@@ -1229,6 +1229,13 @@ final class Engine {
                 .as(burp.api.montoya.scanner.audit.issues.AuditIssueDefinition.class);
     }
 
+    /** The markers of one side of an issue's message, which WebProbe
+     *  highlights in it; nothing when there are none. */
+    private static String marks(String side, List<burp.api.montoya.core.Marker> l) {
+        return l == null || l.isEmpty() ? "" : ",\"" + side + "Marks\":" + l.stream().map(burp.api.montoya.core.Marker::range)
+                .map(r -> "[" + r.startIndexInclusive() + "," + r.endIndexExclusive() + "]").toList();
+    }
+
     static String issueJson(AuditIssue i) {
         StringBuilder b = new StringBuilder("{\"name\":").append(Wire.Json.esc(i.name()))
                 .append(",\"detail\":").append(Wire.Json.esc(i.detail() == null ? "" : i.detail()))
@@ -1243,7 +1250,8 @@ final class Engine {
         boolean firstRr = true;
         for (HttpRequestResponse rr : rrs) {
             if (rr == null || rr.request() == null) continue;
-            b.append(firstRr ? "" : ",").append(msg(rr.request(), rr.response()));
+            String m = msg(rr.request(), rr.response());
+            b.append(firstRr ? "" : ",").append(m, 0, m.length() - 1).append(marks("request", rr.requestMarkers())).append(marks("response", rr.responseMarkers())).append('}');
             firstRr = false;
         }
         return b.append("]}").toString();
@@ -1390,6 +1398,67 @@ final class Engine {
         out.addAll(r.auditIssues().stream().map(Engine::issueJson).toList());
     }
 
+    private static List<AuditInsertionPoint> provided(HttpRequestResponse base) {
+        List<AuditInsertionPoint> out = new ArrayList<>();
+        for (AuditInsertionPointProvider p : POINT_PROVIDERS) {
+            try { List<AuditInsertionPoint> more = p.provideInsertionPoints(base); if (more != null) for (var x : more) if (x != null) out.add(x); }
+            catch (Throwable t) { Logs.error("[bridge] insertion point provider failed: " + Logs.trace(t)); }
+        }
+        return out;
+    }
+
+    /** The extension's points that WebProbe's own checks are using, by the
+     *  id of the message that asked for them. A long crawl and audit holds on
+     *  to its points, so only the latest are kept. Used on the lane "points". */
+    static final Map<Integer, List<AuditInsertionPoint>> SCAN_POINTS = new java.util.LinkedHashMap<>() {
+        @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<AuditInsertionPoint>> e) { return size() > 4096; }
+    };
+
+    /** What the provider gave for a request, until the extension's own checks
+     *  run on it: Burp asks a provider once for each audited request. */
+    private record Given(String request, List<AuditInsertionPoint> points) {}
+    private static final java.util.ArrayDeque<Given> GIVEN = new java.util.ArrayDeque<>();
+
+    private static String requestKey(Map<String, Object> m) {
+        return m.get("secure") + " " + m.get("host") + " " + m.get("port") + " " + m.get("request");
+    }
+
+    private static List<AuditInsertionPoint> given(Map<String, Object> m, HttpRequestResponse base) {
+        String key = requestKey(m);
+        synchronized (GIVEN) {
+            for (var i = GIVEN.descendingIterator(); i.hasNext(); ) {
+                Given g = i.next();
+                if (g.request().equals(key)) { i.remove(); return g.points(); }
+            }
+        }
+        return provided(base);
+    }
+
+    static String points(int id, Map<String, Object> m) {
+        List<AuditInsertionPoint> points = new ArrayList<>();
+        List<String> said = new ArrayList<>();
+        List<AuditInsertionPoint> all = provided(Ui.pair(m));
+        if (!ACTIVE.isEmpty() || !LEGACY.isEmpty()) synchronized (GIVEN) {
+            GIVEN.addLast(new Given(requestKey(m), all));
+            if (GIVEN.size() > 256) GIVEN.removeFirst();
+        }
+        for (AuditInsertionPoint p : all) {
+            try {
+                String base = p.baseValue();
+                said.add("{\"name\":" + Wire.Json.esc(String.valueOf(p.name())) + ",\"base\":" + Wire.Json.esc(base == null ? "" : base) + "}");
+                points.add(p);
+            } catch (Throwable t) { Logs.error("[bridge] an insertion point is left out: " + Logs.trace(t)); }
+        }
+        if (!points.isEmpty()) SCAN_POINTS.put(id, points);
+        return "{\"id\":" + id + ",\"points\":" + said + "}";
+    }
+
+    static String buildPoint(int id, Map<String, Object> m) {
+        AuditInsertionPoint p = SCAN_POINTS.get((int) Wire.num(m.get("set"))).get((int) Wire.num(m.get("point")));
+        byte[] built = Messages.rawOf(p.buildHttpRequestWithPayload(ByteArray.byteArray(Wire.unb64(Wire.str(m, "payload", "")))));
+        return "{\"id\":" + id + ",\"request\":" + Wire.Json.esc(Wire.b64(built)) + "}";
+    }
+
     /** WebProbe's active scan reached the extension checks for one request. */
     @SuppressWarnings("unchecked")
     static String scanActive(int id, Map<String, Object> m) {
@@ -1403,10 +1472,7 @@ final class Engine {
                 points.add(hostPoint(id, k++, Wire.str(p, "name", ""), Wire.str(p, "base", ""), Wire.str(p, "type", ""), base.request().httpService()));
             }
         }
-        for (AuditInsertionPointProvider p : POINT_PROVIDERS) {
-            try { List<AuditInsertionPoint> more = p.provideInsertionPoints(base); if (more != null) points.addAll(more); }
-            catch (Throwable t) { Logs.error("[bridge] insertion point provider failed: " + Logs.trace(t)); }
-        }
+        points.addAll(given(m, base));
         List<String> issues = new ArrayList<>();
         burp.api.montoya.http.Http http = scanHttp(id);
         AuditInsertionPoint whole = points.isEmpty() ? null : points.get(0);

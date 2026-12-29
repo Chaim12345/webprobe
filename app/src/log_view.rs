@@ -10,6 +10,8 @@ pub struct LogView {
     pub filter: logger::LogQuery,
     /// Selected Logger row.
     pub sel: Option<u64>,
+    /// Ctrl and Shift click: the rows the row menu acts on.
+    pub multi: table::MultiSelect,
     pub table: table::TableState,
     pub req_pane: msgpane::PaneState,
     pub resp_pane: msgpane::PaneState,
@@ -68,6 +70,7 @@ impl LogView {
             store,
             filter: logger::LogQuery::default(),
             sel: None,
+            multi: table::MultiSelect::default(),
             table: table::TableState::sorted(),
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),

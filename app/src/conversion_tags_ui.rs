@@ -692,4 +692,56 @@ mod tests {
             assert_eq!(send(&mut app), planted.replace("/?a", "/ME?a"));
         }
     }
+
+    /// The same in Intruder, where the attack may start long after the
+    /// request came, and in a tab that a project brings back.
+    #[test]
+    fn a_tag_in_a_request_from_the_history_is_attacked_as_text() {
+        let (port, first_lines) = listener();
+        let planted = "GET /?a=<@sign>pay-mallory</@sign>&n=1 HTTP/1.1";
+        let entry = net::HistEntry {
+            host: "127.0.0.1".into(),
+            port,
+            req_raw: format!("{planted}\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        for on_before in [true, false] {
+            let mut app = App::new(net::Shared::in_memory());
+            let mut settings = tool_settings::get(&app.shared);
+            settings.custom_tags = vec![CustomTag {
+                name: "sign".into(),
+                body: "<@hmac-sha256('my-key')>$input</@hmac-sha256>".into(),
+                ..Default::default()
+            }];
+            settings.intruder_expand_tags = on_before;
+            tool_settings::set(&app.shared, settings.clone());
+            crate::ui::send_entry_to_intruder(&mut app, &entry);
+            settings.intruder_expand_tags = true;
+            tool_settings::set(&app.shared, settings);
+            // The user marks a position, with a tag of their own around it.
+            app.intr.req = (app.intr.req).replace(
+                "n=1",
+                "n=<@ascii-hex-encode>\u{a7}1\u{a7}</@ascii-hex-encode>",
+            );
+            app.intr.sets = vec!["a".into()];
+            app.intr.x.settings.baseline = webprobe_core::intruder_run::Baseline::Never;
+            let request = app.intr.req.clone();
+            crate::intruder_ui::start_attack(&mut app, &request).unwrap();
+            assert_eq!(
+                first_lines
+                    .recv_timeout(std::time::Duration::from_secs(20))
+                    .unwrap(),
+                planted.replace("n=1", "n=\\x61"),
+                "switch on before: {on_before}"
+            );
+            let saved = crate::intruder_ui::attack_config::attack_config(&app, true);
+            assert!(saved.attack.text_tags.contains("sign"));
+            // On to Repeater, where it is text as well.
+            crate::ui::menus::intruder_request_to_repeater(&mut app);
+            let tab = app.shared.repeaters.lock()[app.repeater.sel].id;
+            assert_eq!(tags::traffic::saved(&app.shared, tab), ["sign"]);
+        }
+    }
 }

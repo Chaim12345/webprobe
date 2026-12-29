@@ -146,6 +146,8 @@ pub fn register() {
 }
 
 #[cfg(test)]
+mod extension_point_tests;
+#[cfg(test)]
 mod extra_control_tests;
 #[cfg(test)]
 mod false_alarm_tests;

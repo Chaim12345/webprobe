@@ -2363,8 +2363,7 @@ pub(crate) fn authz_tab(app: &mut App, ui: &mut Ui) {
 /// Proxy history rows sent to the authorization matrix.
 pub(crate) fn authz_run_items(app: &mut App, entries: Vec<net::HistEntry>) {
     app.tab = Tab::Target;
-    app.target.sub = crate::authz_view::SUB_TAB;
-    crate::authz_view::run_items(&app.target.authz, &app.shared, entries);
+    app.target.test_access(&app.shared, entries);
 }
 
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {
@@ -3955,6 +3954,7 @@ pub(crate) const SITE_MENU: &[(&str, &str)] = &[
     ("Send to Comparer (response)", "cmp_resp"),
     ("Send to Decoder", "decoder"),
     ("Send to Organizer", "organizer"),
+    ("Send to Authorization", "authz"),
 ];
 
 /// The rest of the Contents row menu, after the browser items. "engagement",
@@ -4043,7 +4043,7 @@ fn site_rows_command_now(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
                 history::record_issue_on(app, pick, entries);
             }
         }
-        "scope" | "scan" | "passive" | "cmp_req" | "cmp_resp" => {
+        "scope" | "scan" | "passive" | "cmp_req" | "cmp_resp" | "authz" => {
             history::bulk_history_command(app, entries, cmd)
         }
         // "Active scan selected message": the audit of each row, as "Scan"
@@ -4339,6 +4339,7 @@ mod site_selection_tests {
                 "Send to Comparer (response)",
                 "Send to Decoder",
                 "Send to Organizer",
+                "Send to Authorization",
             ]
         );
         assert_eq!(

@@ -264,6 +264,18 @@ pub trait ProxyHooks: Send + Sync {
     ) -> Vec<crate::issues::ScanIssue> {
         Vec::new()
     }
+    /// The insertion points the extension provides for one request
+    /// (name and base value), and the number the extension keeps them under
+    /// until [`ProxyHooks::drop_points`].
+    fn provide_points(&self, _msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+        None
+    }
+    /// The request with `payload` at point `point` of set `set`.
+    fn build_point(&self, _set: u64, _point: usize, _payload: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    /// The scan is done with the points of `set`.
+    fn drop_points(&self, _set: u64) {}
     /// Run the extension's passive scan checks on one exchange.
     fn scan_passive(&self, _msg: &ScanMessage) -> Vec<crate::issues::ScanIssue> {
         Vec::new()
@@ -408,6 +420,8 @@ pub struct ExtUi {
     /// WebSocket); a deregistered provider's editors are dropped (#994).
     pub made_editors: usize,
     pub active_checks: usize,
+    /// Insertion point providers.
+    pub point_providers: usize,
     pub passive_checks: usize,
     /// Intruder payload generators and processors, by display name.
     pub generators: Vec<String>,

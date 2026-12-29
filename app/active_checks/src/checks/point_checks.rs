@@ -36,7 +36,8 @@ impl PointCheck for ExternalInteraction {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => zibp_zu_value_ok(&ip.decoded_value()),
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => zibp_zu_value_ok(&ip.decoded_value()),
         }
     }
     fn server_side(&self) -> bool {
@@ -157,7 +158,8 @@ impl PointCheck for JwtAttacks {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => {
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => {
                 let v = ip.decoded_value();
                 let v = v.trim();
                 webprobe_support::jwt::Jwt::parse(v.strip_prefix("Bearer ").unwrap_or(v)).is_some()
@@ -898,7 +900,8 @@ impl PointCheck for ExpressionLanguageInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {
@@ -1805,7 +1808,8 @@ pub fn transformation_request(
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(NameSite::Multipart)
-            | IpKind::Base64 { .. } => {}
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => {}
         }
     }
     let v = if append {
@@ -1858,7 +1862,8 @@ impl PointCheck for SuspiciousInputTransformation {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {

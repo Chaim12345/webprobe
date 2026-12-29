@@ -246,6 +246,11 @@ pub struct AttackSettings {
     /// built-in ones (one with a built-in list's name takes its place).
     /// Empty for none.
     pub custom_lists_dir: String,
+    /// The tags of this attack's template that came with the traffic, which
+    /// are sent as text. A tab keeps its own; the start of an attack puts
+    /// them here.
+    #[serde(skip)]
+    pub text_tags: crate::conversion_tags::traffic::Names,
 }
 
 /// Burp's Intruder settings "Follow redirections" and "Process cookies in
@@ -1677,7 +1682,8 @@ pub(crate) fn start_with_processor_within(
 ) -> Result<Arc<RunState>, StartError> {
     let template = Template::for_attack(template_text)?;
     let positions = template.positions();
-    crate::conversion_tags::check_template(&shared, &template).map_err(|e| e.to_string())?;
+    crate::conversion_tags::check_template(&shared, &template, &settings.text_tags)
+        .map_err(|e| e.to_string())?;
     // Without a position only null payloads work, which `Matrix::new` checks.
     let sets = kind.sets_needed(positions).max(1);
     if specs.len() < sets {
@@ -1857,6 +1863,7 @@ fn execute_probe(
         shared,
         &state.template,
         &encoded.iter().map(|p| p.as_deref()).collect::<Vec<_>>(),
+        &state.settings.text_tags,
     );
     let restored = webprobe_support::util::restore_binary_body(&request);
     // Conversion tags, after the payloads are in place. One that cannot be

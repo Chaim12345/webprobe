@@ -8,15 +8,17 @@ use std::sync::atomic::Ordering;
 use webprobe_support::logger::LogEntry;
 use webprobe_support::util;
 
-use super::{AuthzError, Verdict, message, slot};
+use super::{AuthzError, Identity, Verdict, message, slot};
 use crate::log_expr::{Exchange, Expr};
 use crate::net::{HistEntry, Shared};
 
 /// What a cell says when the rule made the verdict.
 const DECIDED: &str = "refused by the refusal rule";
+const OWN_DECIDED: &str = "refused by the refusal rule of this identity";
 /// What a cell says when the rule is true of the original answer as well.
 const PROVES_NOTHING: &str =
     "the refusal rule is also true of the original answer, so it proves nothing here";
+const OWN_PROVES_NOTHING: &str = "the refusal rule of this identity is also true of the original answer, so it proves nothing here";
 
 /// Say what a refusal looks like; an empty text takes the rule away. It
 /// counts for the runs started and the requests followed from now on.
@@ -56,7 +58,11 @@ pub(super) fn logger_entry(e: &HistEntry, tool: &str, request: &[u8], response: 
     }
 }
 
-pub(super) struct RefusalRule(Expr);
+pub(super) struct RefusalRule {
+    expr: Expr,
+    /// It belongs to one identity.
+    own: bool,
+}
 
 impl RefusalRule {
     pub(super) fn parse(text: &str) -> Result<Option<Self>, AuthzError> {
@@ -64,13 +70,21 @@ impl RefusalRule {
         if text.is_empty() {
             return Ok(None);
         }
-        Ok(Some(RefusalRule(Expr::parse(text)?)))
+        let expr = Expr::parse(text)?;
+        Ok(Some(RefusalRule { expr, own: false }))
+    }
+
+    /// The rule of one identity, used beside the matrix's.
+    pub(super) fn of_identity(identity: &Identity) -> Result<Option<Self>, AuthzError> {
+        let rule = Self::parse(&identity.refused_if);
+        let rule = rule.map_err(|e| AuthzError::Identity(format!("{}: {e}", identity.name)))?;
+        Ok(rule.map(|rule| RefusalRule { own: true, ..rule }))
     }
 
     fn is_true_of(&self, e: &HistEntry, request: &[u8], response: &[u8]) -> bool {
         let entry = logger_entry(e, "Authorization", request, response);
         let exchange = Exchange::new(&entry, e.https, Some(request), Some(response));
-        self.0.matches(&exchange)
+        self.expr.matches(&exchange)
     }
 
     /// The rule for the replays of `e`, whose original answer is `original`.
@@ -114,9 +128,18 @@ impl Beside<'_> {
         {
             (built_in, "")
         } else if self.on_original {
-            (built_in, PROVES_NOTHING)
+            let own = self.rule.own;
+            (
+                built_in,
+                if own {
+                    OWN_PROVES_NOTHING
+                } else {
+                    PROVES_NOTHING
+                },
+            )
         } else {
-            (Verdict::Refused, DECIDED)
+            let own = self.rule.own;
+            (Verdict::Refused, if own { OWN_DECIDED } else { DECIDED })
         }
     }
 }
@@ -128,7 +151,7 @@ mod tests {
     use super::super::login_site_tests;
     use super::super::site_tests::{Site, proxied, shared_for};
     use super::super::*;
-    use super::{DECIDED, PROVES_NOTHING};
+    use super::{DECIDED, OWN_DECIDED, OWN_PROVES_NOTHING, PROVES_NOTHING};
 
     /// The site answers `/soft` with 200 for everyone: the admin gets the
     /// accounts, the others a page that says no, `/long` the same inside a
@@ -234,5 +257,30 @@ mod tests {
         let rows = current(&shared).rows.clone();
         assert_eq!(rows[0].cells[1].verdict, Verdict::Different);
         assert_eq!(rows[1].cells[1].verdict, Verdict::Refused);
+    }
+
+    /// Beside the matrix's rule, and for that identity alone.
+    #[test]
+    fn an_identity_can_have_a_rule_of_its_own() {
+        use Verdict::{Different, Refused, Same};
+        let (_site, shared) = started();
+        let mut identities = current(&shared).identities.clone();
+        identities[1].refused_if = RULE.into();
+        set_identities(&shared, identities.clone()).unwrap();
+        let (found, notes) = verdicts(&shared, "/soft");
+        assert_eq!(found, [Same, Refused, Different]);
+        assert_eq!(notes[1], OWN_DECIDED);
+        let (found, notes) = verdicts(&shared, "/admin");
+        assert_eq!(found, [Same, Refused, Refused]);
+        assert_eq!(notes[1], "", "a 403 needs no rule");
+        // Too wide a rule hides nothing here either.
+        identities[1].refused_if = "status == 200".into();
+        set_identities(&shared, identities.clone()).unwrap();
+        let (found, notes) = verdicts(&shared, "/public");
+        assert_eq!(found, [Same; 3]);
+        assert_eq!(notes, ["", OWN_PROVES_NOTHING, ""]);
+        identities[1].refused_if = "status ==".into();
+        let why = set_identities(&shared, identities).unwrap_err().to_string();
+        assert!(why.starts_with("user: the refusal rule: at"), "{why}");
     }
 }

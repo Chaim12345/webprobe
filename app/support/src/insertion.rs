@@ -73,6 +73,108 @@ pub enum IpKind {
         end: usize,
         bare: bool,
     },
+    /// A point an extension provides (Montoya's `AuditInsertionPointProvider`,
+    /// the old API's `IScannerInsertionPointProvider`): the extension builds
+    /// the request, with any encoding of its own. Never nested.
+    Extension(ExtensionPoint),
+}
+
+/// The extension's side of an [`IpKind::Extension`] point.
+#[derive(Clone)]
+pub struct ExtensionPoint(
+    pub std::sync::Arc<dyn BuildsPoint>,
+    /// Where its requests that are not text are kept.
+    pub std::sync::Arc<BinaryBuilds>,
+);
+
+impl ExtensionPoint {
+    /// The request with `payload` at the point as text, which the checks
+    /// work on. The bytes of one that is not text are kept beside it.
+    pub fn build_text(&self, payload: &[u8]) -> Option<String> {
+        match String::from_utf8(self.0.build(payload)?) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                let raw = e.into_bytes();
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                self.1.keep(text.clone(), raw);
+                Some(text)
+            }
+        }
+    }
+}
+
+/// The latest requests extensions built whose bytes are not text, by the
+/// text the checks have of them: the bytes are sent in the text's place. Of
+/// two with the same text the later one counts.
+#[derive(Default)]
+pub struct BinaryBuilds(crate::sync::Mutex<Builds>);
+
+#[derive(Default)]
+struct Builds {
+    kept: std::collections::VecDeque<(String, std::sync::Arc<[u8]>)>,
+    /// Of the texts and the bytes together.
+    size: usize,
+}
+
+impl BinaryBuilds {
+    /// A request is sent, sent again and reported soon after it was built.
+    /// This is many times what the scans have under way together.
+    const KEPT: usize = 1024;
+    const SIZE: usize = 64 << 20;
+
+    fn keep(&self, text: String, raw: Vec<u8>) {
+        let mut builds = self.0.lock();
+        if let Some(at) = builds.kept.iter().rposition(|(t, _)| *t == text) {
+            builds.remove(at);
+        }
+        builds.size += text.len() + raw.len();
+        builds.kept.push_back((text, raw.into()));
+        while builds.kept.len() > Self::KEPT || (builds.size > Self::SIZE && builds.kept.len() > 1)
+        {
+            builds.remove(0);
+        }
+    }
+
+    /// The bytes of the request whose text is `text`.
+    pub fn raw_of(&self, text: &[u8]) -> Option<std::sync::Arc<[u8]>> {
+        let builds = self.0.lock();
+        (builds.kept.iter().rev())
+            .find(|(t, _)| t.as_bytes() == text)
+            .map(|(_, raw)| raw.clone())
+    }
+}
+
+impl Builds {
+    fn remove(&mut self, at: usize) {
+        if let Some((text, raw)) = self.kept.remove(at) {
+            self.size -= text.len() + raw.len();
+        }
+    }
+}
+
+/// Builds the request of an extension's insertion point.
+pub trait BuildsPoint: Send + Sync {
+    /// The extension's request with `payload` at the point; None when it
+    /// fails or is gone.
+    fn build(&self, payload: &[u8]) -> Option<Vec<u8>>;
+    /// Whether the point is one of `extension`'s own.
+    fn is_from(&self, extension: &std::sync::Arc<dyn crate::ext::ProxyHooks>) -> bool;
+}
+
+impl PartialEq for ExtensionPoint {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ExtensionPoint {}
+
+/// The same text for every such point: a point is recognized across items by
+/// its kind's text, name and value.
+impl std::fmt::Debug for ExtensionPoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExtensionPoint")
+    }
 }
 
 /// Where a parameter-name point adds its `1=1` parameter (Zuq.Zp).
@@ -110,6 +212,8 @@ pub enum PointType {
     Base64,
     Base64Url,
     MultipartAttr,
+    /// An extension's own point (EXTENSION_PROVIDED).
+    Extension,
 }
 
 impl PointType {
@@ -134,7 +238,7 @@ impl PointType {
             }
             PointType::Header => "HEADER",
             PointType::EntireBody => "ENTIRE_BODY",
-            PointType::Base64 | PointType::Base64Url => "EXTENSION_PROVIDED",
+            PointType::Base64 | PointType::Base64Url | PointType::Extension => "EXTENSION_PROVIDED",
             PointType::MultipartAttr => "PARAM_MULTIPART_ATTR",
         }
     }
@@ -163,6 +267,7 @@ impl IpKind {
             IpKind::ParamName(NameSite::Multipart) => PointType::ParamNameBodyMultipart,
             IpKind::Base64 { url: false } => PointType::Base64,
             IpKind::Base64 { url: true } => PointType::Base64Url,
+            IpKind::Extension(_) => PointType::Extension,
         }
     }
 }
@@ -318,6 +423,7 @@ pub fn point_label(t: PointType, name: &str, value_form: bool, bold: bool) -> St
         PointType::XmlAttr => named("XML attribute"),
         PointType::Header => named("HTTP header"),
         PointType::JsonParam => named("JSON parameter"),
+        PointType::Extension => named("insertion point of an extension"),
         PointType::ParamNameUrl => "name of an arbitrarily supplied URL parameter".into(),
         PointType::ParamNameBodyUrlEncoded | PointType::ParamNameBodyMultipart => {
             "name of an arbitrarily supplied body parameter".into()
@@ -694,7 +800,7 @@ pub fn insertion_type(kind: &IpKind) -> Option<&'static InsertionType> {
         IpKind::PathFilename(_) => "filename",
         IpKind::EntireBody => "entire_body",
         IpKind::ParamName(_) => "param_name",
-        IpKind::Base64 { .. } | IpKind::GraphqlArg { .. } => return None,
+        IpKind::Base64 { .. } | IpKind::GraphqlArg { .. } | IpKind::Extension(_) => return None,
     };
     INSERTION_TYPES.iter().find(|t| t.key == key)
 }

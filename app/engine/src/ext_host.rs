@@ -378,6 +378,9 @@ enum Lane {
     Http,
     Active,
     Passive,
+    /// The insertion points an extension provides, and their requests: a
+    /// scan asks for them while a check of another scan may be running.
+    Points,
     /// Context menus and message editors.
     Ui,
     Intruder,
@@ -390,6 +393,7 @@ impl Lane {
         match kind {
             "request" | "response" => Lane::Http,
             "scan-active" => Lane::Active,
+            "points" | "point-build" => Lane::Points,
             "scan-passive" => Lane::Passive,
             "menu" | "menu-invoke" | "hotkey" | "editors" | "editor-get" => Lane::Ui,
             "intruder-generate" | "intruder-process" => Lane::Intruder,
@@ -1285,6 +1289,7 @@ impl JavaSidecar {
                                 ws_editors: n("wsEditors"),
                                 made_editors: n("madeEditors"),
                                 active_checks: n("activeChecks"),
+                                point_providers: n("pointProviders"),
                                 passive_checks: n("passiveChecks"),
                                 generators: names("generators"),
                                 processors: names("processors"),
@@ -1910,10 +1915,17 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         .map(|a| {
             a.iter()
                 .filter_map(|m| {
-                    Some(webprobe_support::issues::ScanEvidence::new(
-                        &ext_b64(m, "request")?,
-                        ext_b64(m, "response").as_deref(),
-                    ))
+                    // The markers of the extension's message.
+                    let marks = |key: &str| -> Vec<(usize, usize)> {
+                        serde_json::from_value(m[key].clone()).unwrap_or_default()
+                    };
+                    Some(
+                        webprobe_support::issues::ScanEvidence::new(
+                            &ext_b64(m, "request")?,
+                            ext_b64(m, "response").as_deref(),
+                        )
+                        .marked(&marks("requestMarks"), &marks("responseMarks")),
+                    )
                 })
                 .collect()
         })
@@ -2390,6 +2402,41 @@ impl ProxyHooks for JavaSidecar {
             Ok(reply) => issues_of(&reply, &self.name),
             Err(_) => Vec::new(),
         }
+    }
+
+    fn provide_points(&self, msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+        if self.ui.lock().point_providers == 0 {
+            return None;
+        }
+        let mut line = message_json(&MenuMessage {
+            request: msg.request.clone(),
+            response: msg.response.clone(),
+            service: msg.service.clone(),
+            ..Default::default()
+        });
+        line["type"] = "points".into();
+        let set = self.next_id.fetch_add(1, Ordering::Relaxed);
+        line["id"] = set.into();
+        let Ok(reply) = self.exchange(line, self.hook_timeout) else {
+            // An answer that comes too late is not kept.
+            self.drop_points(set);
+            return None;
+        };
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        let points = (reply["points"].as_array()?.iter())
+            .map(|p| ScanPoint::new(text(&p["name"]), text(&p["base"]), ""))
+            .collect();
+        Some((set, points))
+    }
+
+    fn build_point(&self, set: u64, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
+        let payload = webprobe_support::util::b64_encode(payload);
+        let line = serde_json::json!({"type": "point-build", "set": set, "point": point, "payload": payload});
+        b64_field(&self.ask(line)?, "request")
+    }
+
+    fn drop_points(&self, set: u64) {
+        self.tell(serde_json::json!({"type": "points-drop", "id": set}).to_string());
     }
 
     fn scan_passive(&self, msg: &ScanMessage) -> Vec<webprobe_support::issues::ScanIssue> {
@@ -3817,6 +3864,7 @@ mod tests {
             "[out] cookies: old.test/ sid=1 4000000000000; then old.test/ sid=2 4000000000000; then []",
             "[out] intercept: on",
             "[out] markers: GET /seen HTTP/1.1 2 0",
+            "[out] marked issue: 4-9 9-12 38-40 end",
             "[out] http2: 0",
             "[out] tools done",
         ] {
@@ -3866,6 +3914,17 @@ mod tests {
             (Some("seen by the old API"), Some(0))
         );
         assert!(shared.intercept.on.load(Ordering::SeqCst));
+        // The issue's messages keep what the extension marked, and WebProbe
+        // highlights it.
+        let issues = shared.issues.lock();
+        let marked = issues.iter().find(|i| i.name == "Marked issue").unwrap();
+        assert_eq!(
+            (
+                marked.evidence[0].request_marks.as_slice(),
+                marked.evidence[0].response_marks.as_slice()
+            ),
+            ([(4, 9)].as_slice(), [(9, 12), (38, 40)].as_slice())
+        );
     }
 
     /// #633: the old API's other hooks run: scanner and scope listeners, an
@@ -3988,9 +4047,90 @@ mod tests {
         logged("[out] scope changed");
         logged("[out] listeners left: 0");
         sc.issues_added(&[issue("Not heard")]);
+        // WebProbe's own checks use the provider's point too, until they say
+        // that they are done with it.
+        let (set, points) = sc.provide_points(&msg).expect("the provider answers");
+        assert_eq!(points, [ScanPoint::new("own", "base", "")]);
+        assert_eq!(
+            sc.build_point(set, 0, b"\x01'<\xff").as_deref(),
+            Some(&b"GET /own/\x01'<\xff HTTP/1.1\r\n\r\n"[..])
+        );
+        sc.drop_points(set);
+        assert_eq!(sc.build_point(set, 0, b"x"), None);
         sc.unload();
         let log = sc.errors();
         assert!(!log.iter().any(|l| l.contains("Not heard")), "{log:#?}");
+    }
+
+    /// #633: the old API's message editor tabs follow the message shown, for
+    /// requests and for responses, a change made in one comes back, and a
+    /// removed factory's tabs go. A context menu carries the selected issues.
+    #[test]
+    fn legacy_message_editor_tabs_follow_the_message() {
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyEditorsExtension", &legacy)
+            .expect("editors extension compiles");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("editors extension loads");
+        eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors) == (1, 1))
+        });
+        let message = |path: &str| MenuMessage {
+            request: format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
+        };
+        let enabled = |path: &str| -> Vec<String> {
+            let tabs = sc.open_in_editors(&message(path), "Repeater", None);
+            let on = tabs.into_iter().filter(|t| t.enabled);
+            on.map(|t| t.title).collect()
+        };
+        assert_eq!(
+            enabled("/old/edit"),
+            ["Editor: Old tab", "Editor: Old tab (response)"],
+            "{:#?}",
+            sc.errors()
+        );
+        let edit = eventually(|| sc.edited_request(false));
+        assert!(edit.starts_with(b"GET /old/done HTTP/1.1\r\n"), "{edit:?}");
+        assert!(enabled("/new").is_empty());
+        let mut ctx = MenuContext {
+            tool: "Target".into(),
+            invocation: "SCANNER_RESULTS".into(),
+            messages: vec![message("/old")],
+            ..Default::default()
+        };
+        let label = |ctx: &MenuContext| sc.menu_items(ctx)[0].label.clone();
+        assert_eq!(label(&ctx), "No issue");
+        ctx.issues = vec![
+            serde_json::json!({"id": 5, "name": "Picked", "detail": "d", "remediation": "", "baseUrl": "http://h/s",
+                "severity": "HIGH", "confidence": "CERTAIN", "type": 1}),
+        ];
+        assert_eq!(label(&ctx), "1 Picked");
+        let item = sc.menu_items(&ctx)[0].id.clone();
+        assert!(sc.invoke_menu_item(&item).ok);
+        eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors, u.made_editors) == (0, 0, 0))
+        });
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] tab: true true GET /old/edit HTTP/1.1 | GET /old/edit HTTP/1.1 | HTTP/1.1 200 OK | qa.test",
+            "[out] tab: false false HTTP/1.1 200 OK | GET /old/edit HTTP/1.1 | HTTP/1.1 200 OK | qa.test",
+            "[out] removed beside the Swing thread: true",
+            "[out] editor: false 2 2 true",
+            "[out] emptied: 0",
+            "[out] decoded: 100% A%zz%4 2",
+            "[out] types: text HTML",
+            "[out] editors done",
+        ] {
+            assert!(log.iter().any(|l| l == want), "{want:?} not in {log:#?}");
+        }
     }
 
     /// #657: HttpRequest.withDefaultHeaders adds Burp's default headers after
@@ -4164,6 +4304,102 @@ mod tests {
             "the listener's edit did not reach the request: {text:?} {log:#?}"
         );
         assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
+    }
+
+    /// #633: a Python extension's calls into WebProbe's tools, its offset
+    /// pairs as lists, tuples and arrays, its editor tab and its insertion
+    /// point. Needs WEBPROBE_JYTHON_JAR, as the two before.
+    #[test]
+    fn python_extension_reaches_tools_and_hooks() {
+        use webprobe_support::ext::ToolSend;
+        let Some(jython) = std::env::var_os("WEBPROBE_JYTHON_JAR").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skipping: set WEBPROBE_JYTHON_JAR");
+            return;
+        };
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let py = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sidecar/stage-tests/python/tools_and_hooks.py");
+        let opts = SidecarOptions {
+            headless: true,
+            library_jars: vec![legacy],
+            python: webprobe_support::ext::PythonEnv {
+                jython_jar: Some(jython),
+                modules_dir: None,
+            },
+            ..Default::default()
+        };
+        let shared = crate::net::Shared::in_memory();
+        let request = b"GET /seen HTTP/1.1\r\nHost: seen.test\r\n\r\n";
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "seen.test".into(),
+            port: 80,
+            path: "/seen".into(),
+            status: "200".into(),
+            source: webprobe_support::hist::HistSource::Proxy,
+            req_raw: request.to_vec().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        });
+        let link = Some(crate::ext_calls::host_link(&shared));
+        let sc = JavaSidecar::spawn_opts(py.to_str().unwrap(), link, opts).expect("the .py loads");
+        eventually(|| sc.ui().filter(|u| u.point_providers == 1));
+        let msg = ScanMessage {
+            request: request.to_vec(),
+            response: None,
+            service: HttpService::new("seen.test", 80, false),
+            points: Vec::new(),
+        };
+        let provided = sc.provide_points(&msg);
+        let built = provided
+            .as_ref()
+            .and_then(|(set, _)| sc.build_point(*set, 0, b"ZZ"));
+        let menu = MenuMessage {
+            request: request.to_vec(),
+            service: msg.service.clone(),
+            ..Default::default()
+        };
+        let tabs = sc.open_in_editors(&menu, "Repeater", None);
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] markers: [[4, 9]] [[0, 4], [5, 8]]",
+            "[out] hooks: 1 1",
+        ] {
+            assert!(log.iter().any(|l| l == want), "{want:?} not in {log:#?}");
+        }
+        assert_eq!(
+            provided.map(|(_, p)| p),
+            Some(vec![ScanPoint::new("python", "base", "")]),
+            "{log:#?}"
+        );
+        assert_eq!(
+            built.as_deref(),
+            Some(&b"GET /py/ZZ HTTP/1.1\r\n\r\n"[..]),
+            "{log:#?}"
+        );
+        assert!(
+            tabs.iter()
+                .any(|t| t.caption == "Python tab" && t.enabled && t.request),
+            "{tabs:?} {log:#?}"
+        );
+        let tabs = shared.repeaters.lock();
+        let tab = tabs.last().expect("a Repeater tab");
+        assert_eq!((tab.name.as_str(), tab.port), ("Python tab", 8443));
+        let sends = shared.ui_events.take_tool_sends();
+        let [ToolSend::Intruder { request, .. }] = sends.as_slice() else {
+            panic!("{} sends: {log:#?}", sends.len());
+        };
+        let text = String::from_utf8_lossy(request);
+        assert!(
+            text.starts_with("GET /send?a=\u{a7}1\u{a7} HTTP/1.1"),
+            "{text}"
+        );
     }
 
     /// R-13: without a Jython JAR a .py extension does not load, and the
@@ -8999,6 +9235,65 @@ mod tests {
             sc.errors()
         );
         assert!(sc.healthy(), "{:#?}", sc.errors());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #633: the scan's own payloads at a provider's points, and the marked
+    /// parts of an issue there and back.
+    #[test]
+    fn stage9_insertion_points_and_issue_markers() {
+        let Some(dir) = stage_extension("InsertionPointsExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("insertion points stage loads");
+        eventually(|| {
+            (sc.errors().iter())
+                .any(|l| l == "[out] points ready")
+                .then_some(())
+        });
+        // An issue keeps what the extension marked in its messages, and
+        // gives it back.
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] read back: 4-9 | 9-12 38-40 "),
+            "{log:#?}"
+        );
+        {
+            let issues = shared.issues.lock();
+            let issue = issues.iter().find(|i| i.name == "Marked issue").unwrap();
+            let evidence = &issue.evidence[0];
+            assert_eq!(evidence.request_marks, [(4, 9)]);
+            assert_eq!(evidence.response_marks, [(9, 12), (38, 40)]);
+        }
+        // The provider's points, without the one that has no name.
+        eventually(|| sc.ui().filter(|u| u.point_providers == 1));
+        let msg = ScanMessage {
+            request: b"GET /0?h=7630 HTTP/1.1\r\nHost: points.test\r\n\r\n".to_vec(),
+            response: None,
+            service: HttpService::new("points.test", 80, false),
+            points: Vec::new(),
+        };
+        let (set, points) = sc.provide_points(&msg).expect("the provider answers");
+        let of = |base: &str| ScanPoint::new("item", base, "");
+        assert_eq!(points, [of("v0"), of("v2"), of("v3")]);
+        // The extension builds the request at the point that was meant.
+        let request = |at: usize, hex: &str| {
+            format!("GET /{at}?h={hex} HTTP/1.1\r\nHost: points.test\r\n\r\n").into_bytes()
+        };
+        assert_eq!(sc.build_point(set, 0, b"'<"), Some(request(0, "273c")));
+        assert_eq!(sc.build_point(set, 1, b"\xff"), Some(request(2, "ff")));
+        assert_eq!(sc.build_point(set, 2, b"x"), None, "it throws");
+        assert_eq!(sc.build_point(set, 0, b"x"), Some(request(0, "78")));
+        sc.drop_points(set);
+        assert_eq!(sc.build_point(set, 0, b"x"), None, "dropped");
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }

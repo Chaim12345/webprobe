@@ -247,3 +247,263 @@ fn identity_names_are_unique_and_headers_cannot_hold_line_breaks() {
         assert!(parse_identities(&bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn an_identity_sets_and_removes_parameters_of_its_replays() {
+    let site = Site::start();
+    let shared = shared_for(&site);
+    let who = parse_identities(&json!([
+        {"name": "plain", "cookies": "sid=admin-session"},
+        {
+            "name": "other",
+            "cookies": "sid=user-session",
+            "remove_params": ["role"],
+            "rules": [
+                {"name": "account", "from": "fixed", "expr": "77", "into": "parameter"},
+                {"name": "token", "from": "fixed", "expr": "own-token-1", "into": "parameter"},
+            ],
+        },
+    ]))
+    .unwrap();
+    set_identities(&shared, who).unwrap();
+    let path = "/public?account=5&role=admin&token=alice-token";
+    test_items(
+        &shared,
+        &[entry(site.port, "GET", path, 1)],
+        RunOptions::default(),
+    );
+    let seen = site.seen();
+    let sent: Vec<&str> = seen.iter().map(|r| r.split(' ').nth(1).unwrap()).collect();
+    assert_eq!(
+        sent,
+        [
+            path,
+            "/public?account=77&token=own-token-1",
+            "/public?account=5&token=alice-token",
+        ]
+    );
+    // The account number is kept, the token is not.
+    let row = current(&shared).rows[0].clone();
+    let kept = &row.cells[1].exchange.as_ref().unwrap().request;
+    let kept = String::from_utf8_lossy(kept);
+    assert!(kept.contains("account=77&token=[redacted]"), "{kept}");
+    let text = serde_json::to_string(&*current(&shared)).unwrap();
+    assert!(!text.contains("own-token-1"), "{text}");
+    let back: ProjectAuthz = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.identities[1].rules[0].expr, "77");
+    assert_eq!(back.identities[1].rules[1].expr, "");
+    replace(&shared, back);
+    assert!(
+        check_ready(&shared).is_err(),
+        "cookies and token are asked for"
+    );
+}
+
+#[test]
+fn a_fixed_value_goes_into_a_parameter_or_a_placeholder_only() {
+    for (into, fits) in [
+        ("parameter", true),
+        ("placeholder", true),
+        ("cookie", false),
+        ("header", false),
+    ] {
+        let rule = json!({"name": "id", "from": "fixed", "expr": "7", "into": into});
+        let found = parse_identities(&json!([{"name": "a", "rules": [rule]}]));
+        assert_eq!(found.is_ok(), fits, "{into}");
+    }
+    assert!(parse_identities(&json!([{"name": "a", "remove_params": [" "]}])).is_err());
+}
+
+/// Else it would go out with no session, and its refusals read as enforced.
+#[test]
+fn a_reopened_identity_whose_cookie_is_gone_is_not_run() {
+    let shared = Shared::in_memory();
+    let who = |rule: Value| {
+        parse_identities(&json!([{
+            "name": "a",
+            "cookies": "sid=1234",
+            "remove_params": ["role"],
+            "rules": [rule],
+        }]))
+        .unwrap()
+    };
+    let fixed = json!({"name": "account", "from": "fixed", "expr": "77", "into": "parameter"});
+    set_identities(&shared, who(fixed)).unwrap();
+    check_ready(&shared).unwrap();
+    let text = serde_json::to_string(&*current(&shared)).unwrap();
+    replace(&shared, serde_json::from_str(&text).unwrap());
+    let held = current(&shared).identities.clone();
+    assert_eq!(held[0].rules[0].expr, "77");
+    assert!(matches!(check_ready(&shared), Err(AuthzError::Identity(_))));
+}
+
+/// What the versions before this kind of rule read must hold none of it: the
+/// whole project would not open there.
+#[test]
+fn a_fixed_value_is_saved_where_an_older_version_does_not_look() {
+    let shared = Shared::in_memory();
+    let who = json!([{
+        "name": "a",
+        "cookies": "sid=1234",
+        "rules": [
+            {"name": "id", "from": "fixed", "expr": "7", "into": "parameter"},
+            {"name": "csrf", "from": "field"},
+            {"name": "db_password", "from": "fixed", "expr": "hunter2", "into": "placeholder"},
+        ],
+    }]);
+    set_identities(&shared, parse_identities(&who).unwrap()).unwrap();
+    let saved = serde_json::to_value(&*current(&shared)).unwrap();
+    assert!(
+        !saved["identities"].to_string().contains("fixed"),
+        "{saved}"
+    );
+    assert_eq!(saved["identities"][0]["rules"].as_array().unwrap().len(), 1);
+    assert!(!saved.to_string().contains("hunter2"), "{saved}");
+    let back: ProjectAuthz = serde_json::from_value(saved).unwrap();
+    let names: Vec<&str> = (back.identities[0].rules.iter())
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, ["csrf", "id", "db_password"]);
+}
+
+/// Autorize's match and replace: one identity's own, with its headers.
+#[test]
+fn an_identity_replaces_in_its_own_replays_and_stays_in_scope() {
+    let site = Site::start();
+    let shared = shared_for(&site);
+    shared.scope.lock().retain(|_| false);
+    let scope = format!("http://127.0.0.1:{}/public", site.port);
+    assert!(shared.scope.lock().add_url(&scope, true));
+    let who = |url: &str| {
+        parse_identities(&json!([
+            {"name": "plain", "cookies": "sid=admin-session"},
+            {
+                "name": "other",
+                "cookies": "sid=user-session",
+                "replace": [
+                    {"part": "url", "find": "^/public.*", "with": url},
+                    {"part": "header", "find": "sid=user", "with": "sid=changed"},
+                ],
+            },
+        ]))
+        .unwrap()
+    };
+    let tested = |url: &str| {
+        set_identities(&shared, who(url)).unwrap();
+        let items = [entry(site.port, "GET", "/public?team=1", 1)];
+        test_items(&shared, &items, RunOptions::default());
+        current(&shared).rows.last().unwrap().clone()
+    };
+    let row = tested("/public?team=2");
+    let seen = site.seen();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].starts_with("GET /public?team=1 "), "{seen:?}");
+    assert!(seen[1].starts_with("GET /public?team=2 "), "{seen:?}");
+    assert!(seen[1].contains("Cookie: sid=changed-session"), "{seen:?}");
+    assert!(seen[2].starts_with("GET /public?team=1 "), "{seen:?}");
+    assert_ne!(row.cells[1].verdict, Verdict::Skipped);
+    // Out of scope, or no path: that cell alone is not sent.
+    for (url, why) in [("/admin", "out of scope"), ("no path", "not a path")] {
+        let before = site.seen().len();
+        let row = tested(url);
+        assert_eq!(site.seen().len(), before + 2, "{url}");
+        assert_eq!(row.cells[1].verdict, Verdict::Skipped);
+        assert!(row.cells[1].note.contains(why), "{}", row.cells[1].note);
+    }
+    let bad = json!([{"name": "a", "replace": [{"part": "url", "find": "("}]}]);
+    assert!(parse_identities(&bad).is_err());
+}
+
+/// Else its request is the one without a credential, and a page any account
+/// can open reads as enforced.
+#[test]
+fn a_token_the_request_has_no_parameter_for_proves_no_refusal() {
+    let site = Site::start();
+    let shared = shared_for(&site);
+    let who = |more: Value| {
+        let mut other = json!({"name": "other", "rules": [
+            {"name": "token", "from": "fixed", "expr": "own-token-1", "into": "parameter"},
+        ]});
+        for (key, value) in more.as_object().unwrap() {
+            other[key] = value.clone();
+        }
+        let all = json!([{"name": "plain", "cookies": "sid=admin-session"}, other]);
+        set_identities(&shared, parse_identities(&all).unwrap()).unwrap();
+    };
+    let tested = |path: &str| {
+        let items = [entry(site.port, "GET", path, 1)];
+        test_items(&shared, &items, RunOptions::default());
+        current(&shared).rows.last().unwrap().cells[1].clone()
+    };
+    who(json!({}));
+    let cell = tested("/admin");
+    assert_eq!(cell.verdict, Verdict::Different);
+    assert!(cell.note.contains("no place for token"), "{}", cell.note);
+    // With the parameter there, whatever its value was, the refusal counts.
+    for path in ["/admin?token=theirs", "/admin?token=own-token-1"] {
+        let cell = tested(path);
+        assert_eq!(cell.verdict, Verdict::Refused, "{path}: {}", cell.note);
+    }
+    // So it does when the identity has a cookie to show.
+    who(json!({"cookies": "sid=user-session"}));
+    assert_eq!(tested("/admin").verdict, Verdict::Refused);
+}
+
+#[test]
+fn a_credential_a_replacement_puts_in_is_not_kept() {
+    let site = Site::start();
+    let shared = shared_for(&site);
+    let who = json!([
+        {"name": "plain", "cookies": "sid=admin-session"},
+        {"name": "other", "cookies": "sid=user-session", "replace": [
+            {"part": "url", "find": "token=[^&]*", "with": "token=url-secret-1"},
+            {"part": "header", "find": "^X-Key: .*", "with": "Authorization: Bearer header-secret-2"},
+            {"part": "url", "find": "team=1", "with": "team=22222"},
+        ]},
+    ]);
+    set_identities(&shared, parse_identities(&who).unwrap()).unwrap();
+    let mut item = entry(site.port, "GET", "/public?team=1&token=theirs", 1);
+    let raw = String::from_utf8_lossy(&item.req_raw).into_owned();
+    item.req_raw = raw
+        .replacen("\r\n", "\r\nX-Key: 1\r\n", 1)
+        .into_bytes()
+        .into();
+    test_items(&shared, &[item], RunOptions::default());
+    let seen = site.seen();
+    assert!(seen[1].contains("token=url-secret-1"), "{seen:?}");
+    assert!(seen[1].contains("Bearer header-secret-2"), "{seen:?}");
+    let row = current(&shared).rows[0].clone();
+    let kept = &row.cells[1].exchange.as_ref().unwrap().request;
+    let kept = String::from_utf8_lossy(kept).into_owned();
+    let saved = serde_json::to_string(&*current(&shared)).unwrap();
+    for text in [&kept, &saved] {
+        assert!(!text.contains("url-secret-1"), "{text}");
+        assert!(!text.contains("header-secret-2"), "{text}");
+        assert!(text.contains("team=22222"), "{text}");
+    }
+    check_ready(&shared).unwrap();
+    // A reopened project asks for them instead of sending the mark.
+    let mut back: ProjectAuthz = serde_json::from_str(&saved).unwrap();
+    for i in &mut back.identities {
+        i.cookies = "sid=user-session".into();
+    }
+    replace(&shared, back);
+    assert!(check_ready(&shared).is_err());
+}
+
+#[test]
+fn the_row_says_when_the_unsigned_request_lost_parameters() {
+    let site = Site::start();
+    let shared = shared_for(&site);
+    let who = json!([{"name": "a", "cookies": "sid=admin-session", "remove_params": ["role"]}]);
+    set_identities(&shared, parse_identities(&who).unwrap()).unwrap();
+    let items = [
+        entry(site.port, "GET", "/admin?role=1", 1),
+        entry(site.port, "GET", "/admin", 2),
+    ];
+    test_items(&shared, &items, RunOptions::default());
+    let rows = current(&shared).rows.clone();
+    let note = |row: usize| rows[row].cells.last().unwrap().note.clone();
+    assert!(note(0).contains("without the parameters"), "{}", note(0));
+    assert!(!note(1).contains("without the parameters"), "{}", note(1));
+}

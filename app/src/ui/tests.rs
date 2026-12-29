@@ -891,6 +891,73 @@ mod logger_menu_tests {
         }
     }
 
+    /// Several selected rows go to a tool together, in the table's order.
+    #[test]
+    fn several_logger_rows_are_sent_together() {
+        let mut app = App::new(net::Shared::in_memory());
+        let entries: Vec<_> = (["/a", "/b", "/c"].iter())
+            .map(|path| {
+                let request = format!("GET {path} HTTP/1.1\r\nHost: example.test\r\n\r\n");
+                crate::view_menu::exchange("example.test", 443, true, request.as_bytes(), None)
+            })
+            .collect();
+        logger_rows_command(&mut app, entries.clone(), "organizer");
+        logger_rows_command(&mut app, entries, "cmp_req");
+        crate::item_commands::settle(&mut app);
+        let organizer = app.shared.organizer();
+        let paths: Vec<_> = (organizer.lock().items.iter())
+            .map(|item| {
+                item.request
+                    .split(' ')
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(paths, ["/a", "/b", "/c"]);
+        assert_eq!(app.comparer.items.len(), 3);
+    }
+
+    /// The row menu of the Organizer acts on every selected item; Undo brings
+    /// them all back.
+    #[test]
+    fn organizer_commands_act_on_the_selected_items() {
+        let mut app = App::new(net::Shared::in_memory());
+        let slot = app.shared.organizer();
+        let ids: Vec<u64> = (["/a", "/b", "/c"].iter())
+            .map(|path| {
+                let request = format!("GET {path} HTTP/1.1\r\nHost: h.test\r\n\r\n");
+                slot.lock().add("", "", &request, "", 1)
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        organizer_items_action(&mut app, &ctx, &ids[1..], ids[1], "cmp_req");
+        crate::item_commands::settle(&mut app);
+        assert_eq!(app.comparer.items.len(), 2);
+        let mut run = |cmd| {
+            let out = ctx.run_ui(Default::default(), |ui| {
+                organizer_items_action(&mut app, ui.ctx(), &ids[1..], ids[1], cmd);
+            });
+            let copied = out.platform_output.commands.clone();
+            out.drop_without_applying_deltas();
+            copied
+        };
+        let copied = run("copy_url");
+        let [egui::OutputCommand::CopyText(text)] = &copied[..] else {
+            panic!("{copied:?}");
+        };
+        assert_eq!(text.lines().count(), 2, "{text}");
+        run("delete");
+        assert_eq!(slot.lock().items.len(), 1);
+        // The search finds an item by what its request says.
+        app.org.search = "/A HTTP".into();
+        let key = app.org.key(0, None);
+        assert!(key.keeps(&slot.lock().items[0]));
+        app.org.search = "/b".into();
+        let key = app.org.key(0, None);
+        assert!(!key.keeps(&slot.lock().items[0]));
+    }
+
     #[test]
     fn logger_tool_row_sends_to_organizer_repeater_intruder() {
         let mut app = App::new(net::Shared::in_memory());
@@ -6370,6 +6437,7 @@ mod site_map_window_tests {
                 "Scan",
                 "Passively scan this host",
                 "Actively scan this host",
+                "Send to Authorization",
                 "Engagement tools",
                 "Issues",
                 "Delete item",
@@ -6384,6 +6452,38 @@ mod site_map_window_tests {
                 "Site map documentation",
             ]
         );
+    }
+
+    /// Only what the node holds, and only what is in scope is sent.
+    #[test]
+    fn send_to_authorization_tests_what_the_node_holds() {
+        use webprobe_core::authz;
+        let mut app = App::new(net::Shared::in_memory());
+        item(&app, 1, "h.test", "/one");
+        item(&app, 2, "h.test", "/two");
+        item(&app, 3, "api.test", "/elsewhere");
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx, host_menu);
+        click_text(
+            &ctx,
+            &mut app,
+            host_menu,
+            "Send to Authorization",
+            egui::PointerButton::Primary,
+        );
+        crate::item_commands::settle(&mut app);
+        assert!(app.tab == crate::ui::Tab::Target);
+        assert_eq!(app.target.sub, crate::authz_view::SUB_TAB);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while authz::progress(&app.shared).running {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let rows = authz::current(&app.shared).rows.clone();
+        let urls: Vec<&str> = rows.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(urls.len(), 2, "{urls:?}");
+        assert!(urls.iter().all(|u| u.contains("h.test/")), "{urls:?}");
+        assert!(rows.iter().all(|r| r.note == "out of scope"));
     }
 
     #[test]

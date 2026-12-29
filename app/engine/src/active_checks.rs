@@ -497,7 +497,8 @@ pub fn xml_oob_applies(kind: &IpKind, value: &str) -> bool {
         | IpKind::XmlParam { .. }
         | IpKind::XmlTag { .. }
         | IpKind::XmlAttr { .. }
-        | IpKind::Base64 { .. } => true,
+        | IpKind::Base64 { .. }
+        | IpKind::Extension(_) => true,
     };
     type_ok && !value.contains(['<', '>'])
 }

@@ -157,6 +157,10 @@ characters that should be converted as typed. A payload its tag cannot convert
 (a `base64-decode` of text that is not Base64) is not sent; the request's row
 shows an error and the event log gives the reason.
 
+Tags that came with the request from the history or another tool are sent as
+text, also when the switch goes on later. A tag you write yourself is expanded,
+unless a tag with the same name came with the request.
+
 ## Match and replace rules
 
 With the switch on, the replacement of a Settings-mode rule for requests may
