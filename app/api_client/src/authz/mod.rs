@@ -412,6 +412,10 @@ struct Follow {
     enabled: bool,
     paused: bool,
     include_state_changing: bool,
+    /// A narrower scope than the project's (an agent call's origins).
+    only: Option<follow::Only>,
+    /// The generation whose worker is testing an item now.
+    busy: Option<u64>,
     /// Which worker thread is the current one.
     generation: u64,
     queue: VecDeque<HistEntry>,
@@ -458,6 +462,7 @@ pub fn replace(shared: &Shared, section: ProjectAuthz) {
         let mut follow = slot.follow.lock();
         follow.enabled = false;
         follow.paused = false;
+        follow.include_state_changing = false;
         follow.generation += 1;
         follow.queue.clear();
         follow.sessions = Sessions::default();
@@ -560,6 +565,12 @@ pub fn set_identities(shared: &Shared, mut identities: Vec<Identity>) -> Result<
         slot.identities_revision.fetch_add(1, Ordering::SeqCst);
     }
     Ok(())
+}
+
+/// Whether a replay could start now: every identity has its values and the
+/// rules can be read.
+pub fn check_ready(shared: &Arc<Shared>) -> Result<(), AuthzError> {
+    Job::new(shared, RunOptions::default(), &everything, &|| false).map(drop)
 }
 
 /// The request of history item `id` as a login step.
@@ -1238,7 +1249,7 @@ pub fn start(
     if items.is_empty() {
         return Err(AuthzError::NothingToRun);
     }
-    Job::new(shared, options, &everything, &|| false)?;
+    check_ready(shared)?;
     let state = slot(shared);
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(AuthzError::Busy);

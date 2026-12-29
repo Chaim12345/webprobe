@@ -5,17 +5,20 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use webprobe_support::util;
 
 use super::live_filter::LiveFilter;
-use super::{AuthzError, Job, RunOptions, Summary, everything, keep, slot, url_of};
+use super::{AuthzError, Job, RunOptions, Summary, keep, slot, url_of};
 use crate::net::Shared;
 
 /// Requests waiting to be replayed at most; newer ones are counted and
 /// left out while it is full.
 pub const QUEUE_MAX: usize = 200;
+
+/// Which URLs may be replayed, beside the project's scope.
+pub type Only = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// What following is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,7 +56,7 @@ pub fn set_include_state_changing(shared: &Shared, on: bool) {
 
 /// Note where the history ends, so that only what comes after is taken.
 /// False when nothing changes.
-fn arm(shared: &Shared, on: bool) -> Option<u64> {
+fn arm(shared: &Shared, on: bool, only: Option<Only>) -> Option<u64> {
     let state = slot(shared);
     let mut follow = state.follow.lock();
     if follow.enabled == on {
@@ -66,6 +69,7 @@ fn arm(shared: &Shared, on: bool) -> Option<u64> {
     follow.dropped = 0;
     follow.filtered = 0;
     follow.sessions = Default::default();
+    follow.only = only;
     if on {
         follow.cursor = Default::default();
         let _ = shared.history.read_new(&mut follow.cursor, |_| None::<()>);
@@ -76,7 +80,16 @@ fn arm(shared: &Shared, on: bool) -> Option<u64> {
 
 /// Switch following on or off.
 pub fn set_enabled(shared: &Arc<Shared>, on: bool) -> Result<(), AuthzError> {
-    let Some(generation) = arm(shared, on) else {
+    switch(shared, on, None)
+}
+
+/// Switch following on for the URLs `only` is true of.
+pub fn enable_within(shared: &Arc<Shared>, only: Only) -> Result<(), AuthzError> {
+    switch(shared, true, Some(only))
+}
+
+fn switch(shared: &Arc<Shared>, on: bool, only: Option<Only>) -> Result<(), AuthzError> {
+    let Some(generation) = arm(shared, on, only) else {
         return Ok(());
     };
     if !on {
@@ -95,7 +108,7 @@ pub fn set_enabled(shared: &Arc<Shared>, on: bool) -> Result<(), AuthzError> {
         }
     });
     if let Err(e) = spawned {
-        arm(shared, false);
+        arm(shared, false, None);
         return Err(e.into());
     }
     Ok(())
@@ -134,7 +147,8 @@ fn collect(shared: &Shared) {
     let filter = LiveFilter::parse(&rule).ok();
     for e in fresh {
         follow.seen_id = follow.seen_id.max(e.id);
-        if !shared.scope.lock().in_scope(&url_of(&e)) {
+        let url = url_of(&e);
+        if !shared.scope.lock().in_scope(&url) || follow.only.as_ref().is_some_and(|f| !f(&url)) {
             continue;
         }
         if !filter.as_ref().is_some_and(|f| f.takes(&e)) {
@@ -168,11 +182,48 @@ fn held_or_ended(shared: &Shared, generation: u64) -> bool {
     }
 }
 
+/// Wait until everything the proxy has seen so far is replayed, `limit` at
+/// most. False when something is left; paused, that is known at once.
+pub fn wait_idle(shared: &Shared, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        collect(shared);
+        {
+            let state = slot(shared);
+            let follow = state.follow.lock();
+            if follow.queue.is_empty() && follow.busy.is_none() {
+                return true;
+            }
+            if follow.paused {
+                return false;
+            }
+        }
+        let now = Instant::now();
+        if now >= end {
+            return false;
+        }
+        crate::tasks::wait_for_change(shared, (end - now).min(Duration::from_millis(100)));
+    }
+}
+
+/// Ends the mark of the item in work, however its replay ends.
+struct Busy<'a>(&'a Shared, u64);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let state = slot(self.0);
+        let mut follow = state.follow.lock();
+        if follow.busy == Some(self.1) {
+            follow.busy = None;
+        }
+    }
+}
+
 /// Replay the oldest waiting request. `None` when there is nothing to do.
 fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
     let state = slot(shared);
     let epoch = state.epoch.load(Ordering::SeqCst);
-    let (entry, options, generation) = {
+    let (entry, options, generation, only) = {
         let mut follow = state.follow.lock();
         if !follow.enabled || follow.paused {
             return None;
@@ -181,17 +232,20 @@ fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
             include_state_changing: follow.include_state_changing,
             max_requests: 0,
         };
-        (follow.queue.pop_front()?, options, follow.generation)
+        let entry = follow.queue.pop_front()?;
+        follow.busy = Some(follow.generation);
+        (entry, options, follow.generation, follow.only.clone())
     };
+    let _busy = Busy(shared, generation);
+    let allowed = |url: &str| only.as_ref().is_none_or(|f| f(url));
     let stop = || held_or_ended(shared, generation);
-    let mut job = match Job::new(shared, options, &everything, &stop) {
+    let mut job = match Job::new(shared, options, &allowed, &stop) {
         Ok(job) => job,
         Err(e) => {
             state.follow.lock().paused = true;
-            webprobe_support::notice::toast(
-                webprobe_support::notice::Level::Warn,
-                format!("Authorization paused: {e}"),
-            );
+            let why = format!("Authorization paused: {e}");
+            webprobe_support::notice::on_console(&why);
+            webprobe_support::notice::toast(webprobe_support::notice::Level::Warn, why);
             return None;
         }
     };
@@ -222,7 +276,7 @@ pub(super) mod tests {
 
     /// Switch on without the thread, so the test drives the steps.
     pub(crate) fn armed(shared: &Shared) {
-        assert!(arm(shared, true).is_some());
+        assert!(arm(shared, true, None).is_some());
     }
 
     pub(crate) fn drain(shared: &Arc<Shared>) {
@@ -270,7 +324,7 @@ pub(super) mod tests {
         let now = status(&shared);
         assert_eq!((now.queued, now.dropped), (QUEUE_MAX, 3));
         assert!(site.seen().is_empty(), "nothing is sent while paused");
-        arm(&shared, false);
+        arm(&shared, false, None);
         assert_eq!(status(&shared).queued, 0);
     }
 
@@ -286,7 +340,7 @@ pub(super) mod tests {
             rx
         };
         let long = Duration::from_secs(10);
-        let first = arm(&shared, true).unwrap();
+        let first = arm(&shared, true, None).unwrap();
         assert!(!held_or_ended(&shared, first), "goes on when not paused");
         set_paused(&shared, true);
         let answer = asked(&shared, first);
@@ -295,7 +349,7 @@ pub(super) mod tests {
         assert_eq!(answer.recv_timeout(long), Ok(false), "Resume goes on");
         set_paused(&shared, true);
         let answer = asked(&shared, first);
-        arm(&shared, false);
+        arm(&shared, false, None);
         assert_eq!(answer.recv_timeout(long), Ok(true), "off ends it");
     }
 
@@ -309,5 +363,53 @@ pub(super) mod tests {
         drain(&shared);
         assert!(current(&shared).rows.is_empty());
         assert!(site.seen().is_empty());
+    }
+
+    /// An agent's call names its targets: the scope is not enough.
+    #[test]
+    fn only_what_the_caller_named_is_followed() {
+        let site = Site::start();
+        let shared = shared_for(&site);
+        assert!(
+            arm(
+                &shared,
+                true,
+                Some(Arc::new(|url: &str| url.ends_with("/me")))
+            )
+            .is_some()
+        );
+        proxied(&shared, &site, "GET", "/public", 1);
+        proxied(&shared, &site, "GET", "/me", 2);
+        drain(&shared);
+        let rows = current(&shared).rows.clone();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].history_id, 2);
+        // Switched off, the next one who follows is not bound by it.
+        arm(&shared, false, None);
+        armed(&shared);
+        proxied(&shared, &site, "GET", "/public", 3);
+        drain(&shared);
+        assert_eq!(current(&shared).rows.len(), 2);
+    }
+
+    #[test]
+    fn waiting_ends_when_all_is_replayed_and_at_once_when_paused() {
+        let site = Site::start();
+        let shared = shared_for(&site);
+        let long = Duration::from_secs(20);
+        assert!(wait_idle(&shared, long), "off");
+        set_enabled(&shared, true).unwrap();
+        for id in 1..=5 {
+            proxied(&shared, &site, "GET", "/me", id);
+        }
+        assert!(wait_idle(&shared, long));
+        assert_eq!(current(&shared).rows.len(), 5);
+        set_paused(&shared, true);
+        proxied(&shared, &site, "GET", "/me", 6);
+        let asked = Instant::now();
+        assert!(!wait_idle(&shared, long));
+        assert!(asked.elapsed() < long / 2);
+        set_enabled(&shared, false).unwrap();
+        assert!(wait_idle(&shared, long), "what was waiting is dropped");
     }
 }
