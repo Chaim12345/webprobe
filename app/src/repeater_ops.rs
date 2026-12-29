@@ -335,6 +335,8 @@ pub fn send_following_with(
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> FollowResult {
+    // The steps of a send go by the tool: whoever calls, this is Repeater's.
+    let _tool = net::tool_scope("Repeater");
     // The bytes of this hop. They are not looked up by their text: another
     // tab may send the same text with other bytes at this moment (#1871).
     let mut wire = req.to_vec();
