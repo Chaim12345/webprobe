@@ -4210,7 +4210,7 @@ mod tests {
             "r.test"
         );
         // #633: the old API's updateCookieJar goes by domain and name.
-        let mut update = |value: Value, path: Value, name: &str| {
+        let update = |value: Value, path: Value, name: &str| {
             let args = json!({"name": name, "value": value, "domain": "r.test", "path": path, "expires": 7});
             dispatch(&shared, "x", "cookiejar.update", &args).unwrap();
             let jar = shared.session.cookie_jar.lock();
