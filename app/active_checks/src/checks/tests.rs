@@ -4554,6 +4554,8 @@ fn dom_unknown_submission_outcome_is_not_replayed_against_a_live_lab() {
         while !end.load(std::sync::atomic::Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // On Windows and macOS the listener's mode comes with the connection.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                         .unwrap();

@@ -46,6 +46,8 @@ fn reviewer_live_get_post_chunked_and_single_request_matrix() {
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 };
+                // On Windows and macOS the listener's mode comes with the connection.
+                s.set_nonblocking(false).unwrap();
                 let seen = seen.clone();
                 handlers.push(std::thread::spawn(move || {
                     loop {
@@ -259,6 +261,7 @@ fn reviewer_tls_pipeline_when_first_request_is_exactly_8192_bytes() {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             };
+            s.set_nonblocking(false).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             let mut tls = StreamOwned::new(ServerConnection::new(servercfg.clone()).unwrap(), s);
             while seen < 2 {
@@ -335,6 +338,7 @@ fn one_shot_upstream(reply: &'static [u8]) -> (u16, std::thread::JoinHandle<usiz
         while Instant::now() < end {
             match up.accept() {
                 Ok((mut s, _)) => {
+                    s.set_nonblocking(false).unwrap();
                     s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
                     let mut buf = [0; 8192];
                     let mut got = vec![];

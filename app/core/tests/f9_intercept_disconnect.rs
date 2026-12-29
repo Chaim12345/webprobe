@@ -417,6 +417,8 @@ impl Origin {
             while !s.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On Windows and macOS the listener's mode comes with the connection.
+                        let _ = stream.set_nonblocking(false);
                         a.fetch_add(1, Ordering::SeqCst);
                         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                         let record = read_request(&mut stream, &s);
@@ -483,6 +485,7 @@ impl Proxy {
             while !s.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         // A cloned handle lets teardown close the client side
                         // so the worker can finish inside the settle window.
                         if let Ok(handle) = stream.try_clone() {

@@ -39,6 +39,8 @@ fn origin(count: usize, fail_first: usize) -> (u16, Capture, JoinHandle<()>) {
                     Err(e) => panic!("accept failed: {e}"),
                 }
             };
+            // On Windows and macOS the listener's mode comes with the connection.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

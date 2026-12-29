@@ -445,6 +445,8 @@ impl Capture {
             while !s.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On Windows and macOS the listener's mode comes with the connection.
+                        let _ = stream.set_nonblocking(false);
                         a.fetch_add(1, Ordering::SeqCst);
                         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                         let record = read_client(&mut stream, &s);
