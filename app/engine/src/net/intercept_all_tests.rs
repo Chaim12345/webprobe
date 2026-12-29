@@ -2,6 +2,21 @@
 // Every item in this file is test-only code gated by #[cfg(test)] in mod.rs.
 use super::*;
 
+/// A GET for `url` of app.test over TLS, as what a response answers.
+#[cfg(test)]
+fn get_of(url: &str, state: ReqState) -> Asked<'_> {
+    Asked {
+        host: "app.test",
+        port: 443,
+        https: true,
+        listener_port: 8080,
+        method: "GET",
+        url,
+        request: b"",
+        state,
+    }
+}
+
 /// Burp's default response rules: off until enabled; then text content
 /// (the "not a 304" rule is off by default, as in Burp 2026.11.3); "was intercepted" / "was modified" Or in.
 #[test]
@@ -16,7 +31,7 @@ fn response_rules_follow_burps_defaults() {
             held,
             ..Default::default()
         };
-        r.hold(&shared, resp.as_bytes(), "app.test", "GET", url, st)
+        r.hold(&shared, resp.as_bytes(), &get_of(url, st))
     };
     assert!(!hold(&r, "text/html", "200", false), "off by default");
     r.update(|r| r.enabled = true);
@@ -257,7 +272,7 @@ fn intercept_request(
     let req = incoming_request(shared, req);
     let (host, port) = host_of(&util::parse_http(&req), default_port);
     let service = webprobe_support::ext::HttpService::new(&host, port, https);
-    let (req, state, _) = hold_request(shared, req, &service, None, &|| true);
+    let (req, state, _) = hold_request(shared, req, &service, 8080, None, &|| true);
     (req, state)
 }
 
@@ -517,9 +532,7 @@ fn the_response_to_a_held_request_is_held_when_the_user_asked() {
             let worker = scope.spawn(|| {
                 let resp = resp.clone();
                 let alive = || true;
-                intercept_response(
-                    &shared, resp, "h.test", 80, false, "GET", url, st, None, &alive,
-                )
+                intercept_response(&shared, resp, &get_of(url, st), None, &alive)
             });
             while !worker.is_finished() {
                 asked |= intercept_release_all(&shared, false) > 0;
@@ -532,6 +545,101 @@ fn the_response_to_a_held_request_is_held_when_the_user_asked() {
     };
     assert!(answer(held(true)), "the user asked for it");
     assert!(!answer(held(false)), "asked for and taken back");
+}
+
+/// #2363: every kind of rule, for a request and for a response.
+#[test]
+fn interception_rules_look_at_all_burps_do() {
+    use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator};
+    let shared = Shared::in_memory();
+    let rule = |kind, condition: &str| InterceptRule {
+        enabled: true,
+        operator: Operator::And,
+        kind,
+        negate: false,
+        condition: condition.into(),
+    };
+    let request = b"POST /a.php?item=7 HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: sid=abc; theme=dark\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 9\r\n\r\nrole=user";
+    let to = webprobe_support::ext::HttpService::new("127.0.0.1", 8443, true);
+    let selects = |rule: InterceptRule| {
+        *shared.intercept.rules.lock() = vec![rule].into();
+        intercept::rules_select(&shared, request, &to, 8081, false)
+    };
+    let both = [
+        (Kind::IpAddress, "127.0.0.0/8", "10.0.0.0/8"),
+        (Kind::ParamName, "^role$", "^sid$"),
+        (Kind::ParamValue, "^7$", "^abc$"),
+        (Kind::ListenerPort, "^8081$", "^8080$"),
+    ];
+    let of_request = [
+        (Kind::CookieName, "^THEME$", "^role$"),
+        (Kind::CookieValue, "^abc$", "^user$"),
+    ];
+    for (kind, yes, no) in both.into_iter().chain(of_request) {
+        assert!(selects(rule(kind, yes)), "{kind:?} {yes}");
+        assert!(!selects(rule(kind, no)), "{kind:?} {no}");
+    }
+    assert!(!selects(rule(Kind::Protocol, "")), "it is HTTPS");
+
+    let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: seen=yes; Path=/\r\n\r\n<title>Sign in</title>";
+    let asked = Asked {
+        host: "127.0.0.1",
+        listener_port: 8081,
+        request,
+        ..get_of("https://127.0.0.1:8443/a.php?item=7", ReqState::default())
+    };
+    let holds = |rule: InterceptRule| {
+        let rules = ResponseInterceptRules {
+            enabled: true,
+            rules: vec![rule],
+        };
+        CompiledResponseInterceptRules::new(rules).hold(&shared, response, &asked)
+    };
+    let of_response = [
+        (Kind::CookieName, "^seen$", "^sid$"),
+        (Kind::CookieValue, "^yes$", "^abc$"),
+        (Kind::RequestCookieName, "^sid$", "^seen$"),
+        (Kind::RequestCookieValue, "^dark$", "^yes$"),
+        (Kind::RequestHeader, "cookie: sid", "set-cookie"),
+        (Kind::RequestBody, "role=user", "title"),
+        (Kind::PageTitle, "^sign in$", "^sign up$"),
+    ];
+    for (kind, yes, no) in both.into_iter().chain(of_response) {
+        assert!(holds(rule(kind, yes)), "{kind:?} {yes}");
+        assert!(!holds(rule(kind, no)), "{kind:?} {no}");
+    }
+    assert!(holds(rule(Kind::HasParameters, "")));
+    assert!(holds(rule(Kind::MimeText, "")) && !holds(rule(Kind::MimeMedia, "")));
+    assert!(!holds(rule(Kind::Protocol, "")));
+}
+
+/// "Don't intercept responses": like the held one, and no other.
+#[test]
+fn leaving_out_responses_like_a_held_one_adds_a_rule_that_does_it() {
+    let shared = Shared::in_memory();
+    let service = webprobe_support::ext::HttpService::new("app.test", 443, true);
+    let response = |status: &str, kind: &str| {
+        format!("HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\n\r\nx").into_bytes()
+    };
+    let shown = response("200", "text/html; charset=utf-8");
+    let held = |like, resp: &[u8]| {
+        let rules = ResponseInterceptRules {
+            enabled: true,
+            rules: vec![leave_out_rule(&service, &shown, like).unwrap()],
+        };
+        let asked = get_of("https://app.test/", ReqState::default());
+        CompiledResponseInterceptRules::new(rules).hold(&shared, resp, &asked)
+    };
+    assert!(!held(LeaveOut::Host, &shown));
+    assert!(!held(LeaveOut::StatusCode, &shown));
+    assert!(held(LeaveOut::StatusCode, &response("404", "text/html")));
+    assert!(!held(LeaveOut::ContentType, &response("404", "text/html")));
+    assert!(held(LeaveOut::ContentType, &response("200", "text/html5")));
+    let ip = "10.1.2.3".parse().unwrap();
+    let rule = leave_out_rule(&service, &shown, LeaveOut::IpAddress(ip)).unwrap();
+    assert!(rule.negate && rule.condition == "10.1.2.3" && rule.condition_is_valid());
+    let bare = b"HTTP/1.1 204 X\r\n\r\n";
+    assert_eq!(leave_out_rule(&service, bare, LeaveOut::ContentType), None);
 }
 
 /// "Don't intercept requests": each rule leaves out the requests like the
@@ -547,7 +655,7 @@ fn leaving_out_requests_like_a_held_one_adds_a_rule_that_does_it() {
         let shared = Shared::in_memory();
         shared.intercept.rules.lock().push(rule.clone());
         let to = webprobe_support::ext::HttpService::new(host, 8443, true);
-        intercept::rules_select(&shared, &request(host, path), &to, false)
+        intercept::rules_select(&shared, &request(host, path), &to, 8080, false)
     };
     for (like, out, kept) in [
         (

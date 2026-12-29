@@ -1105,8 +1105,17 @@ fn intercept_rule_keys(
         Kind::Url | Kind::InScope => "url",
         Kind::FileExtension => "file_extension",
         Kind::HttpMethod => "http_method",
-        Kind::AnyHeader => "any_header",
-        Kind::Body => "body",
+        Kind::AnyHeader | Kind::RequestHeader => "any_header",
+        Kind::Body | Kind::RequestBody => "body",
+        Kind::IpAddress => "ip_address",
+        Kind::Protocol => "protocol",
+        Kind::CookieName | Kind::RequestCookieName => "cookie_name",
+        Kind::CookieValue | Kind::RequestCookieValue => "cookie_value",
+        Kind::ParamName => "param_name",
+        Kind::ParamValue => "param_value",
+        Kind::ListenerPort => "listener_port",
+        Kind::MimeText | Kind::MimeMedia => "mime_type",
+        Kind::PageTitle => "page_title",
         Kind::HasParameters | Kind::WasModified | Kind::WasIntercepted => "request",
         Kind::ContentType => "content_type_header",
         Kind::StatusCode => "status_code",
@@ -1120,14 +1129,40 @@ fn intercept_rule_keys(
         (Kind::WasModified, true) => "was_not_modified",
         (Kind::WasIntercepted, false) => "was_intercepted",
         (Kind::WasIntercepted, true) => "was_not_intercepted",
-        (Kind::AnyHeader, false) if of_responses => "in_response_matches",
-        (Kind::AnyHeader, true) if of_responses => "in_response_does_not_match",
-        (Kind::AnyHeader, false) => "in_request_matches",
-        (Kind::AnyHeader, true) => "in_request_does_not_match",
+        (Kind::IpAddress, false) => "is_in_range",
+        (Kind::IpAddress, true) => "is_not_in_range",
+        (Kind::Protocol, false) => "is_http",
+        (Kind::Protocol, true) => "is_https",
+        (Kind::MimeText, false) => "is_text",
+        (Kind::MimeText, true) => "is_not_text",
+        (Kind::MimeMedia, false) => "is_media",
+        (Kind::MimeMedia, true) => "is_not_media",
+        (Kind::AnyHeader | Kind::CookieName | Kind::CookieValue, _) if of_responses => {
+            if negate {
+                "in_response_does_not_match"
+            } else {
+                "in_response_matches"
+            }
+        }
+        (
+            Kind::AnyHeader
+            | Kind::CookieName
+            | Kind::CookieValue
+            | Kind::RequestHeader
+            | Kind::RequestCookieName
+            | Kind::RequestCookieValue,
+            _,
+        ) => {
+            if negate {
+                "in_request_does_not_match"
+            } else {
+                "in_request_matches"
+            }
+        }
         (Kind::Body, false) if of_responses => "of_response_matches",
         (Kind::Body, true) if of_responses => "of_response_does_not_match",
-        (Kind::Body, false) => "of_request_matches",
-        (Kind::Body, true) => "of_request_does_not_match",
+        (Kind::Body | Kind::RequestBody, false) => "of_request_matches",
+        (Kind::Body | Kind::RequestBody, true) => "of_request_does_not_match",
         (_, false) => "matches",
         (_, true) => "does_not_match",
     };
@@ -1368,13 +1403,20 @@ fn intercept_rules_from(
         } else {
             String::new()
         };
-        out.push(InterceptRule {
+        let rule = InterceptRule {
             enabled,
             operator,
             kind,
             negate,
             condition,
-        });
+        };
+        if !rule.condition_is_valid() {
+            notes.push(format!(
+                "{section}.rules[{i}]: the condition `{}` cannot be used; it matches nothing until it is changed",
+                rule.condition
+            ));
+        }
+        out.push(rule);
     }
     out
 }
@@ -6034,12 +6076,51 @@ mod tests {
                 assert!(!rules[0].negate && rules[1].negate);
                 assert_eq!(intercept_rules_json(&rules, message == "response"), burps);
             }
-            // Of the other message: not the same rule.
+            // Of the other message: a response rule may look at the request,
+            // and that is another rule.
             let mut notes = Vec::new();
             let items = [rule("body", &format!("of_{other}_matches"))];
-            assert!(intercept_rules_from(section, &items, kinds, &mut notes).is_empty());
-            assert_eq!(notes.len(), 1);
+            let rules = intercept_rules_from(section, &items, kinds, &mut notes);
+            let found: Vec<Kind> = rules.iter().map(|r| r.kind).collect();
+            if message == "request" {
+                assert!(found.is_empty() && notes.len() == 1);
+            } else {
+                assert!(found == [Kind::RequestBody] && notes.is_empty());
+            }
         }
+    }
+
+    /// #2363: each kind is written so that it is read as itself.
+    #[test]
+    fn every_interception_rule_survives_an_export_and_an_import() {
+        use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator};
+        for (kinds, of_responses) in [(&Kind::REQUEST[..], false), (&Kind::RESPONSE[..], true)] {
+            let rules: Vec<InterceptRule> = (kinds.iter())
+                .flat_map(|&kind| [false, true].map(|negate| (kind, negate)))
+                .map(|(kind, negate)| InterceptRule {
+                    enabled: true,
+                    operator: Operator::Or,
+                    kind,
+                    negate,
+                    condition: match kind {
+                        Kind::IpAddress => "10.0.0.0/8".into(),
+                        _ if kind.takes_condition() => "x".into(),
+                        _ => String::new(),
+                    },
+                })
+                .collect();
+            let mut notes = Vec::new();
+            let items = intercept_rules_json(&rules, of_responses);
+            let again = intercept_rules_from("s", &items, kinds, &mut notes);
+            assert_eq!(again, rules);
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+        let mut notes = Vec::new();
+        let bad = json!({"boolean_operator": "and", "enabled": true, "match_condition": "here",
+            "match_relationship": "is_in_range", "match_type": "ip_address"});
+        let rules = intercept_rules_from("s", &[bad], &Kind::REQUEST, &mut notes);
+        assert_eq!(rules.len(), 1);
+        assert!(notes[0].contains("`here` cannot be used"), "{notes:?}");
     }
 
     #[test]

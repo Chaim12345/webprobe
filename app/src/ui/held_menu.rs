@@ -12,6 +12,7 @@ use MenuEntry::{Item, Separator, Sub};
 use eframe::egui::{self, Ui};
 use webprobe_core::ext_host::{HttpService, MenuContext, MenuMessage};
 use webprobe_core::net::{InterceptKind, LeaveOut};
+use webprobe_core::upstream::UpstreamKind;
 
 /// A held request's entries that Repeater's request menu has too, in the same
 /// order.
@@ -89,7 +90,7 @@ pub enum Pick {
     Rep(RepAction),
     /// "Do intercept > Response to this request", on or off.
     HoldResponse(bool),
-    /// "Don't intercept requests".
+    /// "Don't intercept requests" and "Don't intercept responses".
     LeaveOut(LeaveOut),
 }
 
@@ -100,6 +101,11 @@ pub struct Held {
     service: HttpService,
     /// The file extension of the request's path, empty for none.
     extension: String,
+    /// Where the request goes, when that is known already.
+    ip: Option<std::net::IpAddr>,
+    /// Of a held response; empty for none.
+    status: String,
+    content_type: String,
     hold_response: bool,
     collaborator: bool,
 }
@@ -120,11 +126,29 @@ impl Held {
         // The path of the text on screen: the user may have changed it.
         let words = app.icpt.text.lines().next().unwrap_or_default();
         let path = words.split(' ').nth(1).unwrap_or_default();
+        let response = matches!(item.kind, InterceptKind::Response { .. });
+        let head = &item.bytes[..item.bytes.len().min(MAX_HEAD)];
+        let parts = response.then(|| util::parse_http(head));
+        let status = |p: &util::HttpParts| {
+            let code = p.status.split_whitespace().next();
+            code.unwrap_or_default().to_string()
+        };
+        let content_type = |p: &util::HttpParts| {
+            let header = util::get_header(&p.headers, "Content-Type")?;
+            Some(header.split(';').next()?.trim().to_string())
+        };
+        // An upstream proxy looks the name up itself.
+        let direct = app.shared.upstream_for(&item.host).kind == UpstreamKind::None;
         Some(Held {
             id,
             kind: item.kind,
             service: HttpService::new(&item.host, item.port, https),
             extension: webprobe_core::intercept_rules::extension_of(path),
+            ip: direct
+                .then(|| net::resolve_ip(&app.shared, &item.host).parse().ok())
+                .flatten(),
+            status: parts.as_ref().map(status).unwrap_or_default(),
+            content_type: parts.as_ref().and_then(content_type).unwrap_or_default(),
             hold_response: item.hold_response.load(std::sync::atomic::Ordering::SeqCst),
             collaborator: !webprobe_core::tool_settings::get(&app.shared).collaborator_off,
         })
@@ -132,6 +156,10 @@ impl Held {
 
     fn is_request(&self) -> bool {
         matches!(self.kind, InterceptKind::Request { .. })
+    }
+
+    fn is_response(&self) -> bool {
+        matches!(self.kind, InterceptKind::Response { .. })
     }
 
     /// Draw the menu. `selection`: in the editor, whether text is selected;
@@ -155,9 +183,11 @@ impl Held {
         let mut pick = rows(ui, entries);
         if self.is_request() {
             pick = self.interception(ui).or(pick);
+        } else if self.is_response() {
+            pick = self.responses(ui).or(pick);
         }
         if selection.is_some() {
-            if self.is_request() {
+            if self.is_request() || self.is_response() {
                 ui.separator();
             }
             pick = rows(ui, SELECTION).or(pick);
@@ -193,6 +223,13 @@ impl Held {
                 format!("To this host ({})", self.service.host),
                 LeaveOut::Host,
             );
+            if let Some(ip) = self.ip {
+                offer(
+                    ui,
+                    format!("To this IP address ({ip})"),
+                    LeaveOut::IpAddress(ip),
+                );
+            }
             if !self.extension.is_empty() {
                 offer(
                     ui,
@@ -212,6 +249,39 @@ impl Held {
         pick
     }
 }
+
+impl Held {
+    /// Burp's "Don't intercept responses".
+    fn responses(&self, ui: &mut Ui) -> Option<Pick> {
+        let host = format!("From this host ({})", self.service.host);
+        let mut entries = vec![(host, LeaveOut::Host)];
+        if let Some(ip) = self.ip {
+            let label = format!("From this IP address ({ip})");
+            entries.push((label, LeaveOut::IpAddress(ip)));
+        }
+        if !self.status.is_empty() {
+            let label = format!("With this response code ({})", self.status);
+            entries.push((label, LeaveOut::StatusCode));
+        }
+        if !self.content_type.is_empty() {
+            let label = format!("With this content type ({})", self.content_type);
+            entries.push((label, LeaveOut::ContentType));
+        }
+        let mut pick = None;
+        ui.menu_button("Don't intercept responses", |ui| {
+            for (label, what) in entries {
+                if ui.button(label).clicked() {
+                    pick = Some(Pick::LeaveOut(what));
+                    ui.close();
+                }
+            }
+        });
+        pick
+    }
+}
+
+/// How much of a held response is read for its status and content type.
+const MAX_HEAD: usize = 64 * 1024;
 
 /// The selected held request with its edits, as an item other tools take.
 /// None when a response, a WebSocket message or nothing is held.
@@ -270,27 +340,40 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: u64, pick: Pick) {
         Pick::HoldResponse(on) => {
             net::hold_response_to(&app.shared, id, on);
         }
-        Pick::LeaveOut(what) => leave_out(app, what),
+        Pick::LeaveOut(what) => leave_out(app, id, what),
         Pick::Rep(action) => run_shared(app, ctx, action),
     }
 }
 
-fn leave_out(app: &mut App, what: LeaveOut) {
-    let Some(e) = entry(app) else { return };
-    let service = HttpService::new(&e.host, e.port, e.https);
-    let Some(rule) = net::leave_out_rule(&service, &e.req_raw, what) else {
+fn leave_out(app: &mut App, id: u64, what: LeaveOut) {
+    let Some(held) = Held::of(app, id) else {
         return;
     };
+    let Some(rule) = net::leave_out_rule(&held.service, &app.icpt.bytes(), what) else {
+        return;
+    };
+    let of = if held.is_response() {
+        "a response"
+    } else {
+        "a request"
+    };
     let text = format!(
-        "Added an interception rule: {} does not match {}. Change it in Proxy settings.",
+        "Added {of} interception rule: {} {} {}. Change it in Proxy settings.",
         rule.kind.match_type(),
+        rule.kind.relationship(true).to_lowercase(),
         rule.condition
     );
-    let mut rules = app.shared.intercept.rules.lock();
-    if !rules.contains(&rule) {
-        rules.push(rule);
+    if held.is_response() {
+        let mut rules = app.shared.intercept.response_rules.lock();
+        if !rules.rules().rules.contains(&rule) {
+            rules.update(|table| table.rules.push(rule));
+        }
+    } else {
+        let mut rules = app.shared.intercept.rules.lock();
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
     }
-    drop(rules);
     toast(Level::Success, text);
 }
 
@@ -580,5 +663,23 @@ mod tests {
         let now = app.shared.intercept.rules.lock().rules().to_vec();
         assert_eq!(now.len(), rules + 1, "added once");
         assert_eq!(now.last().unwrap().condition, "^php$");
+    }
+
+    /// #2364: the entries of a held response, and the rule each adds.
+    #[test]
+    fn a_held_response_offers_to_leave_out_others_like_it() {
+        let message = b"HTTP/1.1 302 Found\r\nContent-Type: text/html; charset=utf-8\r\n\r\nx";
+        let (mut app, ctx) = holding(message, InterceptKind::Response { https: false });
+        let held = Held::of(&app, 7).unwrap();
+        assert_eq!((&*held.status, &*held.content_type), ("302", "text/html"));
+        let before = app.shared.intercept.response_rules.lock().rules().rules;
+        for what in [LeaveOut::StatusCode, LeaveOut::StatusCode, LeaveOut::Host] {
+            run(&mut app, &ctx, 7, Pick::LeaveOut(what));
+        }
+        let now = app.shared.intercept.response_rules.lock().rules().rules;
+        let added: Vec<&str> = (now[before.len()..].iter())
+            .map(|rule| rule.condition.as_str())
+            .collect();
+        assert_eq!(added, ["^302$", "^h\\.test$"]);
     }
 }

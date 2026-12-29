@@ -1579,19 +1579,12 @@ const _: () = assert!(webprobe_codec::codec::MAX_BODY == 64 * 1024 * 1024);
 /// one too large to hold (`large`): say once per host and reason that
 /// response interception, response match-and-replace or extension response
 /// handlers did not apply to it.
-pub fn report_stream_skips(
-    shared: &Shared,
-    host: &str,
-    method: &str,
-    url: &str,
-    head: &[u8],
-    st: ReqState,
-    large: bool,
-) {
+pub fn report_stream_skips(shared: &Shared, asked: &Asked<'_>, head: &[u8], large: bool) {
+    let host = asked.host;
     let mut reasons: Vec<&'static str> = Vec::new();
     if shared.intercept.on.load(Ordering::SeqCst) {
         let rules = shared.intercept.response_rules.lock().clone();
-        if st.hold_response || rules.hold(shared, head, host, method, url, st) {
+        if asked.state.hold_response || rules.hold(shared, head, asked) {
             reasons.push("response interception");
         }
     }
@@ -1834,7 +1827,14 @@ fn receive_request<S: ProxyIo>(
     let decided = said.and_then(|ann| ann.intercept);
     let to = said.and_then(|ann| ann.service.clone()).unwrap_or(service);
     let alive = || !client_gone(stream);
-    let (req, state, target) = super::hold_request(shared, req, &to, decided, &alive);
+    let (req, state, target) = super::hold_request(
+        shared,
+        req,
+        &to,
+        listener_port(stream, shared),
+        decided,
+        &alive,
+    );
     if let Some((host, port)) = target {
         // The user has the last word, also over a handler's service.
         let (up_host, _) = upstream_target(shared, listener_port(stream, shared), &host, port);
@@ -2294,6 +2294,16 @@ pub(super) fn deliver<S: ProxyIo>(
         Some(stored) => (arrived, stored),
         None => (arrived, &req_hist[..]),
     };
+    let asked = Asked {
+        host: &host,
+        port,
+        https: use_tls,
+        listener_port: came_in_on,
+        method: &parts.method,
+        url: &url,
+        request: req_hist,
+        state: req_state,
+    };
     if let Some(done) = streamed {
         // Whether the client's connection stays: by the head it was given.
         let given = super::tool_log::response_as_http1(&done.head);
@@ -2302,15 +2312,7 @@ pub(super) fn deliver<S: ProxyIo>(
             && exchange_reusable
             && super::conn_reuse::response_headers_allow_reuse(&given)
             && stream_head_reusable(&given, &parts.method);
-        report_stream_skips(
-            shared,
-            &host,
-            &parts.method,
-            &url,
-            &done.head,
-            req_state,
-            done.large,
-        );
+        report_stream_skips(shared, &asked, &done.head, done.large);
         let status = util::parse_http(&done.head)
             .first
             .split_whitespace()
@@ -2454,18 +2456,9 @@ pub(super) fn deliver<S: ProxyIo>(
                 shared.log("Response dropped by an extension hook");
                 return true;
             }
-            let Some(resp) = intercept_response(
-                shared,
-                resp,
-                &host,
-                port,
-                use_tls,
-                &parts.method,
-                &url,
-                req_state,
-                ann.intercept,
-                &|| !client_gone(&*stream),
-            ) else {
+            let Some(resp) = intercept_response(shared, resp, &asked, ann.intercept, &|| {
+                !client_gone(&*stream)
+            }) else {
                 return true;
             };
             let status = util::parse_http(&resp)

@@ -16,6 +16,20 @@ pub struct Form {
     pub file_upload: bool,
 }
 
+/// The title of an HTML page, at most 120 characters of it.
+pub fn title_of(body: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(&body[..body.len().min(64 * 1024)]);
+    let low = text.to_ascii_lowercase();
+    let i = low.find("<title")?;
+    let start = i + low[i..].find('>')? + 1;
+    let end = start + low[start..].find("</title")?;
+    let t: String = text[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!t.is_empty()).then(|| t.chars().take(120).collect())
+}
+
 /// The form-field element a lowercase tag opens, if any.
 fn field_tag(rest: &str) -> bool {
     ["input", "select", "textarea", "button"]

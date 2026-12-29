@@ -219,18 +219,7 @@ pub fn passive(domain: &str, fetch: &Fetch<'_>) -> (BTreeSet<String>, Vec<String
     (all, notes)
 }
 
-pub(crate) fn title_of(body: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(&body[..body.len().min(64 * 1024)]);
-    let low = text.to_ascii_lowercase();
-    let i = low.find("<title")?;
-    let start = i + low[i..].find('>')? + 1;
-    let end = start + low[start..].find("</title")?;
-    let t: String = text[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!t.is_empty()).then(|| t.chars().take(120).collect())
-}
+pub(crate) use webprobe_support::html_forms::title_of;
 
 fn status_of(resp: &[u8]) -> u16 {
     let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
