@@ -24,6 +24,9 @@ const LATE_MS: u64 = 600;
 /// Below this the next look is longer by four characters, else by two.
 const QUICK_MS: u64 = 30;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// So many late answers that turn out not to come from a pattern end the
+/// test: the value is slow for another reason, and each look costs as much.
+const UNCLEAR_AT_MOST: usize = 3;
 
 /// A confirmed slow pattern.
 pub struct RedosHit<E> {
@@ -42,27 +45,59 @@ fn run_of(fill: char, n: usize) -> String {
     s
 }
 
-/// The first length from `n` on whose answer is late, with looks that go
-/// beside the scan's other requests.
-fn late_length<S: TimedSend>(
-    s: &mut S,
-    fill: char,
-    mut n: usize,
-    baseline_ms: u64,
-) -> Outcome<usize> {
-    while n <= LONGEST {
+/// What the looks at a growing run came to.
+enum Looks {
+    /// The first length whose answer is late.
+    Late(usize),
+    NoneLate,
+    /// An answer did not come at all, and no shorter run is just late.
+    NoAnswer,
+    Stopped,
+}
+
+/// Looks from length `n` on, beside the scan's other requests. When a run gets
+/// no answer, the lengths skipped before it are tried one by one: a steep
+/// pattern goes from quick to endless in a few characters. Nothing longer is
+/// sent then.
+fn late_length<S: TimedSend>(s: &mut S, fill: char, mut n: usize, baseline_ms: u64) -> Looks {
+    let mut longest = LONGEST;
+    let mut step = 1;
+    let mut unanswered = false;
+    while n <= longest {
         let took = Cell::new(0);
+        let timed_out = Cell::new(false);
         let late = |p: &Probe| {
             took.set(p.elapsed_ms.saturating_sub(baseline_ms));
+            timed_out.set(p.timed_out);
             p.timed_out || took.get() >= LATE_MS
         };
         match s.may_delay(&run_of(fill, n), TIMEOUT, &late) {
-            None => return Outcome::Stopped,
-            Some(true) => return Outcome::Hit(n),
-            Some(false) => n += if took.get() < QUICK_MS { 4 } else { 2 },
+            None => return Looks::Stopped,
+            Some(true) if timed_out.get() => {
+                if unanswered {
+                    return Looks::NoAnswer;
+                }
+                unanswered = true;
+                longest = n - 1;
+                n = n + 1 - step;
+                step = 1;
+            }
+            Some(true) => return Looks::Late(n),
+            Some(false) => {
+                step = match took.get() {
+                    _ if unanswered => 1,
+                    ms if ms < QUICK_MS => 4,
+                    _ => 2,
+                };
+                n += step;
+            }
         }
     }
-    Outcome::Miss
+    if unanswered {
+        Looks::NoAnswer
+    } else {
+        Looks::NoneLate
+    }
 }
 
 /// Whether four characters less take a small part of the time and one more
@@ -109,13 +144,15 @@ pub fn run_redos_check<S: TimedSend>(
     baseline_ms: u64,
     repeats: usize,
 ) -> Outcome<RedosHit<S::Evidence>> {
+    let mut unclear = 0;
     for &fill in FILLS {
         let mut from = SHORTEST;
         loop {
             let n = match late_length(s, fill, from, baseline_ms) {
-                Outcome::Hit(n) => n,
-                Outcome::Miss => break,
-                Outcome::Stopped => return Outcome::Stopped,
+                Looks::Late(n) => n,
+                Looks::NoneLate => break,
+                Looks::NoAnswer => return Outcome::Miss,
+                Looks::Stopped => return Outcome::Stopped,
             };
             let reference_ms = match s.reference(baseline_ms, TIMEOUT) {
                 Outcome::Hit(ms) => ms,
@@ -136,7 +173,12 @@ pub fn run_redos_check<S: TimedSend>(
             if let Some(hit) = hit {
                 return Outcome::Hit(hit);
             }
-            // Late for another reason, such as a busy server: go on.
+            // Late for another reason, such as a busy server: go on, but not
+            // for long.
+            unclear += 1;
+            if unclear >= UNCLEAR_AT_MOST {
+                return Outcome::Miss;
+            }
             from = n + 2;
         }
     }
@@ -235,5 +277,27 @@ mod tests {
         assert!(check(|_| 3000).0.is_none());
         assert!(check(|p| if p.len() > 24 { 2000 } else { 5 }).0.is_none());
         assert!(check(|p| 40 * p.len() as u64).0.is_none());
+    }
+
+    #[test]
+    fn a_value_that_is_slow_anyway_is_left_soon() {
+        // Always slow, never answered, and not answered from some length on.
+        let (hit, log) = check(|_| 3000);
+        assert!(hit.is_none() && log.len() <= 9, "{log:?}");
+        let (hit, log) = check(|_| 60_000);
+        assert!(hit.is_none() && log.len() == 1, "{log:?}");
+        let (hit, log) = check(|p| if p.len() > 24 { 60_000 } else { 5 });
+        assert!(hit.is_none(), "{log:?}");
+        let unanswered = log.iter().filter(|(_, ms)| *ms > 30_000);
+        assert!(unanswered.count() <= 2, "{log:?}");
+    }
+
+    #[test]
+    fn a_steep_pattern_is_found_from_the_lengths_that_were_skipped() {
+        // 20 ms for 16 characters, and eight times as long for each more.
+        let (hit, log) = check(|p| slow(p, '1', 8.0, 8f64.powi(16) / 20.0));
+        assert!(hit.is_some(), "{log:?}");
+        let longest = log.iter().map(|(p, _)| p.len()).max();
+        assert_eq!(longest, Some(21), "{log:?}");
     }
 }
