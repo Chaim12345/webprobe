@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::net::{self, Shared, UpstreamConn};
 
 pub(crate) use crate::group_exchange::{
-    ConnectError, finish_item, hooked, open_conn, unknown_host,
+    ConnectError, finish_item, open_conn, prepare, unknown_host,
 };
 pub use crate::group_exchange::{GroupItem, GroupResult, SequenceEnd};
 
@@ -445,15 +445,19 @@ pub fn run_sequence(
             return SequenceEnd::Cancelled(n);
         }
         let t0 = std::time::Instant::now();
-        let (req, hook, prepared) = match hooked(shared, item) {
-            Ok((r, h)) => (r, h, Ok(())),
-            Err(e) => (item.request.clone(), None, Err(e)),
-        };
-        let outcome = prepared.and_then(|()| {
-            if item.http2 && item.https && !single_connection {
-                return h2_exchange(shared, item, &req);
+        let ready = match prepare(shared, item) {
+            Ok(ready) => ready,
+            Err(mut not_sent) => {
+                not_sent.elapsed = t0.elapsed();
+                on_item(n, *not_sent);
+                continue;
             }
-            let wire = http1_wire(shared, item, &req);
+        };
+        let outcome = (|| {
+            if item.http2 && item.https && !single_connection {
+                return h2_exchange(shared, item, ready.request());
+            }
+            let wire = http1_wire(shared, item, ready.request());
             if single_connection {
                 exchange_single(&mut conn, shared, item, &wire)
             } else {
@@ -467,9 +471,9 @@ pub fn run_sequence(
                 )?;
                 net::exchange(&mut c, &wire, None).map(|(r, _, _)| r)
             }
-        });
+        })();
         let unknown = outcome.as_ref().err().is_some_and(|e| unknown_host(e));
-        let mut r = finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
+        let mut r = finish_item(shared, item, ready, outcome.map(|r| (r, None)));
         r.elapsed = t0.elapsed();
         on_item(n, r);
         if unknown {
@@ -508,17 +512,19 @@ pub fn run_parallel(
             s.spawn(move || {
                 let _tool = net::tool_scope("Repeater");
                 let t0 = std::time::Instant::now();
-                let (req, hook, prepared) = match hooked(shared, item) {
-                    Ok((r, h)) => (r, h, Ok(())),
-                    Err(e) => (item.request.clone(), None, Err(e)),
+                let ready = match prepare(shared, item) {
+                    Ok(ready) => ready,
+                    Err(mut not_sent) => {
+                        // The others wait for everyone.
+                        gate.wait();
+                        not_sent.elapsed = t0.elapsed();
+                        on_item.lock()(n, *not_sent);
+                        return;
+                    }
                 };
                 let outcome = (|| -> Result<Vec<u8>, String> {
-                    if let Err(e) = prepared {
-                        gate.wait();
-                        return Err(e);
-                    }
-                    let wire = http1_wire(shared, item, &req);
-                    if req.is_empty() {
+                    let wire = http1_wire(shared, item, ready.request());
+                    if ready.request().is_empty() {
                         // Like the connect/write failures below: arrive at
                         // the barrier before bailing, or the other senders
                         // wait on a barrier that can never release.
@@ -568,7 +574,7 @@ pub fn run_parallel(
                     done.push(n);
                     done.len()
                 };
-                let mut r = finish_item(shared, item, &req, outcome.map(|resp| (resp, None)), hook);
+                let mut r = finish_item(shared, item, ready, outcome.map(|resp| (resp, None)));
                 r.arrival = Some((at, n_items));
                 r.elapsed = t0.elapsed();
                 on_item.lock()(n, r);
