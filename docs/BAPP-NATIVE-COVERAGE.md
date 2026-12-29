@@ -358,7 +358,19 @@ editor, and attacks them.
   `graphql_operations` (`api_client/src/graphql/attacks.rs`; tests
   `one_operation_is_written_once_for_each_value_under_an_alias`,
   `the_cycles_of_a_schema_are_each_listed_once_shortest_first`).
-- **Missing:** InQL's points-of-interest report, and a query built to follow a cycle.
+- **Added (#1752):** a query that follows a cycle: in the operations window under "Type
+  cycles", pick one, say how many times round, "Build in Repeater"; or `graphql_build_request`
+  with `cycle`. It starts at the Query field that reaches the cycle soonest, is nested 400
+  levels at most, and is never sent by itself (`Schema::cycle_query`; tests
+  `a_query_follows_a_cycle_as_often_as_asked`,
+  `a_cycle_query_gives_what_must_be_given_and_goes_through_a_union`, `a_cycle_query_has_its_limits`).
+- **Added (#1752):** points of interest: the types, fields and arguments whose names point at
+  credentials, tokens, roles, personal data, files, addresses, debug switches or deletes, under
+  "Names worth a look" in the operations window and as `points_of_interest` of
+  `graphql_operations`. By name only (`Schema::points_of_interest`; test
+  `names_that_are_worth_a_look_are_listed_by_what_they_point_at`). These tests were run.
+- **Missing:** InQL's own list of words was not read, so what it marks and WebProbe does not is
+  not known.
 
 ### 15. Auth Analyzer: partly
 

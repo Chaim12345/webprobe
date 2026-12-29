@@ -321,3 +321,146 @@ fn the_copies_variables_never_take_the_name_of_another_argument() {
         declared.len()
     );
 }
+
+/// The document is written out by hand: the way from Query to the cycle,
+/// the cycle twice, `__typename` at the bottom.
+#[test]
+fn a_query_follows_a_cycle_as_often_as_asked() {
+    let shop = shop();
+    let cycles = shop.cycles();
+    let friends = &cycles.found[0];
+    assert_eq!(friends.to_string(), "User.friends > User");
+    let built = shop.cycle_query(friends, 3).unwrap();
+    assert_eq!(
+        built.query,
+        "query User_cycle {\n  me {\n    friends {\n      friends {\n        friends {\n          __typename\n        }\n      }\n    }\n  }\n}"
+    );
+    assert_eq!(built.variables, json!({}));
+    assert_eq!(
+        (built.kind, built.name.as_str()),
+        (OperationKind::Query, "User_cycle")
+    );
+
+    // A cycle of two types, entered where the Query type reaches it first:
+    // at User, though the cycle is written from Post.
+    let posts = &cycles.found[2];
+    assert_eq!(posts.to_string(), "Post.author > User.posts > Post");
+    let built = shop.cycle_query(posts, 2).unwrap();
+    assert_eq!(
+        built.query,
+        "query User_cycle {\n  me {\n    posts {\n      author {\n        posts {\n          author {\n            __typename\n          }\n        }\n      }\n    }\n  }\n}"
+    );
+}
+
+#[test]
+fn a_cycle_query_gives_what_must_be_given_and_goes_through_a_union() {
+    // The only way in needs an argument, and the cycle passes a union and
+    // a field with an argument of its own.
+    let schema = Schema::from_sdl(
+        b"type Query { node(id: ID!, lang: String): Node } union Node = Folder | File \
+          type Folder { children(first: Int!, after: String): [Node!]! } type File { name: String }",
+    )
+    .unwrap();
+    let cycles = schema.cycles();
+    assert_eq!(
+        cycles.found[0].to_string(),
+        "Folder.children > Node ... on Folder"
+    );
+    let built = schema.cycle_query(&cycles.found[0], 2).unwrap();
+    assert_eq!(
+        built.query,
+        "query Node_cycle($id: ID!, $first: Int!) {\n  node(id: $id) {\n    ... on Folder {\n      children(first: $first) {\n        ... on Folder {\n          children(first: $first) {\n            __typename\n          }\n        }\n      }\n    }\n  }\n}"
+    );
+    assert_eq!(built.variables, json!({"id": "1", "first": 1}));
+    // The braces close.
+    assert_eq!(
+        built.query.matches('{').count(),
+        built.query.matches('}').count()
+    );
+}
+
+#[test]
+fn a_cycle_query_has_its_limits() {
+    let shop = shop();
+    let cycles = shop.cycles();
+    let friends = &cycles.found[0];
+    // No rounds is one round; a million stops at the deepest nesting.
+    assert_eq!(
+        shop.cycle_query(friends, 0)
+            .unwrap()
+            .query
+            .matches("friends")
+            .count(),
+        1
+    );
+    let deep = shop.cycle_query(friends, 1_000_000).unwrap();
+    assert_eq!(deep.query.matches("friends").count(), MAX_CYCLE_DEPTH - 1);
+    // A cycle no query reaches cannot be followed.
+    let island =
+        Schema::from_sdl(b"type Query { n: Int } type A { b: B } type B { a: A }").unwrap();
+    let cycles = island.cycles();
+    assert_eq!(cycles.found.len(), 1);
+    assert_eq!(
+        island.cycle_query(&cycles.found[0], 3),
+        Err(GraphqlError::CycleUnreachable("A.b > B.a > A".into()))
+    );
+    assert_eq!(
+        shop.cycle_query(&Cycle(Vec::new()), 3)
+            .map(|b| b.query)
+            .ok(),
+        None
+    );
+}
+
+#[test]
+fn names_that_are_worth_a_look_are_listed_by_what_they_point_at() {
+    let schema = Schema::from_sdl(
+        b"type Query { me: User  userByEmail(email: String!): User  exportFile(path: String!): String  monkey: Int  tests: Int } \
+          type Mutation { resetPassword(token: String!, new_password: String!): Boolean  deleteUser(id: ID!): Boolean  setWebhook(url: String!): Boolean } \
+          type User { id: ID!  name: String  passwordHash: String  isAdmin: Boolean  apiKeys: [String!]  keyboard: String } \
+          type AdminPanel { debug: Boolean } \
+          input Login { user: String!  pwd: String! }",
+    )
+    .unwrap();
+    let (found, more) = schema.points_of_interest();
+    assert!(!more);
+    let got: Vec<String> = found
+        .iter()
+        .map(|p| format!("{}: {}", p.category, p.place))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "Addresses the server may call: Mutation.setWebhook",
+            "Addresses the server may call: Mutation.setWebhook(url)",
+            "Credentials: Login.pwd",
+            "Credentials: Mutation.resetPassword",
+            "Credentials: Mutation.resetPassword(new_password)",
+            "Credentials: User.passwordHash",
+            "Debug and internals: AdminPanel.debug",
+            "Debug and internals: Query.tests",
+            "Deletes and resets: Mutation.deleteUser",
+            "Files and paths: Query.exportFile",
+            "Files and paths: Query.exportFile(path)",
+            "Personal data: Query.userByEmail",
+            "Personal data: Query.userByEmail(email)",
+            "Roles and access: AdminPanel",
+            "Roles and access: User.isAdmin",
+            "Tokens and keys: Mutation.resetPassword(token)",
+            "Tokens and keys: User.apiKeys",
+        ]
+    );
+    // A word inside another word is not a find.
+    assert!(
+        !got.iter()
+            .any(|g| g.contains("monkey") || g.contains("keyboard"))
+    );
+    assert_eq!(
+        words_of("resetAPIToken2Fast_now"),
+        ["reset", "apitoken2", "fast", "now"]
+    );
+    // A schema with nothing of the kind has an empty list.
+    let plain =
+        Schema::from_sdl(b"type Query { books: [Book] } type Book { title: String }").unwrap();
+    assert_eq!(plain.points_of_interest(), (Vec::new(), false));
+}
