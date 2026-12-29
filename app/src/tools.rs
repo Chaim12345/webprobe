@@ -4359,6 +4359,8 @@ mod save_restore_tests {
         app.log.filter.tool = Some("Repeater".into());
         app.log.filter.status_class = Some(4);
         app.log.filter.mime = "json".into();
+        app.log.filter.ticks.in_scope_only = true;
+        app.log.filter.ticks.only_notes = true;
         app.log.store.lock().on = false;
         app.target.site_filter.text = "shop".into();
         app.target.site_filter.in_scope_only = true;
@@ -4411,6 +4413,7 @@ mod save_restore_tests {
         assert_eq!(fresh.log.filter.tool.as_deref(), Some("Repeater"));
         assert_eq!(fresh.log.filter.status_class, Some(4));
         assert_eq!(fresh.log.filter.mime, "json");
+        assert_eq!(fresh.log.filter.ticks, app.log.filter.ticks);
         assert!(!fresh.log.store.lock().on, "Logging on is part of that bar");
         assert_eq!(fresh.target.site_filter.text, "shop");
         assert!(
