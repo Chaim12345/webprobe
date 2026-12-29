@@ -731,6 +731,42 @@ fn active_jwt_attacks_a_bearer_token_in_a_query_parameter() {
     );
 }
 
+/// The token that a session rule puts into each request is tried like one
+/// that was there from the start.
+#[test]
+fn active_jwt_attacks_a_token_that_a_session_rule_adds() {
+    crate::test_checks();
+    let audit = |app: App| {
+        let (port, _) = responder(app);
+        let shared = Shared::in_memory();
+        let rule = crate::net::SessionRule {
+            action: "set header".into(),
+            value: format!("Authorization: Bearer {}", app_token()),
+            tools: vec!["Scanner".into()],
+            ..crate::net::SessionRule::new()
+        };
+        shared.session.rules.lock().push(rule);
+        for (id, _, _) in crate::scan::check_catalogue() {
+            if id != "active.jwt" {
+                let config = crate::scan_config::shared_config(&shared);
+                config.lock().disabled_checks.insert(id.to_string());
+            }
+        }
+        let mut e = entry("", OK_RESP);
+        e.host = "127.0.0.1".into();
+        e.port = port;
+        e.path = "/me".into();
+        e.req_raw = format!("GET /me HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            .into_bytes()
+            .into();
+        crate::scan::audit_requests(&shared, vec![e]);
+        let issues = shared.issues.lock().clone();
+        jwt_issue_names(&issues)
+    };
+    assert_eq!(audit(App::AcceptsNone), ["JWT none algorithm supported"]);
+    assert!(audit(App::Proper).is_empty());
+}
+
 #[test]
 fn active_jwt_attacks_a_bearer_token_in_an_x_header() {
     webprobe_active_checks::register();

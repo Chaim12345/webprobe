@@ -2582,6 +2582,7 @@ fn audit_items(
         if session.is_some() {
             crate::crawl_login::refresh(shared, &mut e);
         }
+        crate::net::show_rule_token(shared, &mut e);
         // #2224: a form's one-time token is renewed as the audit goes.
         let _tokens = crate::form_tokens::learn(shared, &mut e);
         let again = e.clone();
