@@ -862,7 +862,11 @@ fn url_pairs(content: &str) -> Vec<(&str, &str, usize)> {
 /// Zuq.ZP's content type: XML, JSON, else URL-encoded per Zi5p).
 fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
     let content = node.nested_content();
-    if node.parent.is_none() && node.name.eq_ignore_ascii_case("query") {
+    // A `query` parameter, or the whole body of an `application/graphql`
+    // request: the one body that is a base point.
+    if node.parent.is_none()
+        && (node.name.eq_ignore_ascii_case("query") || node.kind == IpKind::EntireBody)
+    {
         let args = graphql_value_args(&content, array_limit);
         if !args.is_empty() {
             return args
@@ -1026,6 +1030,16 @@ fn build_points(req: &str, parts: &util::HttpParts, sink: &mut Sink) {
     if matches!(kind, BodyKind::Json | BodyKind::Xml)
         && !sink.offer(InsertionPoint::new(IpKind::EntireBody, "", body))
     {
+        return;
+    }
+    // #1752: a GraphQL document sent as the whole body. The body is a base
+    // point, so that the values in the document become points inside it;
+    // it is not read as a form, whatever `=` a default value puts in it.
+    let media = ct_raw.split(';').next().unwrap_or("").trim();
+    let graphql_body =
+        media.eq_ignore_ascii_case("application/graphql") && starts_like_graphql(body);
+    let kind = if graphql_body { BodyKind::None } else { kind };
+    if graphql_body && !sink.offer_base(InsertionPoint::new(IpKind::EntireBody, "", body)) {
         return;
     }
     let query = parts.path.split('?').nth(1).unwrap_or("");
@@ -2733,6 +2747,79 @@ mod tests {
         assert_eq!(
             query_after(&req, "ids", "2", "'"),
             "query{find(tags:[\"a\",\"b\"],ids:[1, \"'\"],grid:[[7]],by:[{k:\"v\",n:4}]){id}}"
+        );
+    }
+
+    /// #1752 (GraphQL Raider): a query that is the whole body, with
+    /// `Content-Type: application/graphql`, had no point inside it.
+    #[test]
+    fn a_query_sent_as_the_whole_body_has_its_points() {
+        let post = |ct: &str, body: &str| {
+            format!(
+                "POST /gql HTTP/1.1\r\nHost: h\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let doc = "query Q($n: Int = 3) { book(title: \"seed\", id: 5, tags: [\"a\"]) { title } }";
+        let req = post("application/graphql; charset=utf-8", doc);
+        assert_eq!(
+            graphql_points(&req),
+            [
+                ("title".to_string(), "seed".to_string(), false),
+                ("id".to_string(), "5".to_string(), true),
+                ("tags".to_string(), "a".to_string(), false),
+            ]
+        );
+        let pts = audit_points(&req, &ScanConfig::default());
+        let title = pts.iter().find(|p| p.name == "title").unwrap();
+        assert_eq!(
+            title.describe(),
+            "value of the title GraphQL argument within the request body"
+        );
+        // The `=` of the default value does not make a form of the body.
+        assert!(
+            !pts.iter().any(|p| matches!(p.kind, IpKind::Body)),
+            "{pts:?}"
+        );
+        assert!(
+            !pts.iter()
+                .any(|p| matches!(p.kind, IpKind::ParamName(NameSite::Body)))
+        );
+        // The payload goes in, the rest of the body stays, the length follows.
+        let body_after = |name: &str, payload: &str| {
+            let point = pts.iter().find(|p| p.name == name).unwrap();
+            let out = inject_payload(&req, point, payload);
+            let body = out[out.find("\r\n\r\n").unwrap() + 4..].to_string();
+            assert!(
+                out.contains(&format!("Content-Length: {}", body.len())),
+                "{out}"
+            );
+            assert!(out.contains("Content-Type: application/graphql; charset=utf-8"));
+            body
+        };
+        assert_eq!(body_after("title", "a\"b"), doc.replace("seed", "a\\\"b"));
+        assert_eq!(body_after("id", "x'"), doc.replace("id: 5", "id: \"x'\""));
+        assert_eq!(body_after("id", "6"), doc.replace("id: 5", "id: 6"));
+        // The whole body is a point too.
+        assert!(pts.iter().any(|p| p.kind == IpKind::EntireBody));
+        // Another content type, or a body that is no document: as before.
+        let plain = audit_points(&post("text/plain", doc), &ScanConfig::default());
+        assert!(
+            !plain
+                .iter()
+                .any(|p| matches!(p.kind, IpKind::GraphqlArg { .. }))
+        );
+        let odd = post("application/graphql", "a=1&b=2");
+        assert!(graphql_points(&odd).is_empty());
+        assert!(
+            audit_points(&odd, &ScanConfig::default())
+                .iter()
+                .any(|p| matches!(p.kind, IpKind::Body))
+        );
+        // A JSON body's `query` is found as it was.
+        assert_eq!(
+            graphql_points(&graphql_post("query{user(id:5){name}}")).len(),
+            1
         );
     }
 

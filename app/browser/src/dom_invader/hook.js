@@ -47,6 +47,17 @@
   // that runs right after this one and names the address in an event. The
   // event's name is in no place a page can read, so a page cannot send it.
   var here = withoutFragment(location.href);
+  // An empty frame has no address of its own. What is in it was written by
+  // the document that holds it, so it is watched when that document is. The
+  // holder's address can only be read by a frame of the same site.
+  try {
+    var around = window;
+    for (var depth = 0; depth < 8 && (here === "about:blank" || here === "about:srcdoc"); depth++) {
+      if (around.parent === around) { break; }
+      around = around.parent;
+      here = withoutFragment(around.location.href);
+    }
+  } catch (e) { here = ""; }
   var started = false;
   try {
     apply(listen, window, ["%SIGNAL%", function (event) {
@@ -539,6 +550,17 @@
       for (var f = 0; f < first.length; f++) { rootKnown[first[f]] = 1; }
       var again = [0, 300, 1500];
       for (var t = 0; t < again.length; t++) { apply(realTimeout, window, [polluted, again[t]]); }
+      // Later, a page writes there when something happens to it: the user
+      // does something, or a message comes. One look shortly after such an
+      // event, however many come together; nothing runs while a page rests.
+      var waiting = false;
+      var soon = function () {
+        if (waiting) { return; }
+        waiting = true;
+        apply(realTimeout, window, [function () { waiting = false; polluted(); }, 50]);
+      };
+      var stirs = ["click", "submit", "change", "keyup", "message"];
+      for (var e = 0; e < stirs.length; e++) { apply(listen, window, [stirs[e], soon, true]); }
     } catch (e) {}
 
     look();

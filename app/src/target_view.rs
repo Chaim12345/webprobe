@@ -49,6 +49,8 @@ pub struct TargetView {
     pub node: Option<(String, String)>,
     /// Selected site map row as (is_crawl, id).
     pub entry: Option<(bool, u64)>,
+    /// What was found under the node but never requested.
+    pub links: crate::site_links::LinkList,
     /// #1335: the Contents table's multi-row selection (Ctrl and Shift
     /// click), keyed by `site_rows::site_key`; the row menu's commands act on it.
     pub site_multi: table::MultiSelect,
@@ -89,6 +91,7 @@ impl TargetView {
             self.window = Some(Default::default());
         }
         self.note_edit = None;
+        self.links = Default::default();
         self.authz = Default::default();
     }
 
@@ -116,6 +119,7 @@ pub struct SiteWindow {
     pub filter: String,
     pub table: table::TableState,
     pub entry: Option<(bool, u64)>,
+    pub links: crate::site_links::LinkList,
     pub multi: table::MultiSelect,
     /// The selected node's rows, and those being made for a long history.
     pub rows: Arc<site_rows::SiteRows>,
@@ -156,6 +160,7 @@ impl Default for SiteWindow {
             filter: String::new(),
             table: table::TableState::sorted(),
             entry: None,
+            links: Default::default(),
             multi: table::MultiSelect::default(),
             rows: Default::default(),
             rows_build: Default::default(),
@@ -198,6 +203,7 @@ impl Default for TargetView {
             view: 0,
             node: None,
             entry: None,
+            links: Default::default(),
             site_multi: table::MultiSelect::default(),
             host_sel: None,
             hosts: Vec::new(),

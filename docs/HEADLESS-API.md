@@ -1467,7 +1467,18 @@ webprobe-headless tool graphql_operations '{"path": "schema.graphql"}'
 `graphql_operations` also lists the cycles among the schema's types
 (`User.posts > Post.author > User`), shortest first, at most 200 of at most
 eight steps; `more_cycles` says that there are others. A query can follow a
-cycle as deep as the server lets it.
+cycle as deep as the server lets it: `graphql_build_request` with
+`"cycle": {"index": 0, "rounds": 5}` builds that query for the cycle at that
+place in the list. It starts at the field of the Query type that reaches the
+cycle soonest, gives each argument that must be given a variable with a
+placeholder value, and is nested 400 levels at most. It is returned, never
+sent, and cannot be saved as a scan.
+
+`graphql_operations` lists `points_of_interest` too: the types, fields and
+arguments whose names point at credentials, tokens and keys, roles, personal
+data, files, addresses the server may call, debug switches, or deletes, each
+with its `kind` and `place` (`Mutation.resetPassword(token)`), 500 at most.
+They are found by name only; a name proves nothing about what is behind it.
 
 `graphql_build_request` with `alias_batch` builds one request that holds one
 query or mutation many times under aliases, each with another value for one

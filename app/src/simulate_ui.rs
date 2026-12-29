@@ -207,6 +207,10 @@ fn plan_text(ui: &mut Ui, plan: &Plan) {
         ),
         (out.no_parameter, "without a parameter"),
         (out.repeated, "the same as another"),
+        (
+            out.over_limit,
+            "more different requests than a run picks from",
+        ),
         (out.unreadable, "not readable as a request"),
     ] {
         if n > 0 {

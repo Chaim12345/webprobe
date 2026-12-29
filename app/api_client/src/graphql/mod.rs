@@ -54,6 +54,8 @@ pub enum GraphqlError {
     NoArgument { operation: String, argument: String },
     #[error("\"{value}\" is not a value of type {type_text}")]
     BatchValue { value: String, type_text: String },
+    #[error("no field of the Query type leads to {0}: a query cannot follow this cycle")]
+    CycleUnreachable(String),
     #[error("an alias batch needs at least one value")]
     BatchEmpty,
     #[error("a subscription cannot be batched under aliases: it has one field")]

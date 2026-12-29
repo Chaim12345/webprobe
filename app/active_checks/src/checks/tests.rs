@@ -396,15 +396,16 @@ fn registry_order_is_pinned() {
     assert_eq!(
         STORED_CHECKS.iter().map(|c| c.id()).collect::<Vec<_>>(),
         [
-            "active.xss-stored",
             "active.link-manipulation-stored",
             "active.css-injection-stored",
             "active.client-side-hpp-stored",
             "active.form-action-hijacking-stored",
             "active.open-redirection-stored",
+            "active.xss-stored",
             "active.sql-injection-second-order",
             "active.suspicious-input-transformation-stored",
-            "active.static-js-stored"
+            "active.static-js-stored",
+            "active.server-side-template-injection-stored",
         ]
     );
     let requests: Vec<(&str, Scope, Option<&str>)> = REQUEST_CHECKS

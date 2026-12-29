@@ -24,8 +24,14 @@ This installs the libraries the window needs too. On other distributions with gl
 
 ## Windows, x86-64
 
-Unpack the `.zip` and start `webprobe.exe`. The programs are not signed with a certificate, so Windows may show
-"Windows protected your PC". Check the SHA-256 first, then choose More info > Run anyway.
+Run `webprobe-*-setup.exe`. It installs for your user, without an administrator, in
+`%LOCALAPPDATA%\Programs\WebProbe`, and adds WebProbe to the Start menu and to Settings > Apps, where it can be
+uninstalled. `/S` installs without questions, and `/D=C:\some\folder` as the last argument installs elsewhere.
+
+To install nothing, unpack the `.zip` instead and start `webprobe.exe`.
+
+The programs are not signed with a certificate, so Windows may show "Windows protected your PC". Check the SHA-256
+first, then choose More info > Run anyway.
 
 `webprobe.exe` opens no console window. Started from a terminal it still writes `--version`, `--help` and errors in
 its command line there, but the terminal does not wait for it: the text can come after the next prompt. Once the
@@ -38,7 +44,7 @@ The window needs OpenGL 2.1 or newer. A remote desktop or a virtual machine with
 
 ## macOS 11 and newer, Apple silicon and Intel
 
-Unpack the `.zip` and move `WebProbe.app` to Applications. It is not signed by a registered developer, so macOS
+Open the `.dmg` and drag `WebProbe.app` to Applications. It is not signed by a registered developer, so macOS
 refuses the first start. Check the SHA-256 first, then try to open the app once and choose System Settings > Privacy &
 Security > Open Anyway.
 
@@ -52,7 +58,7 @@ runtime for Java extensions when the machine has none.
 
 ## Updating
 
-Help > Check for updates says whether there is a newer release. Install it over the old one. Projects and settings
-are kept outside the program's folder.
+Help > Check for updates says whether there is a newer release. Close WebProbe and install it over the old one.
+Projects and settings are kept outside the program's folder, also when you uninstall.
 
 The licences of the components are in `THIRD-PARTY-LICENSES.txt`.

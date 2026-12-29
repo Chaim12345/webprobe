@@ -128,6 +128,22 @@ fn family(sink: &str) -> &'static str {
         .map_or("", |(_, name)| name)
 }
 
+/// The newest item of the history for the address of `plain`: the request
+/// the browser itself sent for the document, with its cookies and headers,
+/// and the response it got. None when the history has no such item (it was
+/// cleared, or the document came from the browser's cache).
+fn browsers_request(shared: &Shared, plain: &HistEntry) -> Option<HistEntry> {
+    let newest = (shared.history.shot().rows())
+        .filter(|row| {
+            (row.port, row.https) == (plain.port, plain.https)
+                && row.host().eq_ignore_ascii_case(&plain.host)
+                && row.path() == plain.path
+        })
+        .map(|row| row.id)
+        .last()?;
+    shared.history.get(newest)
+}
+
 /// A GET request for `url`, as a history item the "send to" commands take.
 /// None for an address that is not http or https.
 fn request_for(url: &str) -> Option<HistEntry> {
@@ -635,6 +651,12 @@ impl View {
             if send.clicked() {
                 invader::resend(shared, message.key, data, message.kind, origin);
             }
+            let tip = "Put the canary at the end of the text, or of every text value of the JSON, to see which parts of a message reach a sink. Nothing is sent until \"Send again\" is pressed.";
+            let marked = ui.add_enabled(can, egui::Button::new("Add the canary"));
+            if marked.on_hover_text(tip).clicked() {
+                let canary = invader::settings(shared).canary;
+                *data = with_canary(data, message.kind, &canary);
+            }
             let notice = invader::resend_notice(shared);
             if !notice.is_empty() {
                 ui.label(RichText::new(notice).size(12.5).color(theme::warn()));
@@ -714,6 +736,51 @@ impl View {
     }
 }
 
+/// `data` with the canary at the end of each text in it: of the whole text,
+/// or of every text value of JSON, however deep. Names of JSON members and
+/// values that are not text stay, and so does a text that has the canary
+/// already. JSON that cannot be read is returned as it is.
+fn with_canary(data: &str, kind: DataKind, canary: &str) -> String {
+    match kind {
+        DataKind::Text if data.contains(canary) => data.to_string(),
+        DataKind::Text => format!("{data}{canary}"),
+        DataKind::Json if serde_json::from_str::<serde_json::Value>(data).is_ok() => {
+            json_with_canary(data, canary)
+        }
+        _ => data.to_string(),
+    }
+}
+
+/// [`with_canary`] for JSON that reads: the text is kept as it is written,
+/// with its order and spacing, and only the text values get longer.
+fn json_with_canary(json: &str, canary: &str) -> String {
+    let mut out = String::with_capacity(json.len() + 64);
+    let mut rest = json;
+    while let Some(start) = rest.find('"') {
+        // The end of this text: the next quote that is not escaped.
+        let mut end = start + 1;
+        let bytes = rest.as_bytes();
+        while end < bytes.len() && bytes[end] != b'"' {
+            end += if bytes[end] == b'\\' { 2 } else { 1 };
+        }
+        let end = end.min(rest.len());
+        let after = rest[(end + 1).min(rest.len())..].trim_start();
+        // A text before a colon is the name of a member.
+        let value = !after.starts_with(':');
+        out.push_str(&rest[..end]);
+        if value && !rest[start..end].contains(canary) {
+            out.push_str(canary);
+        }
+        rest = &rest[end..];
+        if let Some(closed) = rest.strip_prefix('"') {
+            out.push('"');
+            rest = closed;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Which parts of `message` the page's handlers read, and the colour that
 /// says whether that is a warning.
 fn read_text(message: &Message) -> (String, egui::Color32) {
@@ -775,7 +842,7 @@ fn detail(finding: &Finding, canary: &str, ui: &mut Ui) -> Option<Click> {
         ui.label(dim(clock(finding.at_ms)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.menu_button("Send to", |ui| {
-                let tip = "A GET request for the document's address, without the browser's cookies";
+                let tip = "The request the browser sent for this document, from the history; a plain GET for its address when the history has none";
                 for (label, command) in [
                     ("Repeater", "repeater"),
                     ("Intruder", "intruder"),
@@ -880,7 +947,9 @@ pub(crate) fn show(shared: &Arc<Shared>, ui: &mut Ui) -> Option<Action> {
     match click? {
         Click::OpenBrowser => Some(Action::OpenBrowser),
         Click::Send(command, url) => {
-            let request = request_for(&url).map(|entry| Action::Send(command, Box::new(entry)));
+            let request = request_for(&url)
+                .map(|plain| browsers_request(shared, &plain).unwrap_or(plain))
+                .map(|entry| Action::Send(command, Box::new(entry)));
             if request.is_none() {
                 let warn = crate::feedback::Level::Warn;
                 crate::feedback::toast(warn, "This address cannot be made into a request");
@@ -1033,6 +1102,7 @@ mod tests {
             "another window",
             "data, and never the origin",
             "Send again",
+            "Add the canary",
             "Data (JSON)",
         ] {
             assert!(messages.contains(text), "{text} is not in:\n{messages}");
@@ -1041,6 +1111,29 @@ mod tests {
             !shown.contains("webprobe-dom-invader.js"),
             "the script's own frames are left out"
         );
+    }
+
+    #[test]
+    fn the_canary_goes_into_every_text_of_a_message() {
+        assert_eq!(with_canary("hello", DataKind::Text, "wp1"), "hellowp1");
+        assert_eq!(with_canary("has wp1", DataKind::Text, "wp1"), "has wp1");
+        let json = r#"{"type":"notice","n":3,"items":[{"text":"a"},"b wp1",null,true]}"#;
+        assert_eq!(
+            with_canary(json, DataKind::Json, "wp1"),
+            r#"{"type":"noticewp1","n":3,"items":[{"text":"awp1"},"b wp1",null,true]}"#
+        );
+        // The text stays as it was written, and an escaped quote ends nothing.
+        let spaced = "{ \"a\" : \"say \\\"hi\\\"\",\n  \"b\": [ \"\" ] }";
+        assert_eq!(
+            with_canary(spaced, DataKind::Json, "wp1"),
+            "{ \"a\" : \"say \\\"hi\\\"wp1\",\n  \"b\": [ \"wp1\" ] }"
+        );
+        assert_eq!(
+            with_canary("\"only\"", DataKind::Json, "wp1"),
+            "\"onlywp1\""
+        );
+        assert_eq!(with_canary("{not json", DataKind::Json, "wp1"), "{not json");
+        assert_eq!(with_canary("x", DataKind::Other, "wp1"), "x");
     }
 
     #[test]
@@ -1074,6 +1167,44 @@ mod tests {
             pollution_address("http://a.test/p", "wp1", true),
             "http://a.test/p?__proto__[wp1]=wp1"
         );
+    }
+
+    /// "Send to" takes the browser's own request for the document when the
+    /// history has it, the newest one, and a plain GET when it has not.
+    #[test]
+    fn send_to_takes_the_browsers_own_request_from_the_history() {
+        let shared = Shared::in_memory();
+        let item = |id: u64, path: &str, cookie: &str| {
+            let request =
+                format!("POST {path} HTTP/1.1\r\nHost: shop.test\r\nCookie: {cookie}\r\n\r\n");
+            HistEntry {
+                id,
+                method: "POST".into(),
+                host: "shop.test".into(),
+                port: 443,
+                https: true,
+                path: path.into(),
+                req_raw: request.into(),
+                ..HistEntry::default()
+            }
+        };
+        for entry in [
+            item(1, "/search?q=x", "sid=old"),
+            item(2, "/other", "sid=other"),
+            item(3, "/search?q=x", "sid=new"),
+            item(4, "/search?q=y", "sid=y"),
+        ] {
+            shared.history.push(entry);
+        }
+        let plain = request_for("https://SHOP.test/search?q=x#frag").unwrap();
+        let found = browsers_request(&shared, &plain).unwrap();
+        assert_eq!(found.id, 3);
+        assert!(String::from_utf8_lossy(&found.req_raw).contains("sid=new"));
+        // Another port or scheme is another document.
+        let other = request_for("http://shop.test/search?q=x").unwrap();
+        assert!(browsers_request(&shared, &other).is_none());
+        let none = request_for("https://shop.test/never").unwrap();
+        assert!(browsers_request(&shared, &none).is_none());
     }
 
     #[test]

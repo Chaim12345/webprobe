@@ -74,6 +74,150 @@ impl std::fmt::Display for Cycle {
     }
 }
 
+/// How often a query goes round a cycle unless the user asks for another
+/// number, and the deepest a built query is nested.
+pub const DEFAULT_ROUNDS: usize = 5;
+pub const MAX_CYCLE_DEPTH: usize = 400;
+
+/// Something in a schema whose name says it is worth a look.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PointOfInterest {
+    /// What kind of thing the name points at, such as "Credentials".
+    pub category: &'static str,
+    /// Where: `Type`, `Type.field` or `Type.field(argument)`.
+    pub place: String,
+}
+
+/// The most points of interest that are listed.
+pub const MAX_POINTS_OF_INTEREST: usize = 500;
+
+/// The words that make a name a point of interest, by category. A name is
+/// read word by word (`resetToken`, `reset_token`: reset, token), so that
+/// `key` is not found in `monkey`.
+const INTEREST: &[(&str, &[&str])] = &[
+    (
+        "Credentials",
+        &[
+            "password",
+            "passwd",
+            "pwd",
+            "secret",
+            "credential",
+            "hash",
+            "salt",
+            "otp",
+            "pin",
+            "mfa",
+        ],
+    ),
+    (
+        "Tokens and keys",
+        &[
+            "token",
+            "key",
+            "apikey",
+            "jwt",
+            "session",
+            "cookie",
+            "bearer",
+            "auth",
+            "signature",
+        ],
+    ),
+    (
+        "Roles and access",
+        &[
+            "admin",
+            "role",
+            "permission",
+            "privilege",
+            "scope",
+            "sudo",
+            "impersonate",
+            "superuser",
+            "acl",
+            "owner",
+        ],
+    ),
+    (
+        "Personal data",
+        &[
+            "email", "phone", "ssn", "address", "birth", "birthday", "dob", "passport", "card",
+            "iban", "salary",
+        ],
+    ),
+    (
+        "Files and paths",
+        &[
+            "file",
+            "filename",
+            "path",
+            "upload",
+            "download",
+            "dir",
+            "directory",
+            "attachment",
+            "export",
+            "import",
+            "backup",
+        ],
+    ),
+    (
+        "Addresses the server may call",
+        &[
+            "url", "uri", "host", "webhook", "callback", "redirect", "endpoint", "proxy", "fetch",
+        ],
+    ),
+    (
+        "Debug and internals",
+        &[
+            "debug", "internal", "test", "trace", "log", "config", "env", "dump", "console",
+            "system", "exec", "cmd", "command", "sql", "eval", "script",
+        ],
+    ),
+    (
+        "Deletes and resets",
+        &[
+            "delete", "remove", "destroy", "drop", "reset", "purge", "wipe",
+        ],
+    ),
+];
+
+/// The words of a name, in lower case: split at `_` and where a capital
+/// follows a small letter or a digit.
+fn words_of(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut before: Option<char> = None;
+    for c in name.chars() {
+        let boundary = c == '_'
+            || (c.is_ascii_uppercase()
+                && before.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+        if boundary {
+            words.push(String::new());
+        }
+        if c != '_' {
+            let last = words.len() - 1;
+            words[last].push(c.to_ascii_lowercase());
+        }
+        before = Some(c);
+    }
+    words.retain(|w| !w.is_empty());
+    words
+}
+
+/// The category a name falls in, if any: one of its words is one of the
+/// category's, or its plural.
+fn interest_of(name: &str) -> Option<&'static str> {
+    let words = words_of(name);
+    INTEREST.iter().find_map(|(category, keys)| {
+        let hit = words.iter().any(|w| {
+            keys.iter()
+                .any(|k| w == k || w.strip_suffix('s').is_some_and(|stem| stem == *k))
+        });
+        hit.then_some(*category)
+    })
+}
+
 /// What a cycle search found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cycles {
@@ -376,6 +520,167 @@ impl Schema {
             }
         }
         (found, cut)
+    }
+
+    /// The types, fields and arguments whose names point at something a
+    /// tester looks at first: credentials, tokens, roles, personal data,
+    /// files, addresses, debug switches, deletes. Sorted by category, then
+    /// by place; [`MAX_POINTS_OF_INTEREST`] at most, and whether there were
+    /// more. It reads names only: nothing is sent, and a name proves
+    /// nothing about what is behind it.
+    pub fn points_of_interest(&self) -> (Vec<PointOfInterest>, bool) {
+        let mut found = BTreeSet::new();
+        let mut note = |name: &str, place: String| {
+            if let Some(category) = interest_of(name) {
+                found.insert(PointOfInterest { category, place });
+            }
+        };
+        for (type_name, def) in &self.types {
+            if type_name.starts_with("__") {
+                continue;
+            }
+            // A root type's own name says nothing; its fields do.
+            let root = [&self.query, &self.mutation, &self.subscription]
+                .iter()
+                .any(|r| r.as_deref() == Some(type_name.as_str()));
+            if !root && matches!(def.kind.as_str(), "OBJECT" | "INPUT_OBJECT" | "INTERFACE") {
+                note(type_name, type_name.clone());
+            }
+            for field in &def.fields {
+                note(&field.name, format!("{type_name}.{}", field.name));
+                for arg in &field.args {
+                    note(
+                        &arg.name,
+                        format!("{type_name}.{}({})", field.name, arg.name),
+                    );
+                }
+            }
+            for input in &def.inputs {
+                note(&input.name, format!("{type_name}.{}", input.name));
+            }
+        }
+        let more = found.len() > MAX_POINTS_OF_INTEREST;
+        (
+            found.into_iter().take(MAX_POINTS_OF_INTEREST).collect(),
+            more,
+        )
+    }
+
+    /// A query that follows `cycle` round and round, `rounds` times: the
+    /// request whose answer grows with every round, to see whether the
+    /// server limits depth. It starts at the field of the Query type that
+    /// reaches the cycle soonest, gives every argument that must be given a
+    /// variable with a placeholder value, and ends in `__typename`. The
+    /// nesting is [`MAX_CYCLE_DEPTH`] at most. Nothing here sends it.
+    pub fn cycle_query(&self, cycle: &Cycle, rounds: usize) -> Result<Built, GraphqlError> {
+        let unreachable = || GraphqlError::CycleUnreachable(cycle.to_string());
+        let root = self.query.as_deref().ok_or(GraphqlError::NoRoots)?;
+        if cycle.0.is_empty() {
+            return Err(unreachable());
+        }
+        let on_cycle = |name: &str| cycle.0.iter().position(|s| s.type_name == name);
+        // The shortest way from the Query type to a type of the cycle.
+        let mut came_from: HashMap<&str, (&str, &str)> = HashMap::new();
+        let mut queue = std::collections::VecDeque::from([root]);
+        let mut seen: HashSet<&str> = HashSet::from([root]);
+        let mut reached = on_cycle(root).map(|_| root);
+        while let (None, Some(at)) = (reached, queue.pop_front()) {
+            let Some(def) = self.types.get(at) else {
+                continue;
+            };
+            for (field, to) in self.leads_to(def) {
+                if seen.insert(to) {
+                    came_from.insert(to, (at, field));
+                    queue.push_back(to);
+                    if on_cycle(to).is_some() {
+                        reached = Some(to);
+                        break;
+                    }
+                }
+            }
+        }
+        let entry = reached.ok_or_else(unreachable)?;
+        // (type, field, the type the field leads to), from the root down.
+        let mut steps: Vec<(&str, &str, &str)> = Vec::new();
+        let mut at = entry;
+        while let Some((from, field)) = came_from.get(at) {
+            steps.push((from, field, at));
+            at = from;
+        }
+        steps.reverse();
+        let lead = steps.len();
+        let start = on_cycle(entry).ok_or_else(unreachable)?;
+        let len = cycle.0.len();
+        let room = MAX_CYCLE_DEPTH.saturating_sub(lead) / len;
+        let rounds = rounds.clamp(1, room.max(1));
+        for turn in 0..rounds * len {
+            let step = &cycle.0[(start + turn) % len];
+            let next = &cycle.0[(start + turn + 1) % len];
+            steps.push((&step.type_name, &step.field, &next.type_name));
+        }
+        // One variable for each argument that must be given; a field that
+        // comes round again uses the same ones.
+        let mut variables = Map::new();
+        let mut declared = String::new();
+        let mut names: HashMap<(&str, &str, &str), String> = HashMap::new();
+        let mut budget = super::VALUE_BUDGET;
+        let mut query = String::new();
+        let mut closes = 0;
+        for (level, (type_name, field, to)) in steps.iter().enumerate() {
+            let pad = "  ".repeat(level + 1);
+            if *field == MEMBER {
+                query.push_str(&format!("\n{pad}... on {to} {{"));
+                closes += 1;
+                continue;
+            }
+            let def = (self.types.get(*type_name))
+                .and_then(|t| t.fields.iter().find(|f| f.name == *field))
+                .ok_or_else(unreachable)?;
+            let mut passed = Vec::new();
+            for arg in def.args.iter().filter(|a| a.required()) {
+                let key = (*type_name, *field, arg.name.as_str());
+                if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(key) {
+                    let mut name = arg.name.clone();
+                    let mut n = 2;
+                    while variables.contains_key(&name) {
+                        name = format!("{}_{n}", arg.name);
+                        n += 1;
+                    }
+                    let comma = if declared.is_empty() { "" } else { ", " };
+                    declared.push_str(&format!("{comma}${name}: {}", arg.ty.written()));
+                    let mut stack = Vec::new();
+                    variables.insert(
+                        name.clone(),
+                        self.placeholder(&arg.ty, &mut stack, &mut budget),
+                    );
+                    slot.insert(name);
+                }
+                passed.push(format!("{}: ${}", arg.name, names[&key]));
+            }
+            let args = if passed.is_empty() {
+                String::new()
+            } else {
+                format!("({})", passed.join(", "))
+            };
+            query.push_str(&format!("\n{pad}{field}{args} {{"));
+            closes += 1;
+        }
+        query.push_str(&format!("\n{}__typename", "  ".repeat(closes + 1)));
+        for level in (1..=closes).rev() {
+            query.push_str(&format!("\n{}}}", "  ".repeat(level)));
+        }
+        let name = format!("{}_cycle", cycle.0[start].type_name);
+        let head = if declared.is_empty() {
+            format!("query {name} {{")
+        } else {
+            format!("query {name}({declared}) {{")
+        };
+        Ok(Built {
+            kind: OperationKind::Query,
+            name,
+            query: format!("{head}{query}\n}}"),
+            variables: Value::Object(variables),
+        })
     }
 
     /// The cycles among the schema's types, each once: it is written from

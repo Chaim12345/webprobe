@@ -2,7 +2,7 @@
 //! their tree, and the issue markers.
 
 use crate::net::{HistRow, Listed, Shared};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use webprobe_core::history::{Cursor, Row, Shot, index_of};
 
 /// Burp's site map filter (the subset WebProbe offers).
@@ -329,6 +329,16 @@ pub struct SiteContents {
     /// Unrequested items (origin, path): the passive crawl's links, then
     /// the folders in `emptied`.
     pub links: Vec<(String, String)>,
+    /// How many of `links` are the passive crawl's.
+    found: usize,
+    /// Every URL that was requested, shown or not, by its hash.
+    requested: HashSet<u64>,
+    /// Of requests that say the same ([`repeat_key`]) the newest item, and
+    /// whether the user marked it.
+    latest: HashMap<u64, (u64, bool)>,
+    /// The items a newer one stands for, in the order they were replaced.
+    replaced: Vec<ItemKey>,
+    replaced_set: HashSet<ItemKey>,
     /// Folders of items the rules hide, with "Hide empty folders" off.
     emptied: BTreeSet<(String, String)>,
     pub tree: BTreeMap<String, MapNode>,
@@ -370,11 +380,13 @@ impl SiteContents {
         for e in new.unwrap_or_default() {
             if self.take_in(shared, filter, keeps_row, &e, false) {
                 self.history.push(e.id);
+                self.stand_for_older(&e, false);
             }
         }
         for e in crawled.unwrap_or_default() {
             if self.take_in(shared, filter, keeps_row, &e, true) {
                 self.crawl.push(e.id);
+                self.stand_for_older(&e, true);
             }
         }
         let from = (links_len, self.emptied.len());
@@ -425,6 +437,39 @@ impl SiteContents {
         )
     }
 
+    /// As in Burp, a page that was fetched again is one item, the newest: only
+    /// where nothing but the time tells them apart ([`repeat_key`]), and never
+    /// in place of an item with a note or a highlight.
+    fn stand_for_older(&mut self, e: &Row, crawled: bool) {
+        let Some(key) = repeat_key(e, crawled) else {
+            return;
+        };
+        let marked = e.has_note || e.highlight().is_some();
+        if let Some((old, false)) = self.latest.insert(key, (e.id, marked)) {
+            self.replaced.push((crawled, old));
+            self.replaced_set.insert((crawled, old));
+        }
+    }
+
+    /// The items a newer one stands for, those after the first `from`.
+    pub fn replaced_after(&self, from: usize) -> &[ItemKey] {
+        self.replaced.get(from..).unwrap_or_default()
+    }
+
+    /// The links under `node` of `origin` that nobody requested, as places in
+    /// `links`.
+    pub fn unrequested(&self, origin: &str, node: &str) -> Vec<usize> {
+        let links = self.links.iter().take(self.found).enumerate();
+        links
+            .filter(|(_, (o, path))| {
+                o == origin
+                    && node_holds(path, node)
+                    && !self.requested.contains(&hash_of((o, path)))
+            })
+            .map(|(place, _)| place)
+            .collect()
+    }
+
     /// Whether `e` is shown; its node is then in the tree.
     fn take_in(
         &mut self,
@@ -435,6 +480,7 @@ impl SiteContents {
         crawled: bool,
     ) -> bool {
         let origin = crate::net::history_host(e);
+        self.requested.insert(hash_of((&origin, e.path())));
         let url = || format!("{origin}{}", e.path());
         if !filter.keeps(&origin, e.path(), || crate::net::in_scope(shared, &url())) {
             return false;
@@ -465,7 +511,8 @@ impl SiteContents {
                 filter.keeps(o, p, || crate::net::in_scope(shared, &format!("{o}{p}")))
             }));
         }
-        let listed: std::collections::HashSet<_> = self.links.iter().cloned().collect();
+        self.found = self.links.len();
+        let listed: HashSet<_> = self.links.iter().cloned().collect();
         self.links.extend(
             self.emptied
                 .iter()
@@ -521,16 +568,18 @@ impl SiteContents {
     }
 
     pub fn len(&self) -> usize {
-        self.history.len() + self.crawl.len()
+        self.history.len() + self.crawl.len() - self.replaced.len()
     }
 
     /// The items: the history's, then the crawler's, each oldest first.
     pub fn items(&self) -> impl Iterator<Item = ItemKey> {
         let history = self.history.iter().map(|id| (false, *id));
-        history.chain(self.crawl.iter().map(|id| (true, *id)))
+        (history.chain(self.crawl.iter().map(|id| (true, *id))))
+            .filter(|key| !self.replaced_set.contains(key))
     }
 
-    /// How many items there are, of the history and of the crawler.
+    /// How many items there are, of the history and of the crawler, those that
+    /// a newer one stands for included.
     pub fn counts(&self) -> (usize, usize) {
         (self.history.len(), self.crawl.len())
     }
@@ -545,6 +594,7 @@ impl SiteContents {
         history
             .map(move |(i, id)| (h + i, (false, *id)))
             .chain(crawl.map(move |(i, id)| (c + i, (true, *id))))
+            .filter(|(_, key)| !self.replaced_set.contains(key))
     }
 
     /// [`Self::find`] for a frame: not while a project just opened has yet to
@@ -564,6 +614,22 @@ impl SiteContents {
         };
         index_of(ids, id).and_then(|_| store.entry(id))
     }
+}
+
+fn hash_of(of: impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    of.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What two requests share when the site map shows one item for both: the
+/// method, the URL and the status. `None` for a method that sends a body,
+/// since the bodies may differ.
+fn repeat_key(e: &Row, crawled: bool) -> Option<u64> {
+    let bodiless = matches!(e.method(), "GET" | "HEAD" | "OPTIONS");
+    let place = (crawled, e.https(), e.host(), e.port());
+    bodiless.then(|| hash_of((place, e.method(), e.path(), e.status())))
 }
 
 /// Host of an origin such as `http://app.test:8080` as issues record it
@@ -839,6 +905,49 @@ mod tests {
         assert_eq!(a.links, b.links, "{what}: links");
         assert_eq!(a.tree, b.tree, "{what}: tree");
         assert_eq!(a.len(), rows(a).len());
+    }
+
+    /// A page fetched again is one item, the newest; what tells two apart, or
+    /// what the user marked, stays.
+    #[test]
+    fn a_repeated_request_is_one_item() {
+        let shared = Shared::in_memory();
+        let add = |id: u64, method: &str, path: &str, status: &str| {
+            shared.history.push(HistEntry {
+                id,
+                host: "a.test".into(),
+                port: 80,
+                method: method.into(),
+                path: path.into(),
+                status: status.into(),
+                note: (id == 3).then(|| "look at this".into()),
+                ..Default::default()
+            });
+        };
+        let shown = |c: &SiteContents| c.items().map(|key| key.1).collect::<Vec<_>>();
+        let mut c = SiteContents::default();
+        add(1, "GET", "/a", "200");
+        add(2, "GET", "/a?x=1", "200");
+        add(3, "GET", "/marked", "200");
+        add(4, "POST", "/login", "200");
+        c.follow(&shared, &SiteFilter::default(), &|_| true);
+        assert_eq!(shown(&c), [1, 2, 3, 4]);
+        add(5, "GET", "/a", "200");
+        add(6, "GET", "/a", "302");
+        add(7, "GET", "/marked", "200");
+        add(8, "POST", "/login", "200");
+        add(9, "GET", "/a", "200");
+        c.follow(&shared, &SiteFilter::default(), &|_| true);
+        assert_eq!(shown(&c), [2, 3, 4, 6, 7, 8, 9]);
+        assert_same(
+            &c,
+            &anew(&shared, &SiteFilter::default(), &|_| true),
+            "repeats",
+        );
+        assert!(
+            c.find(&shared, (false, 1)).is_some(),
+            "a selected one stays"
+        );
     }
 
     #[test]

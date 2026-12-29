@@ -1002,11 +1002,19 @@ pub fn enabled<'a>(
     ops.iter().filter(|o| !ws.disabled.contains(&o.name))
 }
 
+/// Whether an exclude rule names what `raw` asks for.
+fn excluded(shared: &crate::net::Shared, https: bool, raw: &[u8]) -> bool {
+    let host = util::get_header(&util::parse_http(raw).headers, "Host").unwrap_or_default();
+    let (host, port) = crate::net::split_h_p(&host, if https { 443 } else { 80 });
+    crate::crawl::excluded(shared, &crate::net::request_url(&host, port, https, raw))
+}
+
 /// Send each enabled operation in order for its baseline, running its
 /// scripts around it, and return what was recorded, ready to audit. Each
 /// operation that could not be sent, each script note and each variable
-/// still unresolved goes to `log`. Before each operation `go_on` says whether
-/// to send it and the ones after it.
+/// still unresolved goes to `log`. An operation that an exclude rule of the
+/// scope names is not sent, nor returned. Before each operation `go_on` says
+/// whether to send it and the ones after it.
 pub fn run_operations(
     shared: &std::sync::Arc<crate::net::Shared>,
     ops: &[Operation],
@@ -1037,6 +1045,10 @@ pub fn run_operations(
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
+        }
+        if excluded(shared, op.https, &raw) {
+            log(format!("{}: left out, the scope excludes it", op.name));
+            continue;
         }
         match crate::crawl::fetch_request(shared, op.https, &raw) {
             Ok(entry) => {
