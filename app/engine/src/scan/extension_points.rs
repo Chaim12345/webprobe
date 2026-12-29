@@ -4,7 +4,7 @@
 // value inside an encoding of the application's own. WebProbe's checks attack
 // them after the points it finds itself.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use webprobe_support::ext::{HttpService, ProxyHooks, ScanMessage};
 use webprobe_support::insertion::{BuildsPoint, ExtensionPoint};
@@ -15,15 +15,18 @@ use crate::net::{HistEntry, Shared};
 use crate::scan_config::ScanConfig;
 
 /// The points one extension gave for one request. The extension keeps them
-/// until the last of these is dropped.
+/// until the last of these is dropped. A finished task keeps its points with
+/// its stored inputs, which must not keep an extension that was removed.
 struct PointSet {
-    extension: Arc<dyn ProxyHooks>,
+    extension: Weak<dyn ProxyHooks>,
     set: u64,
 }
 
 impl Drop for PointSet {
     fn drop(&mut self) {
-        self.extension.drop_points(self.set);
+        if let Some(extension) = self.extension.upgrade() {
+            extension.drop_points(self.set);
+        }
     }
 }
 
@@ -34,42 +37,57 @@ struct Place {
 
 impl BuildsPoint for Place {
     fn build(&self, payload: &[u8]) -> Option<Vec<u8>> {
-        (self.set.extension).build_point(self.set.set, self.index, payload)
+        let extension = self.set.extension.upgrade()?;
+        extension.build_point(self.set.set, self.index, payload)
+    }
+
+    fn is_from(&self, extension: &Arc<dyn ProxyHooks>) -> bool {
+        std::ptr::addr_eq(self.set.extension.as_ptr(), Arc::as_ptr(extension))
     }
 }
 
-/// The points the running extensions provide for `req`, at most as many as
+/// The points the running extensions provide for the request of `entry`, at most as many as
 /// the configuration allows a request. The same names are left alone as at
-/// WebProbe's own points.
+/// WebProbe's own points. A point whose request the extension cannot build
+/// with the point's own value, or builds as something other than text, which
+/// the checks work on, is left out.
 pub fn extension_points(
     shared: &Shared,
     entry: &HistEntry,
-    req: &str,
     config: &ScanConfig,
 ) -> Vec<InsertionPoint> {
-    points_of(crate::ext_host::active_hooks(shared), entry, req, config)
+    let (points, left_out) = points_of(&crate::ext_host::active_hooks(shared), entry, config);
+    for p in left_out {
+        shared.log(&format!(
+            "Scanner: the insertion point {} of an extension is left out: the extension built no request for it, or one that is not text",
+            p.name
+        ));
+    }
+    points
 }
 
 fn points_of(
-    extensions: Vec<Arc<dyn ProxyHooks>>,
+    extensions: &[Arc<dyn ProxyHooks>],
     entry: &HistEntry,
-    req: &str,
     config: &ScanConfig,
-) -> Vec<InsertionPoint> {
+) -> (Vec<InsertionPoint>, Vec<InsertionPoint>) {
     let mut out = Vec::new();
     for extension in extensions {
         if extension.ui().is_none_or(|u| u.point_providers == 0) {
             continue;
         }
         let Some((set, points)) = extension.provide_points(&ScanMessage {
-            request: req.as_bytes().to_vec(),
+            request: entry.req_raw.to_vec(),
             response: entry.resp_raw.as_ref().map(|r| r.to_vec()),
             service: HttpService::new(&entry.host, entry.port, entry.https),
             points: Vec::new(),
         }) else {
             continue;
         };
-        let set = Arc::new(PointSet { extension, set });
+        let set = Arc::new(PointSet {
+            extension: Arc::downgrade(extension),
+            set,
+        });
         out.extend(points.into_iter().enumerate().map(|(index, p)| {
             let place = Place {
                 set: set.clone(),
@@ -80,11 +98,17 @@ fn points_of(
                 p.name,
                 p.base,
             )
+            // Points of one name are told apart, as repeated parameters are.
+            .at_occurrence(index)
         }));
     }
     out.retain(|p| allowed(p, config));
     out.truncate(config.max_points);
-    out
+    out.into_iter().partition(|p| match &p.kind {
+        IpKind::Extension(point) => (point.0.build(p.value.as_bytes()))
+            .is_some_and(|built| !built.is_empty() && std::str::from_utf8(&built).is_ok()),
+        _ => true,
+    })
 }
 
 #[cfg(test)]
@@ -112,18 +136,22 @@ mod tests {
             })
         }
         fn provide_points(&self, msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
-            assert!(msg.request.starts_with(b"GET /?h=31 "));
+            assert_eq!(msg.request, REQ.as_bytes());
             assert_eq!(
                 msg.response.as_deref(),
                 Some(&b"HTTP/1.1 200 OK\r\n\r\n"[..])
             );
             let point = |name: &str| ScanPoint::new(name, "1", "");
-            Some((7, vec![point("h"), point("gone"), point("jsessionid")]))
+            Some((7, vec![point("h"), point("gone"), point("h"), point("raw")]))
         }
         fn build_point(&self, set: u64, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
             let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
-            (set == 7 && point == 0)
-                .then(|| format!("GET /?h={hex} HTTP/1.1\r\nHost: h.test\r\n\r\n").into_bytes())
+            let request = format!("GET /?h={hex} HTTP/1.1\r\nHost: h.test\r\n\r\n").into_bytes();
+            match point {
+                0 | 2 if set == 7 && payload != b"no" => Some(request),
+                3 => Some([request.as_slice(), b"\xac\xed"].concat()),
+                _ => None,
+            }
         }
         fn drop_points(&self, set: u64) {
             self.dropped.lock().push(set);
@@ -151,9 +179,15 @@ mod tests {
             ..Default::default()
         });
         let config = ScanConfig::default();
-        let points = points_of(vec![hex.clone()], &entry(), REQ, &config);
-        let names: Vec<_> = points.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["h", "gone", "jsessionid"]);
+        let shown: Arc<dyn ProxyHooks> = hex.clone();
+        let (points, left_out) = points_of(&[shown.clone()], &entry(), &config);
+        let names = |of: &[InsertionPoint]| -> Vec<(String, usize)> {
+            (of.iter())
+                .map(|p| (p.name.clone(), p.occurrence))
+                .collect()
+        };
+        assert_eq!(names(&points), [("h".into(), 0), ("h".into(), 2)]);
+        assert_eq!(names(&left_out), [("gone".into(), 1), ("raw".into(), 3)]);
         assert_eq!(
             points[0].describe_short(false),
             "h insertion point of an extension"
@@ -168,15 +202,32 @@ mod tests {
             inject_payload_bytes(REQ, &points[0], b"'<"),
             built.as_bytes()
         );
-        // One the extension cannot build leaves the request as it was.
-        assert_eq!(inject_payload(REQ, &points[1], "x"), REQ);
+        // One the extension cannot build is no request, not the original.
+        assert_eq!(inject_payload(REQ, &points[0], "no"), "");
+        assert_eq!(inject_payload_bytes(REQ, &points[0], b"no"), b"");
+        let IpKind::Extension(place) = &points[0].kind else {
+            panic!("{:?}", points[0].kind);
+        };
+        let other: Arc<dyn ProxyHooks> = Arc::new(Hex::default());
+        assert!(place.0.is_from(&shown) && !place.0.is_from(&other));
+        // Its bytes are found, though the payload is not in them as written.
+        assert_eq!(
+            crate::scan::audit_ranges::span_of(REQ, &points[0]),
+            Some((8, 10))
+        );
         assert_eq!(points[0].kind, points[0].clone().kind);
         assert_ne!(points[0].kind, points[1].kind);
-        let last = points[2].clone();
-        drop(points);
+        let last = points[1].clone();
+        drop((points, left_out));
         assert!(hex.dropped.lock().is_empty());
         drop(last);
         assert_eq!(*hex.dropped.lock(), [7]);
+        // A point that is still held does not keep the extension.
+        let held = points_of(&[shown.clone()], &entry(), &config).0;
+        let gone = Arc::downgrade(&hex);
+        drop((hex, shown));
+        assert!(gone.upgrade().is_none());
+        assert_eq!(inject_payload(REQ, &held[0], "x"), "");
     }
 
     /// The configuration's limit holds, and an extension without a provider
@@ -188,11 +239,11 @@ mod tests {
             ..Default::default()
         };
         let with = |providers: usize| -> usize {
-            let hex = Arc::new(Hex {
+            let hex: Arc<dyn ProxyHooks> = Arc::new(Hex {
                 providers,
                 ..Default::default()
             });
-            points_of(vec![hex], &entry(), REQ, &config).len()
+            points_of(&[hex], &entry(), &config).0.len()
         };
         assert_eq!((with(1), with(0)), (1, 0));
     }

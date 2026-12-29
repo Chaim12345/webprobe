@@ -1408,13 +1408,22 @@ final class Engine {
     }
 
     /** The extension's points that WebProbe's own checks are using, by the
-     *  id of the message that asked for them. */
-    static final Map<Integer, List<AuditInsertionPoint>> SCAN_POINTS = new java.util.concurrent.ConcurrentHashMap<>();
+     *  id of the message that asked for them. A long crawl and audit holds on
+     *  to its points, so only the latest are kept. Used on the lane "points". */
+    static final Map<Integer, List<AuditInsertionPoint>> SCAN_POINTS = new java.util.LinkedHashMap<>() {
+        @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<AuditInsertionPoint>> e) { return size() > 256; }
+    };
 
     static String points(int id, Map<String, Object> m) {
-        List<AuditInsertionPoint> points = provided(Ui.pair(m));
-        String said = points.stream().map(p -> "{\"name\":" + Wire.Json.esc(String.valueOf(p.name())) + ",\"base\":"
-                + Wire.Json.esc(p.baseValue() == null ? "" : p.baseValue()) + "}").toList().toString();
+        List<AuditInsertionPoint> points = new ArrayList<>();
+        List<String> said = new ArrayList<>();
+        for (AuditInsertionPoint p : provided(Ui.pair(m))) {
+            try {
+                String base = p.baseValue();
+                said.add("{\"name\":" + Wire.Json.esc(String.valueOf(p.name())) + ",\"base\":" + Wire.Json.esc(base == null ? "" : base) + "}");
+                points.add(p);
+            } catch (Throwable t) { Logs.error("[bridge] an insertion point is left out: " + Logs.trace(t)); }
+        }
         if (!points.isEmpty()) SCAN_POINTS.put(id, points);
         return "{\"id\":" + id + ",\"points\":" + said + "}";
     }

@@ -1913,7 +1913,7 @@ fn bytes_marker(req: &str) -> String {
 /// the text path with the payload decoded lossily, as before.
 pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> Vec<u8> {
     if let IpKind::Extension(p) = &ip.kind {
-        return p.0.build(payload).unwrap_or_else(|| req.into());
+        return p.0.build(payload).unwrap_or_default();
     }
     let lossy = || inject_payload(req, ip, &String::from_utf8_lossy(payload)).into_bytes();
     if ip.parent.is_some() {
@@ -2059,13 +2059,15 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
         let content = place_in_content(&parent.nested_content(), ip, value);
         return compose_into_parent(req, parent, &content);
     }
-    // The extension encodes for its own point.
+    // The extension encodes for its own point. When it cannot build this
+    // request, or builds one that is not text, there is none: an empty one,
+    // which gets no answer (`ScanCtx`). The original in its place would read
+    // as the answer to the payload.
     if let IpKind::Extension(p) = &ip.kind {
         let built = p.0.build(value.as_bytes());
-        return built.map_or_else(
-            || req.to_string(),
-            |r| String::from_utf8_lossy(&r).into_owned(),
-        );
+        return built
+            .and_then(|r| String::from_utf8(r).ok())
+            .unwrap_or_default();
     }
     let encoded = value;
     let parts = util::parse_http(req.as_bytes());

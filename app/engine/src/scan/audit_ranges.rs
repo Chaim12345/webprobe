@@ -52,7 +52,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
     let mut all = audit_points(&req, &config);
     let points = match &plan.ranges {
         Some(ranges) => {
-            all.extend(super::extension_points(shared, entry, &req, &config));
+            all.extend(super::extension_points(shared, entry, &config));
             restrict(&req, all, &text_ranges(&entry.req_raw, ranges))
         }
         None => all,
@@ -246,7 +246,12 @@ pub fn span_of(req: &str, ip: &InsertionPoint) -> Option<Span> {
         _ => {}
     }
     let injected = inject(req, ip, MARKER);
-    if !injected.contains(MARKER) {
+    // An extension may write the marker in an encoding of its own.
+    let placed = match ip.kind {
+        IpKind::Extension(_) => !injected.is_empty() && injected != req,
+        _ => injected.contains(MARKER),
+    };
+    if !placed {
         return None;
     }
     // A body point rewrites Content-Length too, which would pull the diff

@@ -115,7 +115,7 @@ pub fn start_active_scan_collecting(
     let (host, port) = net::split_h_p(&host_header, entry.port);
     let config = crate::scan_config::run_config(&shared).lock().clone();
     let mut all = audit_points(&req, &config);
-    all.extend(super::extension_points(&shared, &entry, &req, &config));
+    all.extend(super::extension_points(&shared, &entry, &config));
     let points: Vec<InsertionPoint> = crate::scan::audit_ranges::restrict_running(
         &shared,
         &entry.req_raw,
@@ -512,7 +512,7 @@ impl ExperimentalEngine {
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let config = crate::scan_config::run_config(shared).lock().clone();
             let mut points = audit_points(&req, &config);
-            points.extend(super::extension_points(shared, &entry, &req, &config));
+            points.extend(super::extension_points(shared, &entry, &config));
             let settings = Settings {
                 speed: ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
                 accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(

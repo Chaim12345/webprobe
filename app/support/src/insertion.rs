@@ -88,6 +88,8 @@ pub trait BuildsPoint: Send + Sync {
     /// The extension's request with `payload` at the point; None when it
     /// fails or is gone.
     fn build(&self, payload: &[u8]) -> Option<Vec<u8>>;
+    /// Whether the point is one of `extension`'s own.
+    fn is_from(&self, extension: &std::sync::Arc<dyn crate::ext::ProxyHooks>) -> bool;
 }
 
 impl PartialEq for ExtensionPoint {

@@ -478,7 +478,7 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
     }
     struct Helper<'a> {
         cx: &'a ScanCtx,
-        points: &'a [InsertionPoint],
+        points: Vec<&'a InsertionPoint>,
     }
     impl crate::ext_host::ScanHelper for Helper<'_> {
         fn send(&self, req: &[u8]) -> Option<Vec<u8>> {
@@ -488,25 +488,28 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
         }
         fn build(&self, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
             let ip = self.points.get(point)?;
-            Some(crate::scan::insertion::inject_payload_bytes(
-                &self.cx.req,
-                ip,
-                payload,
-            ))
+            let built = crate::scan::insertion::inject_payload_bytes(&self.cx.req, ip, payload);
+            (!built.is_empty()).then_some(built)
         }
         fn stopped(&self) -> bool {
             self.cx.stopped()
         }
     }
-    let msg = crate::ext_host::ScanMessage {
+    let mut msg = crate::ext_host::ScanMessage {
         request: cx.req.clone().into_bytes(),
         response: cx.baseline.resp.clone(),
         service: crate::ext_host::HttpService::new(&cx.entry.host, cx.entry.port, cx.entry.https),
-        // An extension adds its own to these; they are WebProbe's last points,
-        // so the others keep their numbers.
-        points: points
-            .iter()
-            .filter(|p| !matches!(p.kind, IpKind::Extension(_)))
+        points: Vec::new(),
+    };
+    for e in exts {
+        if cx.stopped() {
+            break;
+        }
+        // An extension adds the points it provides itself.
+        let points: Vec<_> = (points.iter())
+            .filter(|p| !matches!(&p.kind, IpKind::Extension(own) if own.0.is_from(&e)))
+            .collect();
+        msg.points = (points.iter())
             .map(|p| {
                 crate::ext_host::ScanPoint::new(
                     p.name.clone(),
@@ -514,13 +517,8 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
                     p.kind.point_type().montoya_type(),
                 )
             })
-            .collect(),
-    };
-    let helper = Helper { cx, points };
-    for e in exts {
-        if cx.stopped() {
-            break;
-        }
+            .collect();
+        let helper = Helper { cx, points };
         let issues = e.scan_active(&msg, &helper);
         if !issues.is_empty() {
             crate::scan::add_issues(&cx.shared, issues);
