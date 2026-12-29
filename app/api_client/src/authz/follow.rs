@@ -20,12 +20,25 @@ pub const QUEUE_MAX: usize = 200;
 /// Which URLs may be replayed, beside the project's scope.
 pub type Only = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// What a caller other than the user (an agent) switched following on with.
+/// It holds until following goes off, and for nothing else: the user's own
+/// box and runs never see it.
+#[derive(Clone)]
+pub struct Grant {
+    pub only: Only,
+    pub include_state_changing: bool,
+}
+
 /// What following is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub enabled: bool,
     pub paused: bool,
+    /// The user's box: for the user's runs, and for following that the user
+    /// switched on.
     pub include_state_changing: bool,
+    /// The same for following as it runs now, when an agent switched it on.
+    pub granted: Option<bool>,
     pub queued: usize,
     pub dropped: usize,
     /// Requests the filter left out.
@@ -39,6 +52,7 @@ pub fn status(shared: &Shared) -> Status {
         enabled: follow.enabled,
         paused: follow.paused,
         include_state_changing: follow.include_state_changing,
+        granted: (follow.grant.as_ref()).map(|g| g.include_state_changing),
         queued: follow.queue.len(),
         dropped: follow.dropped,
         filtered: follow.filtered,
@@ -56,7 +70,7 @@ pub fn set_include_state_changing(shared: &Shared, on: bool) {
 
 /// Note where the history ends, so that only what comes after is taken.
 /// False when nothing changes.
-fn arm(shared: &Shared, on: bool, only: Option<Only>) -> Option<u64> {
+fn arm(shared: &Shared, on: bool, grant: Option<Grant>) -> Option<u64> {
     let state = slot(shared);
     let mut follow = state.follow.lock();
     if follow.enabled == on {
@@ -69,7 +83,7 @@ fn arm(shared: &Shared, on: bool, only: Option<Only>) -> Option<u64> {
     follow.dropped = 0;
     follow.filtered = 0;
     follow.sessions = Default::default();
-    follow.only = only;
+    follow.grant = grant;
     if on {
         follow.cursor = Default::default();
         let _ = shared.history.read_new(&mut follow.cursor, |_| None::<()>);
@@ -83,13 +97,13 @@ pub fn set_enabled(shared: &Arc<Shared>, on: bool) -> Result<(), AuthzError> {
     switch(shared, on, None)
 }
 
-/// Switch following on for the URLs `only` is true of.
-pub fn enable_within(shared: &Arc<Shared>, only: Only) -> Result<(), AuthzError> {
-    switch(shared, true, Some(only))
+/// Switch following on with what `grant` allows.
+pub fn enable_within(shared: &Arc<Shared>, grant: Grant) -> Result<(), AuthzError> {
+    switch(shared, true, Some(grant))
 }
 
-fn switch(shared: &Arc<Shared>, on: bool, only: Option<Only>) -> Result<(), AuthzError> {
-    let Some(generation) = arm(shared, on, only) else {
+fn switch(shared: &Arc<Shared>, on: bool, grant: Option<Grant>) -> Result<(), AuthzError> {
+    let Some(generation) = arm(shared, on, grant) else {
         return Ok(());
     };
     if !on {
@@ -148,7 +162,9 @@ fn collect(shared: &Shared) {
     for e in fresh {
         follow.seen_id = follow.seen_id.max(e.id);
         let url = url_of(&e);
-        if !shared.scope.lock().in_scope(&url) || follow.only.as_ref().is_some_and(|f| !f(&url)) {
+        if !shared.scope.lock().in_scope(&url)
+            || follow.grant.as_ref().is_some_and(|g| !(g.only)(&url))
+        {
             continue;
         }
         if !filter.as_ref().is_some_and(|f| f.takes(&e)) {
@@ -223,21 +239,22 @@ impl Drop for Busy<'_> {
 fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
     let state = slot(shared);
     let epoch = state.epoch.load(Ordering::SeqCst);
-    let (entry, options, generation, only) = {
+    let (entry, options, generation, grant) = {
         let mut follow = state.follow.lock();
         if !follow.enabled || follow.paused {
             return None;
         }
         let options = RunOptions {
-            include_state_changing: follow.include_state_changing,
+            include_state_changing: (follow.grant.as_ref())
+                .map_or(follow.include_state_changing, |g| g.include_state_changing),
             max_requests: 0,
         };
         let entry = follow.queue.pop_front()?;
         follow.busy = Some(follow.generation);
-        (entry, options, follow.generation, follow.only.clone())
+        (entry, options, follow.generation, follow.grant.clone())
     };
     let _busy = Busy(shared, generation);
-    let allowed = |url: &str| only.as_ref().is_none_or(|f| f(url));
+    let allowed = |url: &str| grant.as_ref().is_none_or(|g| (g.only)(url));
     let stop = || held_or_ended(shared, generation);
     let mut job = match Job::new(shared, options, &allowed, &stop) {
         Ok(job) => job,

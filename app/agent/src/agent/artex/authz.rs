@@ -179,15 +179,18 @@ fn live(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     }
     match enabled {
         Some(true) => {
-            follow::set_include_state_changing(ctx.shared, include.unwrap_or(false));
             let scope = ctx.scope.clone();
             let only = Arc::new(move |url: &str| scope.in_scope_or_unscoped(url));
-            follow::enable_within(ctx.shared, only).map_err(failed)?;
+            // For this live replay only: the user's own switch stays as it is.
+            let grant = follow::Grant {
+                only,
+                include_state_changing: include.unwrap_or(false),
+            };
+            follow::enable_within(ctx.shared, grant).map_err(failed)?;
         }
         Some(false) => {
-            follow::set_enabled(ctx.shared, false).map_err(failed)?;
             // What the call that switched it on allowed ends with it.
-            follow::set_include_state_changing(ctx.shared, false);
+            follow::set_enabled(ctx.shared, false).map_err(failed)?;
         }
         None => {}
     }
@@ -199,7 +202,7 @@ fn live(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     Ok(json!({
         "enabled": now.enabled,
         "paused": now.paused,
-        "include_state_changing": now.include_state_changing,
+        "include_state_changing": now.granted.unwrap_or(now.include_state_changing),
         "follow_if": section.follow_if,
         "waiting": now.queued,
         "left_out_queue_full": now.dropped,
@@ -436,6 +439,47 @@ mod tests {
         );
         let (_, text) = call(&shared, &origins, "authz_results", json!({}));
         assert!(text.contains("refused_if"), "{text}");
+    }
+
+    /// What one call allows is for that live replay: the user's own switch,
+    /// which the user's runs go by, stays as the user has it, also when it is
+    /// the user who ends the replay.
+    #[test]
+    fn a_live_replay_does_not_lend_its_permission_to_the_user() {
+        use crate::authz::site_tests::{Site, proxied, shared_for};
+        let site = Site::start();
+        let shared = shared_for(&site);
+        let origins = [format!("http://127.0.0.1:{}/", site.port)];
+        let live = |args| {
+            let (ok, text) = call(&shared, &origins, "authz_live", args);
+            assert!(ok, "{text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let users = || follow::status(&shared).include_state_changing;
+        let sent = |id| {
+            let before = site.seen().len();
+            proxied(&shared, &site, "POST", "/public", id);
+            let long = std::time::Duration::from_secs(20);
+            assert!(follow::wait_idle(&shared, long));
+            site.seen().len() - before
+        };
+        let now = live(json!({"enabled": true, "include_state_changing": true}));
+        assert_eq!(now["include_state_changing"], true);
+        assert!(!users(), "while it runs");
+        assert!(sent(1) > 0, "the call allowed it");
+        // The user ends it at the box, and follows for themselves.
+        follow::set_enabled(&shared, false).unwrap();
+        assert!(!users(), "after it");
+        follow::set_enabled(&shared, true).unwrap();
+        assert_eq!(sent(2), 0, "the user did not allow it");
+        follow::set_enabled(&shared, false).unwrap();
+        // The other way round: the user's switch is no word for an agent.
+        follow::set_include_state_changing(&shared, true);
+        let now = live(json!({"enabled": true}));
+        assert_eq!(now["include_state_changing"], false);
+        assert_eq!(sent(3), 0);
+        live(json!({"enabled": false}));
+        assert!(users(), "it stays as the user has it");
     }
 
     #[test]

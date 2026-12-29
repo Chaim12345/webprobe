@@ -464,8 +464,9 @@ struct Follow {
     enabled: bool,
     paused: bool,
     include_state_changing: bool,
-    /// A narrower scope than the project's (an agent call's origins).
-    only: Option<follow::Only>,
+    /// What an agent's call switched it on with: a narrower scope than the
+    /// project's, and its own word on state-changing methods.
+    grant: Option<follow::Grant>,
     /// The generation whose worker is testing an item now.
     busy: Option<u64>,
     /// Which worker thread is the current one.
@@ -515,6 +516,7 @@ pub fn replace(shared: &Shared, section: ProjectAuthz) {
         follow.enabled = false;
         follow.paused = false;
         follow.include_state_changing = false;
+        follow.grant = None;
         follow.generation += 1;
         follow.queue.clear();
         follow.sessions = Sessions::default();

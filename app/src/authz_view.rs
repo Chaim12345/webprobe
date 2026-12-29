@@ -21,6 +21,9 @@ use crate::{feedback, msgpane, table, theme};
 
 pub(crate) const FOLLOW_LABEL: &str = "Replay proxied requests as they arrive";
 pub(crate) const STATE_LABEL: &str = "Include state-changing methods";
+pub(crate) const AGENT_SENDS_ALL: &str = ", switched on by an agent, with state-changing methods";
+pub(crate) const AGENT_SENDS_SAFE: &str =
+    ", switched on by an agent, without state-changing methods";
 const REFUSAL_LABEL: &str = "Access is also refused when";
 pub(crate) const REFUSAL_HINT: &str =
     "for example status == 200 AND response.body contains \"access denied\"";
@@ -252,8 +255,8 @@ pub fn run_items(shared: &Arc<Shared>, entries: Vec<HistEntry>) {
     report(authz::start(shared, entries, options(shared)));
 }
 
-/// How a run sends. The box is live replay's own switch, which an agent can
-/// set too, so that it always shows what is in force.
+/// How a run sends: by the box, which only the user sets. What an agent's
+/// live replay may send is not a word on the user's runs.
 fn options(shared: &Shared) -> RunOptions {
     RunOptions {
         include_state_changing: follow::status(shared).include_state_changing,
@@ -336,7 +339,10 @@ fn follow_bar(shared: &Arc<Shared>, ui: &mut Ui) {
         let mut include = status.include_state_changing;
         if ui
             .checkbox(&mut include, STATE_LABEL)
-            .on_hover_text("Also send POST, PUT, PATCH, DELETE and the rest")
+            .on_hover_text(
+                "Also send POST, PUT, PATCH, DELETE and the rest, in your runs and in \
+                 the live replay you switch on",
+            )
             .changed()
         {
             follow::set_include_state_changing(shared, include);
@@ -351,6 +357,12 @@ fn follow_bar(shared: &Arc<Shared>, ui: &mut Ui) {
             }
             if status.filtered > 0 {
                 text.push_str(&format!(", {} not matching", status.filtered));
+            }
+            // The box is not about what an agent switched on.
+            match status.granted {
+                Some(true) => text.push_str(AGENT_SENDS_ALL),
+                Some(false) => text.push_str(AGENT_SENDS_SAFE),
+                None => {}
             }
             ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
         }
