@@ -134,6 +134,20 @@ fn switching_on_lists_proxied_requests_with_verdicts_and_a_cell_opens_its_messag
     assert!(texts.iter().any(|(t, _)| t == "401 Refused"), "{texts:?}");
     assert!(texts.iter().any(|(t, _)| t == "No credential"), "{texts:?}");
 
+    {
+        use crate::authz_view::{EXPORT_LABEL, EXPORTS};
+        let _queue = crate::save_as::TEST_ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        click(&ctx, &mut app, EXPORT_LABEL);
+        click(&ctx, &mut app, EXPORTS[0].0);
+        let files = crate::save_as::take_asked();
+        assert_eq!(files.len(), 1);
+        let text = String::from_utf8_lossy(&files[0].1);
+        assert!(text.contains(",Refused,401,"), "{text}");
+        frame(&ctx, &mut app, Vec::new());
+    }
+
     click(&ctx, &mut app, "401 Refused");
     let none = authz::current(&app.shared).rows[0].cells[0]
         .exchange

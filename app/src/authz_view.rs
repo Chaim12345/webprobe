@@ -20,6 +20,15 @@ use crate::row_cache::RowCache;
 use crate::{feedback, msgpane, table, theme};
 
 pub(crate) const FOLLOW_LABEL: &str = "Replay proxied requests as they arrive";
+pub(crate) const EXPORT_LABEL: &str = "Export";
+pub(crate) const EXPORTS: [(&str, &str, authz::Format); 2] = [
+    ("As CSV", "webprobe-authorization.csv", authz::Format::Csv),
+    (
+        "As HTML",
+        "webprobe-authorization.html",
+        authz::Format::Html,
+    ),
+];
 const REFUSAL_LABEL: &str = "Access is also refused when";
 pub(crate) const REFUSAL_HINT: &str =
     "for example status == 200 AND response.body contains \"access denied\"";
@@ -566,6 +575,16 @@ fn run_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                     ui.selectable_value(&mut view.filter, Some(v), filter_label(Some(v)));
                 }
             });
+        ui.menu_button(EXPORT_LABEL, |ui| {
+            for (label, name, format) in EXPORTS {
+                if ui.button(label).clicked() {
+                    export(view.filter, shared, name, format);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("The rows listed below, without messages and credentials");
         if ui.button("Clear results").clicked() {
             crate::confirm::open(ui.ctx(), clear_id);
         }
@@ -581,6 +600,23 @@ fn run_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
         authz::clear_results(shared);
         view.sel = None;
     }
+}
+
+/// Ask where to save the rows the table lists.
+fn export(filter: Option<Verdict>, shared: &Shared, name: &str, format: authz::Format) {
+    let section = authz::current(shared);
+    let listed = |r: &Row| shows(filter, r);
+    if !section.rows.iter().any(|r| listed(r)) {
+        feedback::toast(feedback::Level::Info, "There are no rows to export");
+        return;
+    }
+    let text = authz::export(&section, format, &listed);
+    crate::save_as::ask(vec![(name.to_string(), text.into_bytes())]);
+}
+
+/// Whether the table lists `row` with this filter.
+fn shows(filter: Option<Verdict>, row: &Row) -> bool {
+    filter.is_none_or(|v| row.cells.iter().any(|c| c.verdict == v))
 }
 
 fn filter_label(filter: Option<Verdict>) -> &'static str {
@@ -608,7 +644,7 @@ fn build(section: &ProjectAuthz, filter: Option<Verdict>) -> Matrix {
     let rows = section
         .rows
         .iter()
-        .filter(|r| filter.is_none_or(|v| r.cells.iter().any(|c| c.verdict == v)))
+        .filter(|r| shows(filter, r))
         .map(|r| {
             let original = r.original.id;
             let plain = |text: String| ViewCell {

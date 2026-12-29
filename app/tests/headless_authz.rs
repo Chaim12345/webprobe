@@ -101,6 +101,28 @@ fn the_refusal_rule_decides_the_verdict_and_is_kept_in_the_project() {
     assert!(out.contains("No credential=enforced(200)"), "{out}");
     let (_, out, _) = authz(&dir.0, &["--refused-if", ""]);
     assert!(out.contains("No credential=unclear(200)"), "{out}");
+
+    // The whole matrix as a file, with a run and without one.
+    let (csv, html) = (dir.0.join("m.csv"), dir.0.join("m.html"));
+    let csv_name = csv.to_str().unwrap();
+    let (code, _, err) = authz(&dir.0, &["--export", csv_name]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap().lines().count(), 6);
+    let out = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
+        .args(["authz", "--project"])
+        .arg(dir.0.join("p.wpdb"))
+        .arg("--export")
+        .arg(&html)
+        .env("WEBPROBE_DATA_DIR", dir.0.join("data"))
+        .env("HOME", &dir.0)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stdout.is_empty());
+    let page = std::fs::read_to_string(&html).unwrap();
+    assert_eq!(page.matches("/accounts").count(), 5, "{page}");
+    let (code, _, err) = authz(&dir.0, &["--export", "m.txt"]);
+    assert_eq!(code, 2, "{err}");
 }
 
 /// A proxy that is ended also when a check fails.

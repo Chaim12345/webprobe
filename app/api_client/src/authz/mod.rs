@@ -29,6 +29,7 @@ use webprobe_support::util;
 
 use crate::net::{HistEntry, SendContext, Shared, Upstream, history_host, tool_slot};
 
+mod export;
 pub mod follow;
 mod live_filter;
 pub mod message;
@@ -36,6 +37,7 @@ mod params;
 mod refusal;
 mod values;
 
+pub use export::{Format, export};
 pub use live_filter::set_follow_if;
 pub use message::{REDACTED, redacted};
 use refusal::RefusalRule;
