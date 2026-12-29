@@ -19,8 +19,8 @@
 //
 // Slice 1 bridges: the callbacks object (output, name, settings, http,
 // scope, extension state), helpers, IHttpListener, IContextMenuFactory and
-// IExtensionStateListener. IScannerCheck registrations are accepted and
-// logged as not yet run (slice 2).
+// IExtensionStateListener. LegacyCalls has the other hooks and the calls
+// into WebProbe's tools.
 
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.scanner.AuditResult;
@@ -98,11 +98,6 @@ final class Legacy {
     /** The extension's class loader; set by discovery. */
     static volatile ClassLoader loader;
 
-    static final List<Object> STATE_LISTENERS = new CopyOnWriteArrayList<>();
-    static final List<Object> HTTP_LISTENERS = new CopyOnWriteArrayList<>();
-    static final List<Object> MENU_FACTORIES = new CopyOnWriteArrayList<>();
-    static final List<Object> PROXY_LISTENERS = new CopyOnWriteArrayList<>();
-    static final List<Object> SCANNER_CHECKS = new CopyOnWriteArrayList<>();
     /** The key of a hook registration: one legacy object may be registered
      *  for several hook types (a class implementing both IHttpListener and
      *  IScannerCheck), so the hook type is part of the key (#965, #966). */
@@ -119,7 +114,7 @@ final class Legacy {
     }
 
     /** Guarded by itself: install and dereg are atomic with each other, and so
-     *  are the hook lists (HTTP_LISTENERS and the others) with them: the
+     *  are the hook lists (see hook) with them: the
      *  register and remove callbacks take this lock around the list change and
      *  the registration, so the lists and the registrations cannot disagree
      *  when calls overlap. A registration that removes itself from inside the
@@ -131,13 +126,22 @@ final class Legacy {
      *  stored under one lock, so a removal cannot slip in between and a second
      *  call for the same (hook, object) is a no-op. False when it was already
      *  registered. */
-    private static boolean install(String hook, Object legacy, java.util.function.Supplier<Object> register) {
+    static boolean install(String hook, Object legacy, java.util.function.Supplier<Object> register) {
         synchronized (REGISTRATIONS) {
             RegKey key = new RegKey(hook, legacy);
             if (REGISTRATIONS.containsKey(key)) return false;
             REGISTRATIONS.put(key, register.get());
             return true;
         }
+    }
+
+    /** register, get and remove for one kind of hook, as the callbacks name
+     *  them. `register` installs what it makes under the key `hook`. */
+    static void hook(Api.Obj o, String kind, String hook, java.util.function.Consumer<Object> register) {
+        List<Object> listed = new CopyOnWriteArrayList<>();
+        o.on("register" + kind, a -> { synchronized (REGISTRATIONS) { addUnique(listed, a[0]); register.accept(a[0]); } return null; })
+         .on("get" + (kind.endsWith("y") ? kind.substring(0, kind.length() - 1) + "ies" : kind + "s"), a -> new ArrayList<>(listed))
+         .on("remove" + kind, a -> { synchronized (REGISTRATIONS) { removeIdentity(listed, a[0]); dereg(hook, a[0]); } return null; });
     }
 
     // ------------------------------------------------------------ lookup
@@ -224,29 +228,6 @@ final class Legacy {
          .on("getStderr", a -> Logs.ERR)
          .on("printOutput", a -> { Logs.output(String.valueOf(a[0])); return null; })
          .on("printError", a -> { Logs.error(String.valueOf(a[0])); return null; })
-         .on("registerExtensionStateListener", a -> { synchronized (REGISTRATIONS) { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); } return null; })
-         .on("getExtensionStateListeners", a -> new ArrayList<>(STATE_LISTENERS))
-         .on("removeExtensionStateListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(STATE_LISTENERS, a[0]); dereg("state", a[0]); } return null; })
-         .on("registerIntruderPayloadProcessor", a -> { registerPayloadProcessor(a[0]); return null; })
-         .on("removeIntruderPayloadProcessor", a -> { dereg("processor", a[0]); return null; })
-         .on("registerHttpListener", a -> { synchronized (REGISTRATIONS) { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); } return null; })
-         .on("getHttpListeners", a -> new ArrayList<>(HTTP_LISTENERS))
-         .on("removeHttpListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(HTTP_LISTENERS, a[0]); dereg("http", a[0]); } return null; })
-         .on("registerContextMenuFactory", a -> { synchronized (REGISTRATIONS) { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); } return null; })
-         .on("getContextMenuFactories", a -> new ArrayList<>(MENU_FACTORIES))
-         .on("removeContextMenuFactory", a -> { synchronized (REGISTRATIONS) { removeIdentity(MENU_FACTORIES, a[0]); dereg("menu", a[0]); } return null; })
-         .on("registerScannerCheck", a -> { synchronized (REGISTRATIONS) { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); } return null; })
-         .on("registerProxyListener", a -> {
-             synchronized (REGISTRATIONS) {
-                 addUnique(PROXY_LISTENERS, a[0]);
-                 registerProxyListener(a[0]);
-             }
-             return null;
-         })
-         .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
-         .on("removeProxyListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(PROXY_LISTENERS, a[0]); dereg("proxy", a[0]); } return null; })
-         .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
-         .on("removeScannerCheck", a -> { synchronized (REGISTRATIONS) { removeIdentity(SCANNER_CHECKS, a[0]); dereg("scanner", a[0]); } return null; })
          .on("addSuiteTab", a -> { registerSuiteTab(a[0]); return null; })
          .on("removeSuiteTab", a -> { dereg("tab", a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
@@ -306,6 +287,13 @@ final class Legacy {
              Logs.error("[bridge] registerMenuItem (the pre-2015 menu API) is not bridged");
              throw Api.unsupported("IBurpExtenderCallbacks", "registerMenuItem");
          });
+        hook(o, "ExtensionStateListener", "state", Legacy::registerState);
+        hook(o, "HttpListener", "http", Legacy::registerHttp);
+        hook(o, "ProxyListener", "proxy", Legacy::registerProxyListener);
+        hook(o, "ContextMenuFactory", "menu", Legacy::registerMenu);
+        hook(o, "ScannerCheck", "scanner", Legacy::registerScanner);
+        hook(o, "IntruderPayloadProcessor", "processor", Legacy::registerPayloadProcessor);
+        LegacyCalls.hooks(o);
         LegacyCalls.tools(o);
         callbacksObject = proxy("burp.IBurpExtenderCallbacks", o);
         return callbacksObject;
@@ -850,7 +838,7 @@ final class Legacy {
         throw (T) t;
     }
 
-    private static Object legacyMessage(HttpRequestResponse rr) {
+    static Object legacyMessage(HttpRequestResponse rr) {
         byte[] req = Messages.rawOf(rr.request());
         byte[] resp = rr.hasResponse() ? Messages.rawOf(rr.response()) : null;
         return message(req, resp, Messages.svcOf(rr.request().httpService()), "", "");
@@ -907,6 +895,8 @@ final class Legacy {
 
     /** IScannerInsertionPoint over a Montoya insertion point. */
     private static Object insertionPoint(AuditInsertionPoint p) {
+        // A point of an old provider is given back as the object it made.
+        if (cls("burp.IScannerInsertionPoint").isInstance(Api.stateOf(p))) return Api.stateOf(p);
         return proxy("burp.IScannerInsertionPoint", Api.obj()
                 .on("getInsertionPointName", a -> p.name())
                 .on("getBaseValue", a -> p.baseValue())
