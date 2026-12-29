@@ -1,7 +1,9 @@
 // WebProbe's checks attack the insertion points an extension provides (#633).
 
 use std::io::{Read, Write};
+use std::sync::Arc;
 use webprobe_support::ext::{ExtUi, ProxyHooks, ScanMessage, ScanPoint};
+use webprobe_support::sync::Mutex;
 
 /// Knows that `h` holds text in hexadecimal.
 struct Hex {
@@ -31,9 +33,11 @@ fn request(hex: &str, port: u16) -> String {
     format!("GET /hello?h={hex} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
 }
 
-/// Greets the name in `h`, as it decodes it; anything that is not
-/// hexadecimal is an empty name.
-fn greeter() -> u16 {
+/// Greets the name in `h`, as it decodes it, and keeps it; anything that is
+/// not hexadecimal is an empty name.
+fn greeter() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let names = Arc::new(Mutex::new(Vec::new()));
+    let heard = names.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -51,6 +55,9 @@ fn greeter() -> u16 {
                 .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
                 .collect::<Option<_>>()
                 .unwrap_or_default();
+            heard
+                .lock()
+                .push(String::from_utf8_lossy(&name).into_owned());
             let body = [b"<html><body>Hello ", name.as_slice(), b"</body></html>"].concat();
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -59,15 +66,17 @@ fn greeter() -> u16 {
             let _ = s.write_all(&[head.as_bytes(), &body].concat());
         }
     });
-    port
+    (port, names)
 }
 
-/// The names of the reflected XSS issues of a scan, with or without the
-/// extension.
-fn reflected(with_extension: bool) -> Vec<String> {
+/// The details of the reflected XSS issues of a scan, with or without the
+/// extension, and the names its requests carried.
+fn scan(with_extension: bool) -> (Vec<String>, Vec<String>) {
     crate::test_checks();
-    let port = greeter();
+    let (port, names) = greeter();
     let shared = crate::net::Shared::in_memory();
+    let payload = |i: usize| (format!("tok{i}"), format!("tok{i}.oast.test"));
+    shared.oob.stock((0..200).map(payload));
     if with_extension {
         crate::ext_host::with_host(&shared, |h| {
             h.extensions
@@ -90,16 +99,19 @@ fn reflected(with_extension: bool) -> Vec<String> {
     }
     assert!(!shared.scan.is_busy(), "the scan did not finish");
     let issues = shared.issues.lock();
-    (issues.iter())
+    let details = (issues.iter())
         .filter(|i| i.name.starts_with("Cross-site scripting (reflected)"))
         .map(|i| i.detail.clone())
-        .collect()
+        .collect();
+    (details, names.lock().clone())
 }
 
 #[test]
 fn a_scan_attacks_the_point_an_extension_provides() {
-    let (without, with) = (reflected(false), reflected(true));
+    let ((without, _), (with, names)) = (scan(false), scan(true));
     assert!(without.is_empty(), "{without:?}");
     assert_eq!(with.len(), 1, "{with:?}");
     assert!(with[0].contains("hidden"), "{with:?}");
+    // The point has Collaborator payloads of its own.
+    assert!(names.iter().any(|n| n.contains(".oast.test")), "{names:?}");
 }

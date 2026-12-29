@@ -13,5 +13,4 @@ Two things changed for extensions of both APIs:
   highlighted in the issue and in its report.
 - WebProbe's own scan checks attack the insertion points that an extension
   provides, for example a value inside an encoding only the extension knows.
-  Until now only the extension's own checks used them. Checks that need a
-  Collaborator payload leave these points out.
+  Until now only the extension's own checks used them.
