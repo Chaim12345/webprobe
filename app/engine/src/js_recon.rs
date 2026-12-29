@@ -253,6 +253,13 @@ const FILLED_IN: &str = "1";
 /// minifier uses the same few for everything.
 const SHORT_NAME_FOR: usize = 2_000;
 
+/// The longest address that is put together. A script can add to a name again
+/// and again (`a = a + "/x"`), and each turn keeps all of the turns before it.
+const BUILT_LENGTH: usize = 2_000;
+
+/// The most bytes that one script's bases and addresses may take together.
+const BUILT_BYTES: usize = 1 << 20;
+
 /// The addresses `text` puts together from a base and the rest, or with a
 /// value in the middle, with [`FILLED_IN`] for each value:
 /// `` `${API}/users/${id}` ``, `this.host + "/search?q=" + term`. The base is
@@ -282,21 +289,36 @@ fn built_urls(text: &str) -> Vec<String> {
     fn last_name(expression: &str) -> &str {
         expression.rsplit('.').next().unwrap_or(expression)
     }
-    let mut bases: BTreeMap<&str, Vec<(usize, String)>> = BTreeMap::new();
-    let known = |bases: &BTreeMap<&str, Vec<(usize, String)>>, expression: &str, at: usize| {
+    type Bases<'a> = BTreeMap<&'a str, Vec<(usize, Option<String>)>>;
+    let mut bases = Bases::new();
+    let known = |bases: &Bases, expression: &str, at: usize| {
         let name = last_name(expression);
         let given = bases.get(name)?;
         let (since, base) = &given[given.partition_point(|(p, _)| *p < at).checked_sub(1)?];
-        (name.len() > 2 || at - since < SHORT_NAME_FOR).then(|| base.clone())
+        let kept = name.len() > 2 || at - since < SHORT_NAME_FOR;
+        kept.then(|| base.clone())
     };
-    let join = |base: &str, rest: &str| format!("{}{rest}", base.trim_end_matches('/'));
+    let room = std::cell::Cell::new(BUILT_BYTES);
+    let join = |base: &str, rest: &str| {
+        let base = base.trim_end_matches('/');
+        let length = base.len() + rest.len();
+        let left = room.get().checked_sub(length)?;
+        (length <= BUILT_LENGTH).then(|| {
+            room.set(left);
+            format!("{base}{rest}")
+        })
+    };
     for c in BASE.captures_iter(text) {
         let (Some(name), Some(value)) = (c.get(1), c.get(4)) else {
             continue;
         };
         let on = c.get(2).or_else(|| c.get(3));
         let base = on.and_then(|on| known(&bases, on.as_str(), on.start()));
-        let value = join(&base.unwrap_or_default(), value.as_str());
+        // A name whose value got too long stays without one: from there on it
+        // is neither what it was before nor the site's own address.
+        let value = base
+            .unwrap_or_else(|| Some(String::new()))
+            .and_then(|base| join(&base, value.as_str()));
         bases
             .entry(name.as_str())
             .or_default()
@@ -312,16 +334,19 @@ fn built_urls(text: &str) -> Vec<String> {
             continue;
         }
         let rest = VALUE.replace_all(rest.as_str(), FILLED_IN);
-        out.push(join(&base.unwrap_or_default(), &rest));
+        let base = base.unwrap_or_else(|| Some(String::new()));
+        out.extend(base.and_then(|base| join(&base, &rest)));
     }
     for c in JOINED.captures_iter(text) {
         let (Some(on), Some(rest)) = (c.get(1), c.get(2)) else {
             continue;
         };
-        let Some(base) = known(&bases, on.as_str(), on.start()) else {
+        let Some(base) = known(&bases, on.as_str(), on.start()).flatten() else {
             continue;
         };
-        let mut url = join(&base, rest.as_str());
+        let Some(mut url) = join(&base, rest.as_str()) else {
+            continue;
+        };
         if c.get(3).is_some() && url.ends_with(['/', '=']) {
             url.push_str(FILLED_IN);
         }
@@ -453,6 +478,19 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    /// Each turn of this used to keep all of the turns before it.
+    #[test]
+    fn a_script_that_adds_to_a_name_again_and_again_costs_no_more_than_its_size() {
+        let script = "path = path + \"/abcdefgh\";".repeat(4_000);
+        let built = built_urls(&script);
+        assert!(built.iter().all(|url| url.len() <= 2_000));
+        let bytes: usize = built.iter().map(String::len).sum();
+        assert!(bytes < 1_000_000, "{bytes}");
+        // What comes after it is still read.
+        let more = format!("{script}const api = \"/api\"; get(api + \"/users\");");
+        assert!(built_urls(&more).contains(&"/api/users".to_string()));
     }
 
     #[test]
