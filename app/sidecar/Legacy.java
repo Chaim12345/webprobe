@@ -88,6 +88,16 @@ final class Legacy {
         return out.toByteArray();
     }
 
+    /** '+' and every whole %hh; any other '%' stays, as traffic has them. */
+    static byte[] urlDecode(byte[] in) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(in.length);
+        for (int i = 0; i < in.length; i++) {
+            int hi = in[i] == '%' && i + 2 < in.length ? Character.digit(in[i + 1], 16) : -1, lo = hi < 0 ? -1 : Character.digit(in[i + 2], 16);
+            if (lo >= 0) { out.write(hi << 4 | lo); i += 2; } else out.write(in[i] == '+' ? ' ' : in[i]);
+        }
+        return out.toByteArray();
+    }
+
     /** Each char's low byte: Burp's String-to-bytes for the legacy helpers. */
     static byte[] lowBytes(String s) {
         byte[] b = new byte[s.length()];
@@ -141,7 +151,13 @@ final class Legacy {
         List<Object> listed = new CopyOnWriteArrayList<>();
         o.on("register" + kind, a -> { synchronized (REGISTRATIONS) { addUnique(listed, a[0]); register.accept(a[0]); } return null; })
          .on("get" + (kind.endsWith("y") ? kind.substring(0, kind.length() - 1) + "ies" : kind + "s"), a -> new ArrayList<>(listed))
-         .on("remove" + kind, a -> { synchronized (REGISTRATIONS) { removeIdentity(listed, a[0]); dereg(hook, a[0]); } return null; });
+         .on("remove" + kind, a -> {
+             Object made;
+             synchronized (REGISTRATIONS) { removeIdentity(listed, a[0]); made = REGISTRATIONS.remove(new RegKey(hook, a[0])); }
+             // Outside the lock: an editor's goes through the Swing thread, where a listener may be waiting for the lock.
+             if (made instanceof burp.api.montoya.core.Registration r) r.deregister();
+             return null;
+         });
     }
 
     // ------------------------------------------------------------ lookup
@@ -260,8 +276,8 @@ final class Legacy {
              Msg src = unpack(a[0]);
              return proxy("burp.IHttpRequestResponsePersisted", messageTable(src).on("deleteTempFiles", x -> null));
          })
-         .on("createMessageEditor", a -> messageEditor(a[0], Boolean.TRUE.equals(a[1])))
-         .on("createTextEditor", a -> textEditor(true))
+         .on("createMessageEditor", a -> editor("burp.IMessageEditor", (Boolean) a[1]))
+         .on("createTextEditor", a -> editor("burp.ITextEditor", true))
          .on("isInScope", a -> Engine.scope().isInScope(String.valueOf(a[0])))
          .on("includeInScope", a -> { Engine.scope().includeInScope(String.valueOf(a[0])); return null; })
          .on("excludeFromScope", a -> { Engine.scope().excludeFromScope(String.valueOf(a[0])); return null; })
@@ -299,45 +315,22 @@ final class Legacy {
         return callbacksObject;
     }
 
-    /** IMessageEditor over a plain text area (the bytes shown as Latin-1). */
-    private static Object messageEditor(Object controller, boolean editable) {
-        javax.swing.JTextArea area = new javax.swing.JTextArea(20, 80);
-        area.setEditable(editable);
-        area.setFont(new java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, 12));
-        javax.swing.JScrollPane pane = new javax.swing.JScrollPane(area);
-        boolean[] modified = { false };
-        area.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
-            public void insertUpdate(javax.swing.event.DocumentEvent e) { modified[0] = true; }
-            public void removeUpdate(javax.swing.event.DocumentEvent e) { modified[0] = true; }
-            public void changedUpdate(javax.swing.event.DocumentEvent e) { modified[0] = true; }
-        });
-        return proxy("burp.IMessageEditor", Api.obj()
-                .on("getComponent", a -> pane)
-                .on("setMessage", a -> {
-                    byte[] m = (byte[]) a[0];
-                    area.setText(m == null ? "" : new String(m, L1));
-                    area.setCaretPosition(0);
-                    modified[0] = false;
-                    return null;
+    /** IMessageEditor and ITextEditor, over the editor the Montoya API makes. */
+    private static Object editor(String iface, boolean editable) {
+        var e = (burp.api.montoya.ui.editor.RawEditor) Ui.TextEditor.create(burp.api.montoya.ui.editor.RawEditor.class, new Object[0]);
+        e.setEditable(editable);
+        Api.Impl set = a -> { e.setContents(a[0] == null ? null : Messages.bytes((byte[]) a[0])); return null; };
+        Api.Impl get = a -> e.getContents().getBytes(), modified = a -> e.isModified();
+        Api.Impl selected = a -> e.selection().map(x -> x.contents().getBytes()).orElse(null);
+        return proxy(iface, Api.obj()
+                .on("getComponent", a -> e.uiComponent()).on("setMessage", set).on("setText", set).on("getMessage", get).on("getText", get)
+                .on("isMessageModified", modified).on("isTextModified", modified).on("getSelectedData", selected).on("getSelectedText", selected)
+                // Without a selection both offsets are the caret's.
+                .on("getSelectionBounds", a -> {
+                    var at = e.selection().map(x -> x.offsets());
+                    return at.isPresent() ? new int[] { at.get().startIndexInclusive(), at.get().endIndexExclusive() } : new int[] { e.caretPosition(), e.caretPosition() };
                 })
-                .on("getMessage", a -> area.getText().getBytes(L1))
-                .on("isMessageModified", a -> modified[0])
-                .on("getSelectedData", a -> area.getSelectedText() == null ? null : area.getSelectedText().getBytes(L1))
-                .on("getSelectionBounds", a -> new int[] { area.getSelectionStart(), area.getSelectionEnd() }));
-    }
-
-    private static Object textEditor(boolean editable) {
-        javax.swing.JTextArea area = new javax.swing.JTextArea(20, 80);
-        area.setEditable(editable);
-        javax.swing.JScrollPane pane = new javax.swing.JScrollPane(area);
-        return proxy("burp.ITextEditor", Api.obj()
-                .on("getComponent", a -> pane)
-                .on("setEditable", a -> { area.setEditable(Boolean.TRUE.equals(a[0])); return null; })
-                .on("setText", a -> { area.setText(new String((byte[]) a[0], L1)); return null; })
-                .on("getText", a -> area.getText().getBytes(L1))
-                .on("isTextModified", a -> false)
-                .on("getSelectedText", a -> area.getSelectedText() == null ? null : area.getSelectedText().getBytes(L1))
-                .on("getSelectionBounds", a -> new int[] { area.getSelectionStart(), area.getSelectionEnd() })
+                .on("setEditable", a -> { e.setEditable((Boolean) a[0]); return null; })
                 .on("setSearchExpression", a -> null));
     }
 
@@ -1410,7 +1403,8 @@ final class Legacy {
                 .on("getInvocationContext", a -> (byte) ctx)
                 .on("getSelectionBounds", a -> bounds)
                 .on("getSelectedMessages", a -> messages.length == 0 ? null : messages)
-                .on("getSelectedIssues", a -> (Object) java.lang.reflect.Array.newInstance(cls("burp.IScanIssue"), 0)));
+                .on("getSelectedIssues", a -> ev.selectedIssues().isEmpty() ? null
+                        : LegacyCalls.array("burp.IScanIssue", ev.selectedIssues().stream().map(Legacy::legacyIssue).toList())));
     }
 
     /** A message whose setRequest / setResponse also reach the editor. */
@@ -1457,9 +1451,8 @@ final class Legacy {
              for (Object p : analyzeRequest(null, (byte[]) a[0]).params) if (paramName(p).equals(a[1])) return p;
              return null;
          })
-         .on("urlDecode", a -> a[0] instanceof byte[] b
-                 ? java.net.URLDecoder.decode(new String(b, L1), L1).getBytes(L1)
-                 : java.net.URLDecoder.decode(String.valueOf(a[0]), StandardCharsets.UTF_8))
+         .on("urlDecode", a -> a[0] instanceof byte[] b ? urlDecode(b)
+                 : new String(urlDecode(String.valueOf(a[0]).getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8))
          .on("urlEncode", a -> a[0] instanceof byte[] b
                  ? legacyUrlEncode(b)
                  : new String(legacyUrlEncode(lowBytes(String.valueOf(a[0]))), L1))
@@ -1720,24 +1713,19 @@ final class Legacy {
                 .on("getBodyOffset", a -> bodyOffset(raw))
                 .on("getStatusCode", a -> resp.statusCode())
                 .on("getCookies", a -> cookies(raw))
-                .on("getStatedMimeType", a -> statedMime(raw))
-                .on("getInferredMimeType", a -> statedMime(raw)));
+                .on("getStatedMimeType", a -> mime(resp.statedMimeType()))
+                .on("getInferredMimeType", a -> mime(resp.inferredMimeType())));
     }
 
-    private static String statedMime(byte[] raw) {
-        Messages.Raw r = Messages.Raw.parse(raw);
-        String ct = r.value("Content-Type");
-        if (ct == null) return "";
-        int semi = ct.indexOf(';');
-        String t = (semi < 0 ? ct : ct.substring(0, semi)).trim().toLowerCase(Locale.ROOT);
-        return switch (t) {
-            case "text/html" -> "HTML";
-            case "application/json", "text/json" -> "JSON";
-            case "application/xml", "text/xml" -> "XML";
-            case "text/plain" -> "text";
-            case "text/css" -> "CSS";
-            case "application/javascript", "text/javascript", "application/x-javascript" -> "script";
-            default -> t.startsWith("image/") ? t.substring(6).toUpperCase(Locale.ROOT) : "";
+    /** The old API's word for a type ("" for none it has a word for). */
+    static String mime(burp.api.montoya.http.message.MimeType t) {
+        return switch (t.name()) {
+            case "HTML", "JSON", "XML", "CSS" -> t.name();
+            case "PLAIN_TEXT" -> "text";
+            case "SCRIPT", "SOUND", "VIDEO" -> t.name().toLowerCase(Locale.ROOT);
+            case "APPLICATION_FLASH" -> "flash";
+            case "IMAGE_UNKNOWN" -> "image";
+            default -> t.name().startsWith("IMAGE_") ? t.name().substring(6) : "";
         };
     }
 

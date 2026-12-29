@@ -115,7 +115,8 @@ The names are those of the interface; what is not in a row throws, as any unsupp
 | `exitSuite` | not planned | as `shutdown` |
 | scanner and scope listeners, `registerScannerInsertionPointProvider`, `registerIntruderPayloadGeneratorFactory`, `registerSessionHandlingAction` | full | a check gets an old provider's point as the object the provider made. An attack's template has the one-byte `§` around its positions |
 | `createBurpCollaboratorClientContext` | full | an interaction is fetched once. The property names and the format of `time_stamp` (`2026-Dec-29 07:30:00 UTC`) are the ones extensions read, not compared with a running Burp. The Infiltrator calls answer with empty lists: WebProbe has none |
-| message editor tabs | to do | |
+| `registerMessageEditorTabFactory`, `createMessageEditor`, `createTextEditor` | full | the tabs are shown and follow the message as Montoya editors do (the userInterface row), one for requests and one for responses; a response tab is not editable. The controller answers from the message shown. An editor made for an extension does not show other extensions' tabs |
+| `IContextMenuInvocation` | full | `getSelectedIssues` has the issues of the scanner's lists, and null elsewhere; `getInputEvent` is null: WebProbe draws the menu |
 
 ## Unmodified BApps checked on the QA display (screenshots in `qa/r03-2026-11-18/`)
 
