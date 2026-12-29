@@ -1577,6 +1577,7 @@ pub(crate) fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(Strin
     crate::util::remember_binary_body(&r.request);
     let request = String::from_utf8_lossy(&r.request).into_owned();
     app.repeater.capture_body(id, &request);
+    webprobe_core::conversion_tags::traffic::came_with_traffic(&app.shared, id, request.as_bytes());
     let mut reps = app.shared.repeaters.lock();
     reps.push(crate::net::RepTab {
         id,

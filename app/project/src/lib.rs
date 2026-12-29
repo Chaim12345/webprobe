@@ -6,8 +6,8 @@
 // The names the files know the engine by.
 use webprobe_api_client::{api_client, authz};
 use webprobe_engine_base::{
-    authn, ext_calls, intruder_run, keystore, log_expr, resource_pool, scan_config, signing,
-    tool_settings, traffic_log,
+    authn, conversion_tags, ext_calls, intruder_run, keystore, log_expr, resource_pool,
+    scan_config, signing, tool_settings, traffic_log,
 };
 #[cfg(not(test))]
 use webprobe_engine_base::{burp_config, crawled_pages, jwt_keys, net, scan, sensitive, tasks};

@@ -339,6 +339,7 @@ pub fn send_following(
         service,
         None,
         None,
+        None,
         mode,
         process_cookies,
         true,
@@ -352,10 +353,11 @@ pub fn send_following(
 /// "Enforce protocol choice on cross-domain redirections" setting (see
 /// [`hop_choice`]). Conversion tags in `req` are expanded here, before the
 /// first hop, when Repeater's switch is on; `update_content_length` is
-/// Repeater's "Update Content-Length" for that expanded request.
+/// Repeater's "Update Content-Length" for that expanded request. `tab` is the
+/// tab it is from: the tags that came into it with traffic stay text.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the send's settings, as send_following takes them, plus four"
+    reason = "the send's settings, as send_following takes them, plus five"
 )]
 pub fn send_following_with(
     shared: &net::Shared,
@@ -363,6 +365,7 @@ pub fn send_following_with(
     service: &Service,
     tab_choice: Option<net::Http2Choice>,
     sni: Option<String>,
+    tab: Option<u64>,
     mode: FollowMode,
     process_cookies: bool,
     enforce_protocol: bool,
@@ -380,14 +383,12 @@ pub fn send_following_with(
     let mut cross_domain = false;
     // Only what the user wrote is read for tags: a redirection's request is
     // made from the expanded one and is not read again.
-    let expanded = match webprobe_core::conversion_tags::prepare(
+    let expanded = match webprobe_core::conversion_tags::traffic::prepare_tab(
         shared,
-        webprobe_core::conversion_tags::TagTool::Repeater,
+        tab,
         req,
         update_content_length,
-    )
-    .map(webprobe_core::conversion_tags::changed)
-    {
+    ) {
         Ok(expanded) => expanded,
         Err(e) => {
             return FollowResult {
@@ -2059,6 +2060,9 @@ pub fn apply_tab_command(
                 sni.insert(id, name);
             }
             let src_ws = reps.get(idx).and_then(|t| t.ws);
+            if let Some(from) = reps.get(idx) {
+                webprobe_core::conversion_tags::traffic::copy(shared, from.id, id);
+            }
             let at = duplicate_tab(&mut reps, idx, id);
             // #1131: a duplicated WebSocket tab gets a session of its own
             // (Burp's Clone), not the original's or none.
@@ -2080,6 +2084,9 @@ pub fn apply_tab_command(
                     .clone()
                     .map(|h| (c.host.clone(), c.port, c.https, h))
             });
+            if let Some(from) = st.closed.last() {
+                webprobe_core::conversion_tags::traffic::copy(shared, from.id, id);
+            }
             let at = reopen_tab(&mut reps, &mut st.closed, id);
             // #1131: a reopened WebSocket tab is a WebSocket tab again.
             if let (Some(at), Some((host, port, tls, handshake))) = (at, ws) {
@@ -2506,12 +2513,13 @@ pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<net::Tab
     Some((r.request.clone(), service, r.response.clone()))
 }
 
-fn sent_to(service: &Service, request: &[u8]) -> crate::sent::Sent {
+fn sent_to(app: &crate::App, service: &Service, request: &[u8]) -> crate::sent::Sent {
     crate::sent::Sent {
         request: request.to_vec(),
         host: service.host.clone(),
         port: service.port,
         https: service.https,
+        tab: selected_tab_id(app),
     }
 }
 
@@ -2519,14 +2527,16 @@ fn sent_to(service: &Service, request: &[u8]) -> crate::sent::Sent {
 /// when the tab knows it, else `req`, the editor's.
 fn answered(app: &crate::App, req: &str, svc: &Service) -> crate::sent::Sent {
     match redirect_source(app) {
-        Some((request, service, _)) => {
-            sent_to(&service, &util::restore_binary_body(request.as_bytes()))
-        }
-        None => sent_to(svc, &wire_of(app, req)),
+        Some((request, service, _)) => sent_to(
+            app,
+            &service,
+            &util::restore_binary_body(request.as_bytes()),
+        ),
+        None => sent_to(app, svc, &wire_of(app, req)),
     }
 }
 
-fn selected_tab_id(app: &crate::App) -> Option<u64> {
+pub(crate) fn selected_tab_id(app: &crate::App) -> Option<u64> {
     let reps = app.shared.repeaters.lock();
     selected(app.repeater.sel, reps.len()).map(|i| reps[i].id)
 }
@@ -2587,6 +2597,17 @@ pub fn can_follow(app: &mut crate::App) -> bool {
     })
 }
 
+/// A command rewrote the request of tab `tab`: a tag that only the new text
+/// has came out of the old one, not from the user.
+fn rewritten(app: &crate::App, tab: u64, before: &str, after: &str) {
+    webprobe_core::conversion_tags::traffic::came_out_of_a_change(
+        &app.shared,
+        tab,
+        before.as_bytes(),
+        after.as_bytes(),
+    );
+}
+
 /// "Follow redirection": load the follow-up request into the tab and point
 /// the target at it. The caller sends it.
 pub fn load_redirect(app: &mut crate::App) -> bool {
@@ -2602,22 +2623,17 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
     ) else {
         return false;
     };
-    // The server chose the Location: with the switch on, nothing in this
-    // request may be read as a tag when it is sent.
-    let next_req = if webprobe_core::conversion_tags::switched_on(
-        &app.shared,
-        webprobe_core::conversion_tags::TagTool::Repeater,
-    ) {
-        String::from_utf8_lossy(&webprobe_core::conversion_tags::escape(next_req.as_bytes()))
-            .into_owned()
-    } else {
-        next_req
-    };
     let mut reps = app.shared.repeaters.lock();
     let Some(i) = selected(app.repeater.sel, reps.len()) else {
         return false;
     };
     let t = &mut reps[i];
+    // The server chose the Location: nothing in this request is a tag.
+    webprobe_core::conversion_tags::traffic::came_with_traffic(
+        &app.shared,
+        t.id,
+        next_req.as_bytes(),
+    );
     t.request = next_req;
     t.host = next.host;
     t.port = next.port;
@@ -2838,7 +2854,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 app.comparer.push_bytes(text.as_bytes());
             } else {
                 let wire = wire_of(app, &req);
-                let sent = sent_to(&svc, &wire);
+                let sent = sent_to(app, &svc, &wire);
                 app.comparer.push_sent(&wire, sent);
             }
             toast(Level::Success, "Sent to Comparer");
@@ -2864,6 +2880,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             let mut reps = app.shared.repeaters.lock();
             if let Some(i) = selected(app.repeater.sel, reps.len()) {
                 let changed = toggle_request_method(&reps[i].request);
+                rewritten(app, reps[i].id, &reps[i].request, &changed);
                 reps[i].request = changed;
             }
         }
@@ -2875,7 +2892,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             };
             let binary = util::binary_body_of(reps[i].request.as_bytes()).is_some();
             match convert_body_encoding(&reps[i].request, to, &boundary).filter(|_| !binary) {
-                Some(changed) => reps[i].request = changed,
+                Some(changed) => {
+                    rewritten(app, reps[i].id, &reps[i].request, &changed);
+                    reps[i].request = changed;
+                }
                 None => toast(
                     Level::Info,
                     "The request has no text body of parameters to convert",
@@ -2885,7 +2905,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         RepAction::ConvertBody(to) => {
             let mut reps = app.shared.repeaters.lock();
             if let Some(i) = selected(app.repeater.sel, reps.len()) {
+                let before = reps[i].request.clone();
                 crate::convert_body_ui::apply(&mut reps[i].request, to);
+                rewritten(app, reps[i].id, &before, &reps[i].request);
             }
         }
         RepAction::GuessParameters => {
@@ -2902,11 +2924,13 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         }
         RepAction::ConvertSelection(transform) => {
             let sel = app.repeater.req_pane.sel;
+            let before = req.clone();
             let mut text = req;
             let converted =
                 sel.and_then(|s| crate::msgpane::transform_selection(&mut text, s, transform));
             match (converted, selected_tab_id(app)) {
                 (Some(new_sel), Some(tab)) => {
+                    rewritten(app, tab, &before, &text);
                     if let Some(t) = app.shared.repeaters.lock().iter_mut().find(|t| t.id == tab) {
                         t.request = text.clone();
                     }
@@ -2938,6 +2962,11 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ShowExpanded => {
+            // As Send reads it: tags that came with traffic are text.
+            let tab = selected_tab_id(app).unwrap_or_default();
+            let req =
+                webprobe_core::conversion_tags::traffic::escaped(&app.shared, tab, req.as_bytes());
+            let req = String::from_utf8_lossy(&req);
             crate::conversion_tags_ui::show_expanded(app, ctx, &req, app.repeater.update_cl);
         }
         RepAction::EditOwnTags => crate::conversion_tags_ui::edit_own(ctx),
@@ -3032,7 +3061,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_exchange(&t.history));
             match previous {
                 Some(prev) => {
-                    let earlier = sent_to(&svc, &prev.1);
+                    let earlier = sent_to(app, &svc, &prev.1);
                     let sent = answered(app, &req, &svc);
                     let response = resp.as_deref().unwrap_or_default();
                     app.comparer
@@ -3059,7 +3088,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             match previous {
                 Some(prev) => {
                     let wire = wire_of(app, &req);
-                    let sent = [&prev, &wire].map(|raw| sent_to(&svc, raw));
+                    let sent = [&prev, &wire].map(|raw| sent_to(app, &svc, raw));
                     let [first, second] = sent;
                     app.comparer.push_sent_pair((&prev, first), (&wire, second));
                     app.tab = Tab::Comparer;
@@ -3140,6 +3169,11 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
                 None => {
                     drop(reps);
                     let id = app.shared.rep.new_tab_id();
+                    webprobe_core::conversion_tags::traffic::came_with_traffic(
+                        &app.shared,
+                        id,
+                        req.as_bytes(),
+                    );
                     let tab = new_tab(id, &svc.host, svc.port, svc.https, req);
                     app.shared.repeaters.lock().push(tab);
                     app.repeater.sel = 0;
@@ -3147,6 +3181,11 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
                 }
             };
             let t = &mut reps[i];
+            webprobe_core::conversion_tags::traffic::came_with_traffic(
+                &app.shared,
+                t.id,
+                req.as_bytes(),
+            );
             t.request = req;
             t.host = svc.host;
             t.port = svc.port;
@@ -5571,6 +5610,7 @@ mod tests {
             history: Vec::new(),
             sni: None,
             made_by: None,
+            text_tags: Vec::new(),
             ws: None,
         };
         let d = crate::project::ProjectData {

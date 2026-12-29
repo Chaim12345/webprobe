@@ -8,6 +8,9 @@ pub struct Sent {
     pub host: String,
     pub port: u16,
     pub https: bool,
+    /// The Repeater tab it is from; None for a request out of the traffic,
+    /// in which nothing is a conversion tag.
+    pub tab: Option<u64>,
 }
 
 impl Sent {
@@ -19,6 +22,7 @@ impl Sent {
             host: e.host.clone(),
             port: e.port,
             https: e.https,
+            tab: None,
         }
     }
 }

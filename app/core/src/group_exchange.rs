@@ -167,9 +167,7 @@ pub(crate) fn finish_item(
     hooked: Option<Vec<u8>>,
 ) -> GroupResult {
     let shown = hooked.unwrap_or_else(|| request.to_vec());
-    let tagged =
-        crate::conversion_tags::switched_on(shared, crate::conversion_tags::TagTool::Repeater)
-            && crate::conversion_tags::has_tags(&item.request);
+    let tagged = expanded_of(shared, item).is_ok_and(|made| made.is_some());
     let ctx = net::SendContext::capture().with_expanded_tags(tagged);
     let protocol = if item.http2 && item.https {
         "HTTP/2"
@@ -220,21 +218,30 @@ pub(crate) fn finish_item(
     }
 }
 
+/// The item's request with its conversion tags expanded; None when it goes as
+/// it is.
+fn expanded_of(
+    shared: &Shared,
+    item: &GroupItem,
+) -> Result<Option<Vec<u8>>, crate::conversion_tags::TagError> {
+    crate::conversion_tags::traffic::prepare_tab(
+        shared,
+        Some(item.tab),
+        &item.request,
+        item.update_content_length,
+    )
+}
+
 /// Session rules + cookie jar rewrite a request before it goes out;
 /// returns what should be shown in the log when it differs.
 pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     let ctx = net::SendContext::capture();
     // Conversion tags first: the cookie jar and the session rules work on
     // the request that is sent.
-    let expanded = crate::conversion_tags::prepare(
-        shared,
-        crate::conversion_tags::TagTool::Repeater,
-        &item.request,
-        item.update_content_length,
-    )
-    .map_err(|e| e.to_string())?;
-    let req = net::jar_request(shared, &ctx, &item.host, item.https, &expanded);
-    let req = net::session_request(shared, &ctx, &expanded, item.port, item.https, req)?;
+    let expanded = expanded_of(shared, item).map_err(|e| e.to_string())?;
+    let expanded = expanded.as_deref().unwrap_or(&item.request);
+    let req = net::jar_request(shared, &ctx, &item.host, item.https, expanded);
+    let req = net::session_request(shared, &ctx, expanded, item.port, item.https, req)?;
     let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
     Ok((req.into_owned(), hooked))
 }

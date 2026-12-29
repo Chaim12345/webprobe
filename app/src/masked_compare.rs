@@ -9,9 +9,11 @@ use crate::repeater_ops::{FollowMode, Service, send_following_with};
 use crate::sent::Sent;
 use crate::{App, feedback, net, theme};
 use eframe::egui::{self, RichText};
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use webprobe_core::compare::{self, Comparison};
+use webprobe_core::conversion_tags as tags;
 
 /// How often each of the two requests can be sent.
 const TIMES: std::ops::RangeInclusive<usize> = 2..=10;
@@ -121,6 +123,15 @@ fn send_all(
     Ok(answers)
 }
 
+/// The request as Repeater has to get it. The user wrote no conversion tag in
+/// one that is not from a tab.
+fn to_send<'a>(shared: &net::Shared, sent: &'a Sent) -> Cow<'a, [u8]> {
+    match sent.tab {
+        None if tags::switched_on(shared, tags::TagTool::Repeater) => tags::escape(&sent.request),
+        _ => Cow::Borrowed(&sent.request),
+    }
+}
+
 fn start(app: &mut App, ctx: &egui::Context) {
     let Some(pair) = &app.comparer.masked.asked else {
         return;
@@ -143,12 +154,14 @@ fn start(app: &mut App, ctx: &egui::Context) {
         let send = |sent: &Sent| {
             let text = String::from_utf8_lossy(&sent.request);
             let choice = crate::repeater_ops::http2_choice(&text, alpn, strip);
+            let request = to_send(&shared, sent);
             let got = send_following_with(
                 &shared,
-                &sent.request,
+                &request,
                 &sent.service(),
                 Some(choice),
                 None,
+                sent.tab,
                 FollowMode::Never,
                 false,
                 false,
@@ -266,7 +279,27 @@ mod tests {
             host: "127.0.0.1".into(),
             port,
             https: false,
+            tab: None,
         }
+    }
+
+    /// A request out of the traffic is sent again as it was, whatever it has
+    /// that looks like a tag; the user's tags in a Repeater tab work.
+    #[test]
+    fn a_tag_in_a_request_from_the_traffic_is_text() {
+        let shared = net::Shared::in_memory();
+        let mut settings = webprobe_core::tool_settings::get(&shared);
+        settings.repeater_expand_tags = true;
+        webprobe_core::tool_settings::set(&shared, settings);
+        let mut sent = sent("GET", 80, "/<@uppercase>a</@uppercase>");
+        let goes = |sent: &Sent| {
+            let text = to_send(&shared, sent);
+            let made = tags::traffic::prepare_tab(&shared, sent.tab, &text, false).unwrap();
+            made.unwrap_or_else(|| text.into_owned())
+        };
+        assert_eq!(goes(&sent), sent.request);
+        sent.tab = Some(7);
+        assert!(goes(&sent).starts_with(b"GET /A HTTP/1.1"));
     }
 
     #[test]

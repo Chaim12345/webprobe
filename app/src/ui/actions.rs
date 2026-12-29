@@ -317,6 +317,7 @@ pub(crate) fn send_entry_to_repeater(app: &mut App, e: &net::HistEntry) {
     // AR-09: the tab keeps the bytes of a binary body just remembered for
     // it, before another entry with the same text is sent here.
     app.repeater.capture_body(id, &request);
+    webprobe_core::conversion_tags::traffic::came_with_traffic(&app.shared, id, request.as_bytes());
     let mut reps = app.shared.repeaters.lock();
     reps.push(net::RepTab {
         id,
@@ -386,8 +387,12 @@ pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
     let Some((request, https, host, port)) = current_repeater(app) else {
         return;
     };
+    let selected = crate::repeater_ops::selected_tab_id(app);
     let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
+    if let Some(from) = selected {
+        webprobe_core::conversion_tags::traffic::copy(&app.shared, from, id);
+    }
     reps.push(net::RepTab {
         id,
         name: id.to_string(),
