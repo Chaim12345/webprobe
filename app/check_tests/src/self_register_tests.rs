@@ -198,7 +198,8 @@ fn a_sign_up_form_drawn_by_a_script_is_filled_against_live_browser() {
     let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     cfg.crawl.engine = "Chromium".into();
-    cfg.crawl.max_minutes = 2;
+    // Only a limit: under coverage two minutes were not always enough (#2374).
+    cfg.crawl.max_minutes = 5;
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
     let seen = seen.lock();
@@ -211,7 +212,10 @@ fn a_sign_up_form_drawn_by_a_script_is_filled_against_live_browser() {
     );
     // The account page is only reached by the crawl that follows, which
     // starts with the stored token.
-    assert!(seen.iter().any(|r| r == "GET /api/private +"), "{seen:?}");
+    assert!(
+        seen.iter().any(|r| r == "GET /api/private +"),
+        "{seen:?} {events:?}"
+    );
 }
 
 #[test]

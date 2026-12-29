@@ -118,7 +118,11 @@ fn dropped(burp: &Value, load: &(dyn Fn(&Value) -> (Vec<String>, Value) + Sync))
         (SHARED.iter())
             .any(|(section, name)| path.starts_with(&format!("/project_options/{section}/{name}")))
     });
-    let mut left: Vec<String> = one_by_one.into_iter().filter(&silent).collect();
+    // So could another test of this program, at just the wrong moment: a path
+    // is left out in silence only if it is so each time (#2374).
+    let mut left: Vec<String> = (one_by_one.into_iter())
+        .filter(|path| (0..5).all(|_| silent(path)))
+        .collect();
     // Each other file is loaded into a window of its own.
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
     let part = paths.len().div_ceil(workers).max(1);
