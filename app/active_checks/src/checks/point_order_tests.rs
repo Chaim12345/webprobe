@@ -71,6 +71,7 @@ fn audit(shared: &Arc<Shared>, port: u16, checks: Vec<Fake>, skip_after: u64) ->
         cmd_reported: false,
         xpath_reported: false,
         in_script_or_attribute: false,
+        slow_pattern: false,
     };
     let run = PointChecks::new(&cx, &checks, skip_after);
     run.audit(&mut ScanState::default(), &mut pt, &AtomicBool::new(false));

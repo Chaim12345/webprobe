@@ -7,12 +7,13 @@
 //! the GET answer names, and the update did not send, is set to a random
 //! value in one more update, then read back. A field that now holds the
 //! random value was bound from the request. The original value is written
-//! back straight away, also when the scan has been stopped meanwhile.
+//! back straight away, also when the scan has been stopped meanwhile. For a
+//! POST that creates an object see `mass_assignment_new`.
 
 use super::*;
 
 /// Field names a caller is not meant to set.
-const PRIVILEGED: &[&str] = &[
+pub(super) const PRIVILEGED: &[&str] = &[
     "role",
     "roles",
     "admin",
@@ -125,6 +126,9 @@ impl RequestCheck for MassAssignment {
         else {
             return;
         };
+        if method.eq_ignore_ascii_case("POST") {
+            super::mass_assignment_new::run(cx, &sent);
+        }
         if json_object(&cx.baseline.raw).is_none() {
             return;
         }

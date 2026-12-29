@@ -24,6 +24,9 @@ pub(super) struct PointChecks<'a> {
     /// half of its own requests got no response.
     failed_checks: std::sync::atomic::AtomicU64,
     skip_after: u64,
+    /// A check found that the point's value stalls the server, so nothing
+    /// more is sent there.
+    slow_pattern: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> PointChecks<'a> {
@@ -38,6 +41,7 @@ impl<'a> PointChecks<'a> {
             taken: checks.iter().map(|_| Default::default()).collect(),
             failed_checks: Default::default(),
             skip_after,
+            slow_pattern: Default::default(),
         }
     }
 
@@ -48,6 +52,11 @@ impl<'a> PointChecks<'a> {
     /// Enough checks in a row failed that the rest of the point is skipped.
     pub(super) fn failed(&self) -> bool {
         self.skip_after > 0 && self.failed_in_a_row() >= self.skip_after
+    }
+
+    /// Nothing more is to be sent to this point.
+    fn done_early(&self) -> bool {
+        self.failed() || self.slow_pattern.load(Ordering::SeqCst)
     }
 
     fn on_its_own(&self, i: usize) -> bool {
@@ -70,6 +79,9 @@ impl<'a> PointChecks<'a> {
         let before = crate::net::scanner_sends();
         let started = std::time::Instant::now();
         check.run(self.cx, st, pt);
+        if pt.slow_pattern {
+            self.slow_pattern.store(true, Ordering::SeqCst);
+        }
         let after = crate::net::scanner_sends();
         let (sent, bad) = (after.0 - before.0, after.1 - before.1);
         crate::net::check_stats::record(&self.cx.shared, check.id(), sent, started.elapsed());
@@ -112,7 +124,7 @@ impl<'a> PointChecks<'a> {
                 if helped && self.on_its_own(i) {
                     continue;
                 }
-                if self.failed() {
+                if self.done_early() {
                     return;
                 }
                 if self.take(i) {
@@ -120,7 +132,7 @@ impl<'a> PointChecks<'a> {
                 }
             }
             // What no helper has come to, as when the pool stayed full.
-            while !self.failed()
+            while !self.done_early()
                 && let Some(i) = self.for_helper()
             {
                 if self.take(i) {
@@ -135,7 +147,7 @@ impl<'a> PointChecks<'a> {
         let permits = crate::resource_pool::scan_permits(&self.cx.shared);
         let over = || {
             self.cx.stopped()
-                || self.failed()
+                || self.done_early()
                 || item_failed.load(Ordering::SeqCst)
                 || self.for_helper().is_none()
         };
@@ -151,6 +163,7 @@ impl<'a> PointChecks<'a> {
                 cmd_reported: false,
                 xpath_reported: false,
                 in_script_or_attribute: false,
+                slow_pattern: false,
             };
             self.run_one(i, &mut st, &mut pt);
             debug_assert!(
@@ -158,7 +171,8 @@ impl<'a> PointChecks<'a> {
                     && !(pt.sqli_reported
                         || pt.cmd_reported
                         || pt.xpath_reported
-                        || pt.in_script_or_attribute),
+                        || pt.in_script_or_attribute
+                        || pt.slow_pattern),
                 "{} leaves something for the checks after it",
                 self.checks[i].id()
             );

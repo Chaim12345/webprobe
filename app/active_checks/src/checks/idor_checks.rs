@@ -12,6 +12,8 @@
 //! - the same request without its cookies and Authorization header is not
 //!   answered with the object (it is not public data),
 //!
+//! Objects that go by a name are looked for in `idor_by_name`.
+//!
 //! When the neighbour is refused, a client-held role cookie
 //! (`role`, `is_admin`, ...) raised to admin is tried as well: an
 //! application that takes the role from the cookie hands out other users'
@@ -269,6 +271,7 @@ impl RequestCheck for InsecureDirectObjectReference {
         if cx.stopped() || !cx.runs(self.issue()) || !cx.entry.method.eq_ignore_ascii_case("GET") {
             return;
         }
+        super::idor_by_name::run(cx);
         let Some(own) = cx.baseline.resp.as_deref().and_then(json_of) else {
             return;
         };

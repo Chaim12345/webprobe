@@ -7,6 +7,7 @@ use super::*;
 use crate::scan::timing::code::{code_time_detail, run_code_time_check};
 use crate::scan::timing::os::{os_time_detail, run_os_time_check};
 use crate::scan::timing::payload_html;
+use crate::scan::timing::redos::{redos_detail, run_redos_check};
 use crate::scan::timing::smuggling::{
     ATTACK_TIMEOUT, SmuggleOutcome, run_h2_cl, run_h2_smuggling_timeout, run_smuggling_timeout,
 };
@@ -312,6 +313,70 @@ impl PointCheck for CodeInjectionTime {
             let mut i = mk("high", lang.issue_name(), &cx.entry, text);
             i.confidence = "Firm".into();
             cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
+        }
+        cx.progress();
+    }
+}
+
+/// A regular expression that takes exponential time on the value (WebProbe
+/// extra, run only with "WebProbe extra checks" on).
+pub struct SlowRegularExpression;
+
+pub const REDOS_ISSUE: &str = "Regular expression denial of service";
+
+impl PointCheck for SlowRegularExpression {
+    fn id(&self) -> &'static str {
+        "active.regular-expression-dos"
+    }
+    fn issue(&self) -> &'static str {
+        REDOS_ISSUE
+    }
+    /// The values an application checks the form of: its parameters.
+    fn applies_to(&self, ip: &InsertionPoint) -> bool {
+        matches!(
+            ip.kind,
+            IpKind::Query
+                | IpKind::Body
+                | IpKind::Json(_)
+                | IpKind::Multipart { filename: None, .. }
+                | IpKind::XmlParam { .. }
+        )
+    }
+    fn server_side(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        if cx.stopped() || !crate::scan_config::run_extra_checks(&cx.shared) {
+            cx.progress();
+            return;
+        }
+        let ip = pt.ip;
+        // The same operation can be audited more than once, as recorded and
+        // from an API definition.
+        let path = cx.entry.path.split('?').next().unwrap_or("/");
+        let key = format!(
+            "slow-pattern|{}:{} {} {path} {}",
+            cx.host, cx.port, cx.entry.method, ip.name
+        );
+        let state = cx.state();
+        if state.openapi_hosts.lock().contains(&key) {
+            pt.slow_pattern = true;
+            return;
+        }
+        let (_, cfg) = timing_setup(cx, ip);
+        let mut sender = PointSender::new(cx, ip, &cfg);
+        if let Outcome::Hit(hit) = run_redos_check(&mut sender, cfg.baseline_ms, cfg.repeats) {
+            let text = redos_detail(
+                &hit,
+                &ip.describe_short(true),
+                &ip.describe_short(false),
+                sender.reference_ms,
+            );
+            let mut i = mk("medium", REDOS_ISSUE, &cx.entry, text);
+            i.confidence = "Firm".into();
+            cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
+            state.openapi_hosts.lock().insert(key);
+            pt.slow_pattern = true;
         }
         cx.progress();
     }
