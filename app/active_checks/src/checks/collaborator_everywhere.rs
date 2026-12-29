@@ -358,6 +358,7 @@ pub fn run_point_checks_counted(
                 cmd_reported: false,
                 xpath_reported: false,
                 in_script_or_attribute: false,
+                slow_pattern: false,
             };
             // Failed checks in a row on this point. A check failed when
             // more than half of its own requests got no response.
@@ -404,6 +405,9 @@ pub fn run_point_checks_counted(
                 }
                 if errors.skip_point_after > 0 && failed_checks >= errors.skip_point_after {
                     point_failed = true;
+                    break;
+                }
+                if pt.slow_pattern {
                     break;
                 }
             }

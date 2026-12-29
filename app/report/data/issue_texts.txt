@@ -108,6 +108,7 @@ cwe 1021 Improper Restriction of Rendered UI Layers or Frames
 cwe 1059 Insufficient Technical Documentation
 cwe 1275 Sensitive Cookie with Improper SameSite Attribute
 cwe 1321 Improperly Controlled Modification of Object Prototype Attributes
+cwe 1333 Inefficient Regular Expression Complexity
 cwe 1336 Improper Neutralization of Special Elements Used in a Template Engine
 cwe 1385 Missing Origin Validation in WebSockets
 cwe 1391 Use of Weak Credentials
@@ -199,6 +200,11 @@ Request data is placed in an XML document without being escaped. The sender can 
 @ High 611 cs:XML_External_Entity_Prevention
 The XML parser resolves external entities that the sender defines in the document. They can point to files on the server or to addresses on its network, so the sender can read local files, make the server send requests and sometimes stop it.
 > Turn off document type definitions in the XML parser. If they are needed, turn off external entities, external parameter entities and external DTD loading. Check each parser the application uses, including those inside libraries.
+
+# Regular expression denial of service
+@ Medium 1333 cs:Input_Validation
+The application checks a value with a regular expression that can match the same text in very many ways, for example because one repeat stands inside another as in `([0-9]+)+#`. When the text does not match in the end, the engine tries them all, and each further character doubles the work. A short value then keeps a processor busy for minutes or hours, and in a server that handles requests one at a time everybody waits.
+> Rewrite the expression so that no repeat stands inside another one over the same characters, or use a regular expression engine that works in linear time. Limit the length of the value before it is checked.
 
 # XML entity expansion
 @ Medium 776 cs:XML_External_Entity_Prevention

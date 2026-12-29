@@ -2,6 +2,8 @@ use super::*;
 
 /// Insertion-point checks, in run order.
 pub static POINT_CHECKS: &[&dyn PointCheck] = &[
+    // WebProbe extra, before the others: their payloads can hang what it finds.
+    &SlowRegularExpression,
     &LightProbes,
     &ExternalInteraction,
     &OsCommandInjection,
@@ -48,6 +50,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     // Last, so no existing check changes its place in the order.
     &XxeInValue,
     &ExpansionInValue,
+    &MarkdownLinkReflected,
 ];
 
 /// Request-level and host-level checks, in run order.

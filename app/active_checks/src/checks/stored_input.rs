@@ -460,6 +460,7 @@ pub static STORED_CHECKS: &[&dyn StoredCheck] = &[
     &SqlInjectionSecondOrder,
     &SuspiciousInputTransformationStored,
     &StaticJsStored,
+    &MarkdownLinkStored,
 ];
 
 /// Before stage A4 of a batch: every GET or HEAD item is requested once

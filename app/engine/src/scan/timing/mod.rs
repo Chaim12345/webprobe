@@ -339,6 +339,7 @@ pub mod cl0;
 pub mod client_desync;
 pub mod code;
 pub mod os;
+pub mod redos;
 pub mod smuggling;
 pub mod sql;
 pub mod sql_heavy;

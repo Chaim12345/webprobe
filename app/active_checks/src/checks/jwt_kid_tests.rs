@@ -81,6 +81,7 @@ fn run(
         cmd_reported: Default::default(),
         xpath_reported: Default::default(),
         in_script_or_attribute: Default::default(),
+        slow_pattern: false,
     };
     let _tool = crate::net::tool_scope("Scanner");
     probe(&cx, &mut st, &mut pt, &Schedule::OS_PING.with_unit(UNIT));
