@@ -1,5 +1,6 @@
 //! Target > Authorization: one identity's session (ledger NX-7), in a dialog:
-//! the login it signs in with and the rules that take values from the answers.
+//! the login it signs in with, the rules that take values from the answers or
+//! set parameters, and what a refusal looks like for it.
 
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::authz::{self, Place, Source, ValueRule};
@@ -11,6 +12,8 @@ use crate::{feedback, theme};
 pub(crate) const BUTTON: &str = "Session…";
 pub(crate) const KEEP_LABEL: &str = "Keep the login request's credentials in the project";
 pub(crate) const ADD_RULE: &str = "Add rule";
+pub(crate) const REMOVE_HINT: &str = "names in the URL, form or JSON body: role, debug";
+const REFUSED_HINT: &str = "for this identity, beside the rule of the whole matrix";
 
 /// The session part of an identity as typed.
 #[derive(Clone, Default, PartialEq)]
@@ -20,6 +23,9 @@ pub struct SignIn {
     pub login_env: String,
     pub expired_if: String,
     pub rules: Vec<ValueRule>,
+    /// Parameter names, comma separated.
+    pub remove_params: String,
+    pub refused_if: String,
 }
 
 /// Which identity's dialog is open, and what is typed beside it.
@@ -55,7 +61,12 @@ fn rule_row(ui: &mut Ui, i: usize, rule: &mut ValueRule, remove: &mut Option<usi
                         .changed();
                 }
             });
-        changed |= line(ui, &mut rule.expr, "Name, regex or /pointer", 190.0);
+        let hint = if rule.from == Source::Fixed {
+            "The value"
+        } else {
+            "Name, regex or /pointer"
+        };
+        changed |= line(ui, &mut rule.expr, hint, 190.0);
         ui.label("to");
         egui::ComboBox::from_id_salt(("authz_rule_into", i))
             .selected_text(rule.into.label())
@@ -136,10 +147,13 @@ pub(crate) fn show(
                 changed |= line(ui, &mut draft.expired_if, "empty: status 401", 240.0);
             });
             ui.separator();
-            ui.strong("Values taken from the answers");
+            ui.strong("Values put into the replays");
             note(
                 ui,
-                "Held in memory for the run only: never saved, reported or logged.",
+                "Values taken from the answers are held in memory for the run only: never \
+                 saved, reported or logged. A fixed value goes into a parameter or placeholder \
+                 and is saved in the project, unless the parameter's name says that it is a \
+                 secret (token, sid, api_key, password).",
             );
             let mut remove = None;
             for (i, rule) in draft.rules.iter_mut().enumerate() {
@@ -167,6 +181,15 @@ pub(crate) fn show(
                 });
                 changed = true;
             }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Parameters to remove");
+                changed |= line(ui, &mut draft.remove_params, REMOVE_HINT, 340.0);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Access is also refused when");
+                changed |= line(ui, &mut draft.refused_if, REFUSED_HINT, 480.0);
+            });
             if !error.is_empty() {
                 ui.label(RichText::new(error).size(12.0).color(theme::bad()));
             }

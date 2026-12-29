@@ -175,6 +175,24 @@ fn the_identity_editor_opens_the_login_and_adds_a_rule() {
     let held = authz::current(&app.shared).identities.clone();
     assert!(held[0].keep_login);
     assert_eq!(held[0].rules.len(), 1);
+
+    click(&ctx, &mut app, crate::authz_session_ui::REMOVE_HINT);
+    frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("role, debug".into())],
+    );
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&ctx, &mut app, vec![key(true), key(false)]);
+    frame(&ctx, &mut app, Vec::new());
+    let held = authz::current(&app.shared).identities.clone();
+    assert_eq!(held[0].remove_params, ["role", "debug"]);
 }
 
 /// #1873: half a name or cookie is not used for traffic.
