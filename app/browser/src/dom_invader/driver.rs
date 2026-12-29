@@ -62,9 +62,10 @@ struct Session {
     /// A gadget run: its script once DevTools has named it, and whether the
     /// page it was for has loaded, so that the script can go.
     gadgets: Option<(Option<String>, bool)>,
-    /// The script contexts alive in this session, each with its frame. A
-    /// context is forgotten when its frame loads another document.
-    contexts: HashMap<i64, String>,
+    /// The script contexts alive in this session, each with its frame and
+    /// the origin the browser gave it. A context is forgotten when its
+    /// frame loads another document.
+    contexts: HashMap<i64, (String, String)>,
     /// The frames whose document was last reported in this session.
     frames: HashSet<String>,
 }
@@ -73,8 +74,17 @@ struct Session {
 struct Document {
     /// Without the `#fragment`.
     url: String,
-    /// The request for it was held and its address was in scope.
+    /// The request for it was held and its address was in scope. An empty
+    /// frame has no request: it is checked when its holder is.
     checked: bool,
+    /// For an empty frame (`about:blank`, `about:srcdoc`): the address of
+    /// the document that holds it, which is the one its content belongs to.
+    holder: Option<String>,
+}
+
+/// Whether `url` is the address of a frame without a document of its own.
+fn empty(url: &str) -> bool {
+    matches!(url, "about:blank" | "about:srcdoc")
 }
 
 pub(crate) struct Driver {
@@ -334,7 +344,8 @@ impl Driver {
                     context["auxData"]["isDefault"].as_bool(),
                     self.sessions.get_mut(&session),
                 ) {
-                    state.contexts.insert(id, frame.to_string());
+                    let from = context["origin"].as_str().unwrap_or("").to_string();
+                    state.contexts.insert(id, (frame.to_string(), from));
                 }
             }
             ("Runtime.executionContextDestroyed", Some(session)) => {
@@ -528,7 +539,7 @@ impl Driver {
         };
         let url = frame["url"].as_str().unwrap_or("");
         // The contexts of the document before it are not this document's.
-        state.contexts.retain(|_, of| of != id);
+        state.contexts.retain(|_, (of, _)| of != id);
         state.frames.insert(id.to_string());
         // A frame inside the page has a parent; the page itself has none.
         let mut over = None;
@@ -549,10 +560,21 @@ impl Driver {
         if let Some(script) = over {
             self.remove_script(session, &script);
         }
-        let checked = self.approved.remove(id).as_deref() == Some(url);
+        let mut checked = self.approved.remove(id).as_deref() == Some(url);
+        let mut holder = None;
+        // An empty frame is asked for from nowhere. Its content is written
+        // by the document that holds it, so it is that document's.
+        if empty(url)
+            && let Some(parent) = frame["parentId"].as_str()
+            && let Some(around) = self.documents.get(parent)
+        {
+            checked = around.checked;
+            holder = Some(around.holder.clone().unwrap_or_else(|| around.url.clone()));
+        }
         let document = Document {
             url: url.to_string(),
             checked,
+            holder,
         };
         self.documents.insert(id.to_string(), document);
     }
@@ -628,8 +650,15 @@ impl Driver {
         // a document whose request was held and found in scope.
         let document = (self.sessions.get(session))
             .and_then(|state| state.contexts.get(&context?))
-            .and_then(|frame| self.documents.get(frame))
-            .filter(|document| document.checked && self.in_scope(&document.url));
+            .and_then(|(frame, from)| Some((self.documents.get(frame)?, from)))
+            .filter(|(document, from)| {
+                let address = document.holder.as_ref().unwrap_or(&document.url);
+                // An empty frame can be filled by another site than the one
+                // that holds it. The browser says whose script runs there.
+                let own = document.holder.is_none() || origin(address) == from.as_str();
+                document.checked && own && self.in_scope(address)
+            })
+            .map(|(document, _)| document);
         document
             .and_then(|document| self.parse(body, document))
             .unwrap_or(Report::NotTaken)
