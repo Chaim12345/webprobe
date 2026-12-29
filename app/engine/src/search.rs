@@ -37,6 +37,7 @@ use webprobe_support::sync::Mutex;
 pub enum SearchSource {
     Proxy,
     Repeater,
+    Organizer,
     Scanner,
     WebSockets,
     /// The pages a crawl found and the items added to the site map.
@@ -44,10 +45,11 @@ pub enum SearchSource {
 }
 
 impl SearchSource {
-    pub const ALL: [SearchSource; 5] = [
+    pub const ALL: [SearchSource; 6] = [
         SearchSource::Proxy,
         SearchSource::SiteMap,
         SearchSource::Repeater,
+        SearchSource::Organizer,
         SearchSource::Scanner,
         SearchSource::WebSockets,
     ];
@@ -57,6 +59,7 @@ impl SearchSource {
         match self {
             SearchSource::Proxy => "Proxy",
             SearchSource::Repeater => "Repeater",
+            SearchSource::Organizer => "Organizer",
             SearchSource::Scanner => "Scanner",
             SearchSource::WebSockets => "WebSockets",
             SearchSource::SiteMap => "Site map",
@@ -69,6 +72,7 @@ impl SearchSource {
         match name.trim().to_ascii_lowercase().as_str() {
             "proxy" => Some(SearchSource::Proxy),
             "repeater" => Some(SearchSource::Repeater),
+            "organizer" => Some(SearchSource::Organizer),
             "scanner" | "issues" => Some(SearchSource::Scanner),
             "websockets" | "websocket" | "ws" => Some(SearchSource::WebSockets),
             "sitemap" | "site map" | "site_map" => Some(SearchSource::SiteMap),
@@ -82,6 +86,7 @@ impl SearchSource {
 pub struct SearchTools {
     pub proxy: bool,
     pub repeater: bool,
+    pub organizer: bool,
     pub scanner: bool,
     pub websockets: bool,
     pub site_map: bool,
@@ -98,6 +103,7 @@ impl SearchTools {
         SearchTools {
             proxy: true,
             repeater: true,
+            organizer: true,
             scanner: true,
             websockets: true,
             site_map: true,
@@ -108,6 +114,7 @@ impl SearchTools {
         SearchTools {
             proxy: false,
             repeater: false,
+            organizer: false,
             scanner: false,
             websockets: false,
             site_map: false,
@@ -124,6 +131,7 @@ impl SearchTools {
         match source {
             SearchSource::Proxy => self.proxy,
             SearchSource::Repeater => self.repeater,
+            SearchSource::Organizer => self.organizer,
             SearchSource::Scanner => self.scanner,
             SearchSource::WebSockets => self.websockets,
             SearchSource::SiteMap => self.site_map,
@@ -134,6 +142,7 @@ impl SearchTools {
         match source {
             SearchSource::Proxy => &mut self.proxy,
             SearchSource::Repeater => &mut self.repeater,
+            SearchSource::Organizer => &mut self.organizer,
             SearchSource::Scanner => &mut self.scanner,
             SearchSource::WebSockets => &mut self.websockets,
             SearchSource::SiteMap => &mut self.site_map,
@@ -186,7 +195,10 @@ impl SearchKind {
         self == SearchKind::Text
             || matches!(
                 source,
-                SearchSource::Proxy | SearchSource::Repeater | SearchSource::SiteMap
+                SearchSource::Proxy
+                    | SearchSource::Repeater
+                    | SearchSource::Organizer
+                    | SearchSource::SiteMap
             )
     }
 
@@ -278,6 +290,8 @@ pub enum MatchLocation {
     ResponseBody,
     /// An issue's name, location or detail text.
     IssueText,
+    /// An Organizer item's name or note.
+    Note,
     Comment,
     Script,
     Reference,
@@ -292,6 +306,7 @@ impl MatchLocation {
             MatchLocation::ResponseHeaders => "Response headers",
             MatchLocation::ResponseBody => "Response body",
             MatchLocation::IssueText => "Issue",
+            MatchLocation::Note => "Note",
             MatchLocation::Comment => "Comment",
             MatchLocation::Script => "Script",
             MatchLocation::Reference => "Reference",
@@ -625,6 +640,23 @@ fn request_line(request: &[u8]) -> (String, String) {
         parts.next().unwrap_or_default().to_string(),
         parts.next().unwrap_or_default().to_string(),
     )
+}
+
+/// Method and path of an Organizer item, the path without the origin that a
+/// request to a proxy has before it.
+fn organizer_target(item: &webprobe_support::organizer::OrganizerItem) -> (String, String) {
+    let (method, target) = request_line(item.request_bytes());
+    let path = match target.split_once("://") {
+        Some((scheme, rest)) if !scheme.contains(['/', '?']) => {
+            match rest.find(['/', '?']).map(|at| &rest[at..]) {
+                Some(path) if path.starts_with('/') => path.to_string(),
+                Some(query) => format!("/{query}"),
+                None => "/".to_string(),
+            }
+        }
+        _ => target,
+    };
+    (method, path)
 }
 
 /// The status code of a raw response's first line.
@@ -970,6 +1002,61 @@ impl Run<'_> {
         }
     }
 
+    fn organizer(&mut self, shared: &Shared) {
+        let slot = shared.organizer();
+        let ids: Vec<u64> = slot.lock().items.iter().map(|i| i.id).collect();
+        for id in ids {
+            // The messages are shared handles: the clone is cheap, and the
+            // lock is not held while matching.
+            let item = slot.lock().get(id).cloned();
+            if let Some(item) = item {
+                let (host, port, https) = item.http_service();
+                let (method, path) = organizer_target(&item);
+                if self.wanted(https, &host, port, &path) {
+                    let (request, response) = (item.request_bytes(), item.response_bytes());
+                    let response = (!response.is_empty()).then_some(response);
+                    // The user's own words are searched whatever message
+                    // locations are chosen, as an issue's are.
+                    let text = format!("{}\n{}", item.name, item.note);
+                    let noted = (self.query.opts.kind == SearchKind::Text)
+                        .then(|| self.query.matcher.find(text.as_bytes()))
+                        .flatten()
+                        .map(|(s, e)| (MatchLocation::Note, excerpt(text.as_bytes(), s, e)));
+                    let found = match noted {
+                        Some(_) => verdict(&self.query.opts, noted).into_iter().collect(),
+                        None => {
+                            let service = (https, host.as_str(), port);
+                            self.query.found_in(service, &path, request, response)
+                        }
+                    };
+                    if !found.is_empty() {
+                        let hit = SearchHit {
+                            source: SearchSource::Organizer,
+                            id,
+                            evidence: 0,
+                            url: format!("{}{path}", origin_of(https, &host, port)),
+                            label: item.name.clone(),
+                            path,
+                            host,
+                            port,
+                            https,
+                            method,
+                            status: response.map(status_of).unwrap_or_default(),
+                            length: response.map_or(0, <[u8]>::len),
+                            location: None,
+                            excerpt: String::new(),
+                            history_source: None,
+                        };
+                        self.emit_all(hit, found);
+                    }
+                }
+            }
+            if !self.step() {
+                return;
+            }
+        }
+    }
+
     fn scanner(&mut self, shared: &Shared) {
         let ids: Vec<u64> = shared.issues.lock().iter().map(|i| i.id).collect();
         // Read from the traffic when the first issue is found.
@@ -1223,6 +1310,9 @@ pub fn item_count(shared: &Shared, kind: SearchKind, tools: &SearchTools) -> usi
     if tools.repeater {
         n += shared.repeaters.lock().len();
     }
+    if tools.organizer {
+        n += shared.organizer().lock().items.len();
+    }
     if tools.scanner {
         n += shared.issues.lock().len();
     }
@@ -1280,6 +1370,7 @@ fn run(
                 run.exchanges(&shared.crawl.items, source, &mut places.site_map);
             }
             SearchSource::Repeater => run.repeater(shared),
+            SearchSource::Organizer => run.organizer(shared),
             SearchSource::Scanner => run.scanner(shared),
             SearchSource::WebSockets => {
                 run.websockets(shared, &mut places.websockets);
@@ -1360,6 +1451,26 @@ pub fn hit_entry(shared: &Shared, hit: &SearchHit) -> Option<HistEntry> {
                 resp_len: t.response.as_deref().map_or(0, <[u8]>::len),
                 req_raw: t.request.as_bytes().to_vec().into(),
                 resp_raw: t.response.as_deref().map(Into::into),
+                ..Default::default()
+            })
+        }
+        SearchSource::Organizer => {
+            let item = shared.organizer().lock().get(hit.id)?.clone();
+            let (host, port, https) = item.http_service();
+            let (method, path) = organizer_target(&item);
+            let response = item.response_bytes();
+            Some(HistEntry {
+                id: item.id,
+                ts: item.created,
+                method,
+                host,
+                port,
+                https,
+                path,
+                status: status_of(response),
+                resp_len: response.len(),
+                req_raw: item.request_bytes().to_vec().into(),
+                resp_raw: (!response.is_empty()).then(|| response.to_vec().into()),
                 ..Default::default()
             })
         }
@@ -1773,6 +1884,14 @@ mod tests {
                     .into(),
             );
         }
+        shared.organizer().lock().add_exchange(
+            "Kept",
+            "",
+            b"GET http://o.example:8080/kept?a=1 HTTP/1.1\r\nHost: o.example:8080\r\n\r\n",
+            b"HTTP/1.1 201 Created\r\n\r\nneedle in the organizer",
+            0,
+            ("o.example", 8080, false),
+        );
         shared.issues.lock().push(ScanIssue {
             id: 9,
             name: "Reflected needle".into(),
@@ -1805,16 +1924,19 @@ mod tests {
         let (hits, summary) = search_all(&shared, &SearchOptions::text("NEEDLE")).unwrap();
         let sources: Vec<SearchSource> = hits.iter().map(|h| h.source).collect();
         assert_eq!(sources, SearchSource::ALL);
-        assert_eq!(summary.searched, 4 + 1 + 1 + 1 + 1);
-        assert_eq!(summary.hits, 5);
+        assert_eq!(summary.searched, 4 + 1 + 1 + 1 + 1 + 1);
+        assert_eq!(summary.hits, 6);
         let rep = &hits[2];
         assert_eq!(
             (rep.label.as_str(), rep.method.as_str(), rep.status.as_str()),
             ("login", "GET", "302")
         );
         assert_eq!(rep.url, "https://r.example:8443/rep");
-        assert_eq!(hits[3].location, Some(MatchLocation::IssueText));
-        assert_eq!(hits[4].location, Some(MatchLocation::ResponseBody));
+        let kept = &hits[3];
+        assert_eq!(kept.url, "http://o.example:8080/kept?a=1");
+        assert_eq!((kept.label.as_str(), kept.status.as_str()), ("Kept", "201"));
+        assert_eq!(hits[4].location, Some(MatchLocation::IssueText));
+        assert_eq!(hits[5].location, Some(MatchLocation::ResponseBody));
 
         // An issue is also found by its evidence, and the hit names it.
         let (hits, _) = search_all(&shared, &SearchOptions::text("evidence-only")).unwrap();
@@ -1842,6 +1964,55 @@ mod tests {
             let both = [&e.req_raw[..], e.resp_raw.as_deref().unwrap_or_default()].concat();
             assert!(!both.is_empty(), "{source:?}");
         }
+    }
+
+    /// An Organizer item is found by its note too, listed beside the history
+    /// row it is a copy of, and kept to the scope and the place searched.
+    #[test]
+    fn organizer_items_are_found_by_message_and_note() {
+        let shared = Shared::in_memory();
+        shared
+            .history
+            .push(entry(1, "p.example", "/p", "", "same body"));
+        let raw = b"GET /p HTTP/1.1\r\nHost: p.example\r\n\r\n";
+        let binary = b"HTTP/1.1 200 OK\r\n\r\nsame body \xff\xfe";
+        let id = shared.organizer().lock().add_exchange(
+            "p.example/p",
+            "ask Dana about this token",
+            raw,
+            binary,
+            5,
+            ("p.example", 443, true),
+        );
+        let found = |opts: &SearchOptions| {
+            let (hits, _) = search_all(&shared, opts).unwrap();
+            hits.iter().map(|h| h.source).collect::<Vec<_>>()
+        };
+        let both = [SearchSource::Proxy, SearchSource::Organizer];
+        assert_eq!(found(&SearchOptions::text("same body")), both);
+
+        let mut noted = SearchOptions::text("DANA");
+        noted.in_response_body = false;
+        let (hits, _) = search_all(&shared, &noted).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].location, Some(MatchLocation::Note));
+        let e = hit_entry(&shared, &hits[0]).unwrap();
+        assert_eq!((e.id, e.port, e.https), (id, 443, true));
+        assert_eq!(e.resp_raw.as_deref(), Some(&binary[..]));
+
+        noted.in_scope_only = true;
+        assert!(found(&noted).is_empty());
+        shared.scope.lock().add_origin(true, "p.example", 443);
+        assert_eq!(found(&noted), [SearchSource::Organizer]);
+        noted.below = Address::parse("https://p.example/other");
+        assert!(found(&noted).is_empty());
+
+        // A parameter is no note, and an item that was deleted has nothing.
+        let mut params = SearchOptions::text("Dana");
+        params.kind = SearchKind::Parameters;
+        assert!(found(&params).is_empty());
+        shared.organizer().lock().items.clear();
+        assert!(hit_entry(&shared, &hits[0]).is_none());
     }
 
     #[test]

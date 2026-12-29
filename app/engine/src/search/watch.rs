@@ -132,7 +132,7 @@ impl Kept {
 
     /// Search the history and the site map after their places. Also says
     /// whether a deleted item had a finding that another has too. `all`:
-    /// Repeater too, which may have what was left out.
+    /// Repeater and the Organizer too, which may have what was left out.
     fn look_in(
         &mut self,
         shared: &Shared,
@@ -167,6 +167,9 @@ impl Kept {
         // For text each tab is listed for itself, so none was left out.
         if all && query.opts.kind != SearchKind::Text && query.looks_in(SearchSource::Repeater) {
             run.repeater(shared);
+        }
+        if all && query.opts.kind != SearchKind::Text && query.looks_in(SearchSource::Organizer) {
+            run.organizer(shared);
         }
         (hits, deleted)
     }
