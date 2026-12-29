@@ -52,6 +52,15 @@ if (location.pathname === '/in/late') {
 // A page that copies its query into an object key by key, then reads an
 // option no object of its own has; and one that takes a name it did not
 // define for its own, which an element of the document has as its id.
+// A page that is left and comes back with the Back button. The browser
+// keeps it alive meanwhile; "persisted" says so.
+if (location.pathname === '/in/back1') {
+  window.addEventListener('pageshow', function (e) {
+    if (sessionStorage.getItem('left')) { document.getElementById('a').innerHTML = 'back ' + e.persisted + ' canary77'; }
+    else { sessionStorage.setItem('left', '1'); setTimeout(function () { location = '/in/back2'; }, 300); }
+  });
+}
+if (location.pathname === '/in/back2') { setTimeout(function () { history.back(); }, 300); }
 if (location.pathname === '/in/merge') {
   new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
   var options = {};
@@ -379,6 +388,18 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
             .flat_map(|v| &v.findings)
             .any(|f| f.kind == Kind::Pollution && f.value == "late_canary77=x")
     });
+
+    // The Back button: the page that comes back is still watched, and what
+    // it does then is on a row of its own.
+    open_tab(&shared, &format!("{origin}/in/back1"));
+    let came_back = |v: &Visit| v.findings.iter().any(|f| f.value == "back true canary77");
+    wait_for("the page that came back", || {
+        (results(&shared).visits.iter()).any(|v| shows(v, "/in/back1") && came_back(v))
+    });
+    assert!(
+        (results(&shared).visits.iter()).all(|v| !shows(v, "/in/back2") || !came_back(v)),
+        "not on the row of the page it came back from"
+    );
 
     // Prototype pollution: the address writes a property to the object all
     // others inherit from. Then, on request, the page is loaded again with
