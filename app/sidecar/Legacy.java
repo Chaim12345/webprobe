@@ -942,10 +942,7 @@ final class Legacy {
             audit.addRequestResponse(Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE)));
         } else if (offsets instanceof List<?> l && !l.isEmpty()) {
             List<burp.api.montoya.core.Range> ranges = new ArrayList<>();
-            for (Object o : l) {
-                int[] r = (int[]) o;
-                ranges.add(burp.api.montoya.core.Range.range(r[0], r[1]));
-            }
+            for (int[] r : LegacyCalls.offsets(l)) ranges.add(burp.api.montoya.core.Range.range(r[0], r[1]));
             audit.addRequest(req, ranges);
         } else {
             audit.addRequest(req);

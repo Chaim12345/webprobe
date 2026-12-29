@@ -98,7 +98,7 @@ public class LegacyToolsExtension implements BurpExtension, IBurpExtender {
         });
         say(cb, "marked issue", () -> {
             IHttpRequestResponse seen = cb.getProxyHistory()[0];
-            cb.addScanIssue(new MarkedIssue(cb.applyMarkers(seen, List.of(new int[] { 4, 9 }), List.of(new int[] { 9, 12 }, new int[] { 38, 40 }))));
+            cb.addScanIssue(new MarkedIssue(cb.applyMarkers(seen, List.of(new int[] { 4, 9 }), scripted())));
             IHttpRequestResponse back = cb.getScanIssues("http://marked.test/")[0].getHttpMessages()[0];
             IHttpRequestResponseWithMarkers m = (IHttpRequestResponseWithMarkers) back;
             StringBuilder s = new StringBuilder();
@@ -124,6 +124,13 @@ public class LegacyToolsExtension implements BurpExtension, IBurpExtender {
             return 0;
         });
         cb.printOutput("tools done");
+    }
+
+    /** Pairs as a Python or Ruby script may hand them over: its own array of
+     *  longs, a list of numbers, and None. */
+    @SuppressWarnings("unchecked")
+    private static List<int[]> scripted() {
+        return (List<int[]>) (List<?>) java.util.Arrays.asList(new long[] { 9, 12 }, null, List.of(38, java.math.BigInteger.valueOf(40)));
     }
 
     private record MarkedIssue(IHttpRequestResponse message) implements IScanIssue {

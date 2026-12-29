@@ -50,7 +50,7 @@ final class LegacyCalls {
          .on("sendToIntruder", a -> {
              if (a.length < 5 || a[4] == null) { Engine.intruder().sendToIntruder(request(a)); return null; }
              List<Range> at = new ArrayList<>();
-             for (Object p : (List<?>) a[4]) if (p instanceof int[] r && r.length > 1) at.add(Ui.range(r[0], r[1]));
+             for (int[] p : offsets((List<?>) a[4])) at.add(Ui.range(p[0], p[1]));
              Engine.intruder().sendToIntruder(request(a).httpService(), Engine.template(Messages.bytes((byte[]) a[3]), at));
              return null;
          })
@@ -84,7 +84,7 @@ final class LegacyCalls {
              return null;
          })
          .on("setProxyInterceptionEnabled", a -> { Wire.call("proxy.intercept", "{\"on\":" + a[0] + "}"); return null; })
-         .on("applyMarkers", a -> marked(a[0], a[1], a[2]))
+         .on("applyMarkers", a -> marked(a[0], offsets((List<?>) a[1]), offsets((List<?>) a[2])))
          .on("saveConfigAsJson", a -> Bridge.exportOptions("suite.project-options", a))
          .on("loadConfigFromJson", a -> { Bridge.importOptions("suite.import-project-options", a[0]); return null; })
          // (service, headers, body[, force HTTP/2[, connection id]]).
@@ -100,10 +100,29 @@ final class LegacyCalls {
     }
 
     /** A copy of an old message with {start, end} pairs marked on each side. */
-    static Object marked(Object message, Object request, Object response) {
+    static Object marked(Object message, List<int[]> request, List<int[]> response) {
         return Legacy.proxy("burp.IHttpRequestResponseWithMarkers", Legacy.messageTable(Legacy.unpack(message))
-                .on("getRequestMarkers", a -> request == null ? List.of() : request)
-                .on("getResponseMarkers", a -> response == null ? List.of() : response));
+                .on("getRequestMarkers", a -> request)
+                .on("getResponseMarkers", a -> response));
+    }
+
+    /** The {start, end} pairs of a list as the interface has them. Jython and
+     *  JRuby convert an argument to its declared type, but not what is in a
+     *  list: there a script's own [start, end] is a List of numbers and its
+     *  array('l') a long[]. What is no pair (a null too) is left out. */
+    static List<int[]> offsets(List<?> l) {
+        List<int[]> out = new ArrayList<>();
+        if (l != null) for (Object p : l) { int[] at = offset(p); if (at != null) out.add(at); }
+        return out;
+    }
+
+    /** One {start, end} pair from an array or a List of numbers, or null. */
+    static int[] offset(Object p) {
+        List<?> l = p instanceof List<?> x ? x : null;
+        if (p == null || l == null && !p.getClass().isArray()) return null;
+        if ((l != null ? l.size() : java.lang.reflect.Array.getLength(p)) < 2) return null;
+        Object from = l != null ? l.get(0) : java.lang.reflect.Array.get(p, 0), to = l != null ? l.get(1) : java.lang.reflect.Array.get(p, 1);
+        return from instanceof Number a && to instanceof Number b ? new int[] { a.intValue(), b.intValue() } : null;
     }
 
     static List<int[]> pairs(List<Marker> l) {
@@ -115,7 +134,7 @@ final class LegacyCalls {
         String iface = "burp.IHttpRequestResponseWithMarkers";
         List<Marker> out = new ArrayList<>();
         if (Legacy.cls(iface).isInstance(message) && of(iface, message, side) instanceof List<?> l)
-            for (Object p : l) if (p instanceof int[] at && at.length > 1) out.add(new Ui.MarkerV(Ui.range(at[0], at[1])));
+            for (int[] at : offsets(l)) out.add(new Ui.MarkerV(Ui.range(at[0], at[1])));
         return out;
     }
 
@@ -170,7 +189,7 @@ final class LegacyCalls {
                 .on("buildHttpRequestWithPayload", a -> Messages.request((byte[]) of(iface, own, "buildRequest", ((ByteArray) a[0]).getBytes()),
                         Messages.svcOf(base.request().httpService()), null, HttpRequest.class))
                 .on("issueHighlights", a -> {
-                    int[] at = (int[]) of(iface, own, "getPayloadOffsets", ((ByteArray) a[0]).getBytes());
+                    int[] at = offset(of(iface, own, "getPayloadOffsets", ((ByteArray) a[0]).getBytes()));
                     return at == null ? List.of() : List.of(Ui.range(at[0], at[1]));
                 })
                 .on("type", a -> AuditInsertionPointType.EXTENSION_PROVIDED)

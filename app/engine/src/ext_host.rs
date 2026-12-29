@@ -4305,6 +4305,102 @@ mod tests {
         assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
     }
 
+    /// #633: a Python extension's calls into WebProbe's tools, its offset
+    /// pairs as lists, tuples and arrays, its editor tab and its insertion
+    /// point. Needs WEBPROBE_JYTHON_JAR, as the two before.
+    #[test]
+    fn python_extension_reaches_tools_and_hooks() {
+        use webprobe_support::ext::ToolSend;
+        let Some(jython) = std::env::var_os("WEBPROBE_JYTHON_JAR").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skipping: set WEBPROBE_JYTHON_JAR");
+            return;
+        };
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let py = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sidecar/stage-tests/python/tools_and_hooks.py");
+        let opts = SidecarOptions {
+            headless: true,
+            library_jars: vec![legacy],
+            python: webprobe_support::ext::PythonEnv {
+                jython_jar: Some(jython),
+                modules_dir: None,
+            },
+            ..Default::default()
+        };
+        let shared = crate::net::Shared::in_memory();
+        let request = b"GET /seen HTTP/1.1\r\nHost: seen.test\r\n\r\n";
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "seen.test".into(),
+            port: 80,
+            path: "/seen".into(),
+            status: "200".into(),
+            source: webprobe_support::hist::HistSource::Proxy,
+            req_raw: request.to_vec().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        });
+        let link = Some(crate::ext_calls::host_link(&shared));
+        let sc = JavaSidecar::spawn_opts(py.to_str().unwrap(), link, opts).expect("the .py loads");
+        eventually(|| sc.ui().filter(|u| u.point_providers == 1));
+        let msg = ScanMessage {
+            request: request.to_vec(),
+            response: None,
+            service: HttpService::new("seen.test", 80, false),
+            points: Vec::new(),
+        };
+        let provided = sc.provide_points(&msg);
+        let built = provided
+            .as_ref()
+            .and_then(|(set, _)| sc.build_point(*set, 0, b"ZZ"));
+        let menu = MenuMessage {
+            request: request.to_vec(),
+            service: msg.service.clone(),
+            ..Default::default()
+        };
+        let tabs = sc.open_in_editors(&menu, "Repeater", None);
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] markers: [[4, 9]] [[0, 4], [5, 8]]",
+            "[out] hooks: 1 1",
+        ] {
+            assert!(log.iter().any(|l| l == want), "{want:?} not in {log:#?}");
+        }
+        assert_eq!(
+            provided.map(|(_, p)| p),
+            Some(vec![ScanPoint::new("python", "base", "")]),
+            "{log:#?}"
+        );
+        assert_eq!(
+            built.as_deref(),
+            Some(&b"GET /py/ZZ HTTP/1.1\r\n\r\n"[..]),
+            "{log:#?}"
+        );
+        assert!(
+            tabs.iter()
+                .any(|t| t.caption == "Python tab" && t.enabled && t.request),
+            "{tabs:?} {log:#?}"
+        );
+        let tabs = shared.repeaters.lock();
+        let tab = tabs.last().expect("a Repeater tab");
+        assert_eq!((tab.name.as_str(), tab.port), ("Python tab", 8443));
+        let sends = shared.ui_events.take_tool_sends();
+        let [ToolSend::Intruder { request, .. }] = sends.as_slice() else {
+            panic!("{} sends: {log:#?}", sends.len());
+        };
+        let text = String::from_utf8_lossy(request);
+        assert!(
+            text.starts_with("GET /send?a=\u{a7}1\u{a7} HTTP/1.1"),
+            "{text}"
+        );
+    }
+
     /// R-13: without a Jython JAR a .py extension does not load, and the
     /// error says where to set one.
     #[test]
