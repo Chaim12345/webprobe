@@ -95,6 +95,14 @@ fn patience(best: Duration, at_once: usize) -> Duration {
     in_flight.clamp(LATE_AT_LEAST, LATE_AT_MOST)
 }
 
+/// Whether the scan's own requests, which take `typical` now, wait about as
+/// long as the gauge, which took `took`. Then the server works before it
+/// answers: it never has more to do than the requests in flight, and to send
+/// it less only makes the scan longer.
+fn waits_too(typical: Option<Duration>, took: Duration) -> bool {
+    typical.is_some_and(|typical| typical >= took / 2)
+}
+
 /// Whether the scan may send its timing requests, which go past the resource
 /// pool. A tester who set a delay between requests, or fewer at once than the
 /// default, said how much the target is to get, and such a scan is no flood.
@@ -113,8 +121,11 @@ fn look(shared: &Shared, page: &HistEntry, patience: Duration) -> Option<Duratio
     std::thread::scope(|s| {
         s.spawn(move || {
             let mut wait = patience;
+            let since = Instant::now();
             while waiting.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-                pool.hold(LOOK_AGAIN * 2);
+                if !waits_too(pool.typical_time(), since.elapsed()) {
+                    pool.hold(LOOK_AGAIN * 2);
+                }
                 wait = LOOK_AGAIN;
             }
         });
@@ -222,13 +233,16 @@ impl TargetHealth {
             }
             return;
         }
+        let pool = crate::resource_pool::run_pool_state(shared);
+        if waits_too(pool.typical_time(), took) {
+            return;
+        }
         shared.event(
             Level::Info,
             "scan.target.behind",
             "Scanner: the target is behind with the requests it was sent; waiting for it",
             &[Field::Count("milliseconds", took.as_millis() as u64)],
         );
-        let pool = crate::resource_pool::run_pool_state(shared);
         let since = Instant::now();
         while since.elapsed() < CATCH_UP_FOR {
             pool.hold(LOOK_AGAIN * 2);
@@ -317,6 +331,15 @@ fn origin(e: &HistEntry) -> Origin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that works before it answers makes every request wait.
+    #[test]
+    fn a_server_whose_answers_all_take_long_is_not_behind() {
+        let ms = Duration::from_millis;
+        assert!(waits_too(Some(ms(4_000)), ms(5_000)));
+        assert!(!waits_too(Some(ms(20)), ms(5_000)));
+        assert!(!waits_too(None, ms(5_000)));
+    }
 
     #[test]
     fn a_page_is_late_when_the_requests_in_flight_do_not_explain_it() {

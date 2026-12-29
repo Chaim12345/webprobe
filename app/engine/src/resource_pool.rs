@@ -641,7 +641,12 @@ pub struct PoolState {
     page_answered: std::sync::Condvar,
     /// Woken when the settings change, to cut a start wait short.
     changed: std::sync::Condvar,
+    /// How long the latest requests waited for their answers.
+    times: std::sync::Mutex<std::collections::VecDeque<Duration>>,
 }
+
+/// How many of the latest answers say how long an answer takes now.
+const LATEST_TIMES: usize = 32;
 
 crate::net::tool_slot!(
     /// [`PoolState`] as a tool-state slot of `Shared`.
@@ -920,6 +925,22 @@ impl PoolState {
             .observe(Instant::now(), status, &options);
     }
 
+    fn note_time(&self, took: Duration) {
+        let mut times = self.times.lock().unwrap_or_else(|e| e.into_inner());
+        if times.len() == LATEST_TIMES {
+            times.pop_front();
+        }
+        times.push_back(took);
+    }
+
+    /// How long the pool's requests take now: half of the latest took longer.
+    pub(crate) fn typical_time(&self) -> Option<Duration> {
+        let times = self.times.lock().unwrap_or_else(|e| e.into_inner());
+        let mut times: Vec<Duration> = times.iter().copied().collect();
+        times.sort_unstable();
+        times.get(times.len() / 2).copied()
+    }
+
     /// Start no request of the pool for `wait`.
     pub(crate) fn hold(&self, wait: Duration) {
         let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1183,6 +1204,9 @@ pub(crate) fn pooled_timed(
         crate::net::send_raw_with(shared, ctx, host, port, raw, None)
     };
     let took = started.elapsed();
+    if up.resp.is_some() {
+        run_pool_state(shared).note_time(took);
+    }
     // A page that answers every request with "too many" tells a check
     // nothing: such a request counts as failed for `scanner.error_handling`,
     // which leaves out the rest of the item.
