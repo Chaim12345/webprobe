@@ -535,9 +535,10 @@ A message editor tab for GraphQL queries and variables, and scan insertion point
   `the_items_of_a_list_are_points_of_the_argument_that_holds_it`,
   `a_long_list_gives_points_for_its_first_elements_only`,
   `what_a_server_takes_nothing_else_for_is_not_a_point`). These tests were run.
-- **Missing:** a query sent as the whole body with `Content-Type: application/graphql` gets no
-  point inside it. Enum values and booleans are not points, by choice: a server takes nothing
-  else in their place.
+- **Added (#1752):** a query sent as the whole body with `Content-Type: application/graphql`
+  has the same points inside it (test `a_query_sent_as_the_whole_body_has_its_points`, run).
+- **Not points, by choice:** enum values and booleans. A server takes nothing else in their
+  place.
 
 ### 25. Bypass WAF: partly
 
