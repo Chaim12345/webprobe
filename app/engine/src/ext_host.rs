@@ -1910,10 +1910,17 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         .map(|a| {
             a.iter()
                 .filter_map(|m| {
-                    Some(webprobe_support::issues::ScanEvidence::new(
-                        &ext_b64(m, "request")?,
-                        ext_b64(m, "response").as_deref(),
-                    ))
+                    // The markers of the extension's message.
+                    let marks = |key: &str| -> Vec<(usize, usize)> {
+                        serde_json::from_value(m[key].clone()).unwrap_or_default()
+                    };
+                    Some(
+                        webprobe_support::issues::ScanEvidence::new(
+                            &ext_b64(m, "request")?,
+                            ext_b64(m, "response").as_deref(),
+                        )
+                        .marked(&marks("requestMarks"), &marks("responseMarks")),
+                    )
                 })
                 .collect()
         })
@@ -3817,6 +3824,7 @@ mod tests {
             "[out] cookies: old.test/ sid=1 4000000000000; then old.test/ sid=2 4000000000000; then []",
             "[out] intercept: on",
             "[out] markers: GET /seen HTTP/1.1 2 0",
+            "[out] marked issue: 4-9 9-12 38-40 end",
             "[out] http2: 0",
             "[out] tools done",
         ] {
@@ -3866,6 +3874,17 @@ mod tests {
             (Some("seen by the old API"), Some(0))
         );
         assert!(shared.intercept.on.load(Ordering::SeqCst));
+        // The issue's messages keep what the extension marked, and WebProbe
+        // highlights it.
+        let issues = shared.issues.lock();
+        let marked = issues.iter().find(|i| i.name == "Marked issue").unwrap();
+        assert_eq!(
+            (
+                marked.evidence[0].request_marks.as_slice(),
+                marked.evidence[0].response_marks.as_slice()
+            ),
+            ([(4, 9)].as_slice(), [(9, 12), (38, 40)].as_slice())
+        );
     }
 
     /// #633: the old API's other hooks run: scanner and scope listeners, an
