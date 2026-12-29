@@ -349,14 +349,14 @@ fn check_again(source: &str, signer: &Signer) -> Result<(), StoreError> {
 /// Writes a zip in its plainest form: the files as they are, one after
 /// another, and one directory.
 #[derive(Default)]
-struct ZipWriter {
+pub(crate) struct ZipWriter {
     out: Vec<u8>,
     directory: Vec<u8>,
     files: usize,
 }
 
 impl ZipWriter {
-    fn add(&mut self, name: &str, contents: &[u8]) -> Result<(), StoreError> {
+    pub(crate) fn add(&mut self, name: &str, contents: &[u8]) -> Result<(), StoreError> {
         let big = |_| StoreError::from("the bundle is too large");
         let offset = u32::try_from(self.out.len()).map_err(big)?;
         let size = u32::try_from(contents.len()).map_err(big)?;
@@ -387,7 +387,7 @@ impl ZipWriter {
         Ok(())
     }
 
-    fn finish(self) -> Result<Vec<u8>, StoreError> {
+    pub(crate) fn finish(self) -> Result<Vec<u8>, StoreError> {
         let big = |_| StoreError::from("the bundle is too large");
         let mut out = self.out;
         let at = u32::try_from(out.len()).map_err(big)?;

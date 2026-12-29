@@ -80,6 +80,7 @@ pub mod sensitive;
 pub mod signing;
 pub mod simulate_testing;
 pub mod site_graph;
+pub mod source_map;
 pub mod steady;
 pub mod subdomains;
 pub mod target_analysis;

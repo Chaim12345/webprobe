@@ -68,6 +68,7 @@ pub use webprobe_engine::render_page;
 /// The smuggling and desync checks on one chosen request.
 pub use webprobe_engine::scan::smuggling_probe;
 pub use webprobe_engine::sensitive;
+pub use webprobe_engine::source_map;
 pub use webprobe_engine::steady;
 pub use webprobe_engine::subdomains;
 pub use webprobe_engine::tech_detect;
@@ -77,6 +78,7 @@ pub use webprobe_engine::viewstate;
 pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
 mod bapp_bundle;
+pub mod source_archive;
 /// The online BApp Store: the list, downloads and installs.
 pub mod bapp_file;
 pub mod bapp_store;
