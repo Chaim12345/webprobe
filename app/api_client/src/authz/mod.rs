@@ -462,6 +462,7 @@ pub fn replace(shared: &Shared, section: ProjectAuthz) {
         let mut follow = slot.follow.lock();
         follow.enabled = false;
         follow.paused = false;
+        follow.include_state_changing = false;
         follow.generation += 1;
         follow.queue.clear();
         follow.sessions = Sessions::default();
