@@ -4,6 +4,7 @@
 
 use super::*;
 use std::io::{Read, Write};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,13 @@ type Log = Arc<Mutex<Vec<(String, Instant, Instant)>>>;
 /// A loopback server that answers `/slow` after 400 ms and anything else
 /// at once, recording when each request arrived and was answered.
 fn server() -> (u16, Log) {
+    let (port, log, _) = server_and_arrivals();
+    (port, log)
+}
+
+/// [`server`], and each request's first line the moment it arrives.
+fn server_and_arrivals() -> (u16, Log, Receiver<String>) {
+    let (arrived, arrivals) = channel();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -21,6 +29,7 @@ fn server() -> (u16, Log) {
         for s in l.incoming() {
             let Ok(mut s) = s else { break };
             let log = log2.clone();
+            let arrived = arrived.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 let n = s.read(&mut buf).unwrap_or(0);
@@ -30,6 +39,8 @@ fn server() -> (u16, Log) {
                     .next()
                     .unwrap_or("")
                     .to_string();
+                // Nobody listens in the tests that do not ask.
+                let _ = arrived.send(line.clone());
                 if line.contains("/slow") {
                     std::thread::sleep(Duration::from_millis(400));
                 }
@@ -42,7 +53,14 @@ fn server() -> (u16, Log) {
             });
         }
     });
-    (port, log)
+    (port, log, arrivals)
+}
+
+/// Wait until the server has the timed probe: a fixed wait was too short on
+/// a busy machine, and the ordinary request then went out first.
+fn wait_for_slow(arrivals: &Receiver<String>) {
+    let line = arrivals.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(line.contains("/slow"), "{line}");
 }
 
 pub(super) fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
@@ -84,7 +102,7 @@ pub(super) fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
 
 #[test]
 fn an_ordinary_request_waits_while_a_timed_probe_is_in_flight() {
-    let (port, log) = server();
+    let (port, log, arrivals) = server_and_arrivals();
     let shared = crate::net::Shared::in_memory();
     let timed_cx = ctx(&shared, port);
     let other_cx = ctx(&shared, port);
@@ -96,8 +114,7 @@ fn an_ordinary_request_waits_while_a_timed_probe_is_in_flight() {
         assert!(up.resp.is_some());
         assert!(probe.elapsed_ms >= 400, "{probe:?}");
     });
-    // Let the timed probe reach the server, then send an ordinary request.
-    std::thread::sleep(Duration::from_millis(100));
+    wait_for_slow(&arrivals);
     let raw = format!("GET /fast HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     assert!(other_cx.exchange(raw.as_bytes()).resp.is_some());
     timed.join().unwrap();
@@ -187,7 +204,7 @@ fn dynamic_analysis_off_runs_no_dom_probe() {
 /// held back by a timed probe to the same host.
 #[test]
 fn with_parallel_timing_an_ordinary_request_goes_beside_a_timed_probe() {
-    let (port, log) = server();
+    let (port, log, arrivals) = server_and_arrivals();
     let shared = crate::net::Shared::in_memory();
     crate::scan_config::shared_config(&shared)
         .lock()
@@ -202,7 +219,7 @@ fn with_parallel_timing_an_ordinary_request_goes_beside_a_timed_probe() {
         assert!(up.resp.is_some());
         assert!(probe.elapsed_ms >= 400, "{probe:?}");
     });
-    std::thread::sleep(Duration::from_millis(100));
+    wait_for_slow(&arrivals);
     let raw = format!("GET /fast HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     assert!(other_cx.exchange(raw.as_bytes()).resp.is_some());
     timed.join().unwrap();
