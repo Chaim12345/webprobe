@@ -193,10 +193,11 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         ui.menu_button(RichText::new("\u{25be}").size(13.0), |ui| {
             for m in crate::repeater_ops::SendMode::ALL {
                 let enabled = m == crate::repeater_ops::SendMode::Tab || group.is_some();
+                // The text font has no check mark; the icon font has.
                 let label = if app.rops.send_mode == m {
-                    format!("\u{2713} {}", m.menu_label())
+                    format!("{} {}", theme::icon::CHECK, m.menu_label())
                 } else {
-                    format!("   {}", m.menu_label())
+                    format!("     {}", m.menu_label())
                 };
                 if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                     app.rops.send_mode = m;

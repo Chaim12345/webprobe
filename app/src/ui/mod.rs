@@ -177,6 +177,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Before the tabs are drawn: what the Locator's searches have found.
     let now = ctx.input(|i| i.time);
     let in_front = app.tab == Tab::Search;
+    let here = app.tab;
+    app.shell.arrivals.retain(|tab| *tab != here);
     let had_news = app.search.has_news();
     app.search.frame(&app.shared, in_front, now);
     let nowhere =

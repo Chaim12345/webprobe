@@ -4056,6 +4056,27 @@ pub fn export_macros(macros: &[crate::net::Macro]) -> Value {
         .collect();
     json!({ "macros": list })
 }
+/// The server a macro item's `url` names and the one its request is sent to
+/// here, when they differ. A step is sent where its Host header says.
+fn other_server(item: &Value, request: &[u8]) -> Option<(String, String)> {
+    let url = item.get("url").and_then(Value::as_str)?;
+    let (scheme, rest) = url.split_once("://")?;
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        80
+    };
+    let authority = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let named = |head: &[u8]| {
+        let (host, port) =
+            crate::net::host_of(&webprobe_support::util::parse_http(head), default_port);
+        format!("{}:{port}", host.to_ascii_lowercase())
+    };
+    let says = named(format!("GET / HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes());
+    let goes = named(request);
+    (says != goes).then_some((says, goes))
+}
+
 /// Read Burp's `sessions.macros` (the object holding the `macros` array)
 /// into WebProbe's macros: an existing macro of the same name is replaced,
 /// others are added. Parameter types WebProbe cannot substitute (anything but
@@ -4088,6 +4109,19 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
                     Err(_) => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
                 }
             }
+            if bytes.is_empty() {
+                notes.push(format!(
+                    "macro {name:?} item {}: it has no request; skipped",
+                    i + 1
+                ));
+                continue;
+            }
+            if let Some((says, goes)) = other_server(item, &bytes) {
+                notes.push(format!(
+                    "macro {name:?} item {}: its URL is on {says}; it is sent to {goes}, which its Host header names",
+                    i + 1
+                ));
+            }
             let flag = |k: &str| item.get(k).and_then(Value::as_bool).unwrap_or(true);
             let mut step = crate::macros::Step {
                 request: bytes,
@@ -4119,7 +4153,18 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
                         i + 1
                     ));
                 }
-                match p.get("parameter_handling").and_then(Value::as_str) {
+                let handling = p.get("parameter_handling").and_then(Value::as_str);
+                if !matches!(
+                    handling,
+                    Some("preset_value" | "derive_from_prior_response")
+                ) {
+                    notes.push(format!(
+                        "macro {name:?} item {}: `parameter_handling` {:?} of parameter {pname:?} is not known; its value is taken from the response before",
+                        i + 1,
+                        handling.unwrap_or_default()
+                    ));
+                }
+                match handling {
                     Some("preset_value") => step.preset.push((
                         pname,
                         p.get("preset_value")
@@ -4620,6 +4665,45 @@ mod sequencer_option_tests {
 #[cfg(test)]
 mod macro_tests {
     use super::*;
+
+    /// #2158: a step is sent where its Host header says, so a URL on another
+    /// server is named; so are a word that is not known and a step without a
+    /// request.
+    #[test]
+    fn what_a_macro_item_says_otherwise_than_its_request_is_named() {
+        let item = |url: &str, host: &str| json!({"url": url, "request": format!("GET /a HTTP/1.1\r\nHost: {host}\r\n\r\n")});
+        let read = |items: Vec<Value>| {
+            let (mut macros, mut notes) = (Vec::new(), Vec::new());
+            let file = json!({"macros": [{"description": "m", "items": items}]});
+            apply_macros(&file, &mut macros, &mut notes);
+            (crate::macros::parse(&macros[0].request).len(), notes)
+        };
+        for (url, host) in [
+            ("http://a.test/a", "A.test"),
+            ("http://a.test:80/a?b", "a.test"),
+            ("https://a.test/a", "a.test:443"),
+            ("http://[::1]:8080/a", "[::1]:8080"),
+        ] {
+            assert_eq!(read(vec![item(url, host)]), (1, Vec::new()), "{url}");
+        }
+        for (url, host) in [
+            ("http://a.test:8080/a", "a.test"),
+            ("https://a.test/a", "b.test"),
+        ] {
+            let (steps, notes) = read(vec![item(url, host)]);
+            assert_eq!((steps, notes.len()), (1, 1), "{notes:?}");
+            assert!(notes[0].contains("its URL is on a.test:"), "{notes:?}");
+        }
+        let mut odd = item("http://a.test/a", "a.test");
+        odd["request_parameters"] =
+            json!([{"name": "p", "type": "url", "parameter_handling": "moon"}]);
+        let (steps, notes) = read(vec![odd, json!({"url": "http://a.test/"})]);
+        assert_eq!((steps, notes.len()), (1, 2), "{notes:?}");
+        assert!(
+            notes[0].contains("moon") && notes[1].contains("no request"),
+            "{notes:?}"
+        );
+    }
 
     /// Burp 2026.7.3's own export: item 2 derives csrf from response 1 and
     /// presets user=bob, and does not use the cookie jar.

@@ -592,6 +592,10 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
     ui.checkbox(&mut tt.hover_highlight, "Shade the tab under the pointer");
     ui.checkbox(&mut tt.underline_top, "Selected tab marked along the top");
     ui.checkbox(&mut tt.uppercase, "Tab names in capitals");
+    ui.checkbox(
+        &mut p.open_tool_on_send,
+        "Open the tool when an item is sent to it",
+    );
     // The style is a choice of its own, not a measure to put right.
     let style = tt.style;
     let mut measures = ToolTabs {

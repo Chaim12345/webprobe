@@ -602,3 +602,20 @@ fn the_plan_names_the_hosts_and_counts() {
     );
     assert_eq!(planned.candidates[2].item.url(), "http://b.test:8080/c?z=1");
 }
+
+/// #2166's review: requests past the plan's size were counted as "the same
+/// as another", which they are not.
+#[test]
+fn requests_beyond_the_plans_size_have_their_own_count() {
+    let items: Vec<Recorded> = (0..MAX_CANDIDATES + 3)
+        .map(|n| get("a.test", &format!("/p{n}?x=1")))
+        .chain([get("a.test", "/p0?x=1")])
+        .collect();
+    let planned = plan(&items, &quick(1), &everything);
+    assert_eq!(planned.candidates.len(), MAX_CANDIDATES);
+    assert_eq!(planned.left_out.over_limit, 3);
+    assert_eq!(
+        planned.left_out.repeated, 1,
+        "only the one that is a repeat"
+    );
+}

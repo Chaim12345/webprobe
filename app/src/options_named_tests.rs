@@ -82,6 +82,19 @@ fn without_shared(settings: &Value, path: &str) -> Value {
     settings
 }
 
+/// Whether `note` names the setting at `path`. A list that is named is so with
+/// all it holds; a note on one thing in it says nothing of the rest.
+fn names(note: &str, path: &str) -> bool {
+    let steps = path.trim_start_matches('/').split('/');
+    let steps = steps.take_while(|step| step.parse::<usize>().is_err());
+    let dotted = steps.collect::<Vec<_>>().join(".");
+    let short = dotted.strip_prefix("project_options.").unwrap_or(&dotted);
+    note.match_indices(short).any(|(at, _)| {
+        let next = note[at + short.len()..].chars().next();
+        next.is_none_or(|c| !(c.is_alphanumeric() || "_.[".contains(c)))
+    })
+}
+
 /// Change each value of `burp` in turn and load the file: the paths of
 /// those that neither changed a setting nor were named. `load` puts a file
 /// in force and gives the notes and the settings.
@@ -95,13 +108,8 @@ fn dropped(burp: &Value, load: &(dyn Fn(&Value) -> (Vec<String>, Value) + Sync))
         let place = file.pointer_mut(path).unwrap();
         *place = changed(place);
         let (notes, now) = load(&file);
-        // A list is one setting, whatever of it changed.
-        let steps = path.trim_start_matches('/').split('/');
-        let steps = steps.take_while(|step| step.parse::<usize>().is_err());
-        let dotted = steps.collect::<Vec<_>>().join(".");
-        let short = dotted.strip_prefix("project_options.").unwrap_or(&dotted);
         // Named in the file as Burp writes it already, or only now.
-        let named = notes != notes_before || notes.iter().any(|note| note.contains(short));
+        let named = notes != notes_before || notes.iter().any(|note| names(note, path));
         !named && without_shared(&now, path) == without_shared(&before, path)
     };
     // The timeouts and the host names are the whole process's: two files at
@@ -174,4 +182,89 @@ fn no_user_option_is_dropped_in_silence() {
         (notes, json!([api, in_force(&app)]))
     });
     assert!(left.is_empty(), "{left:#?}");
+}
+
+/// Values that say nothing by themselves, by the end of their path, in the
+/// capture with every action filled in.
+const SAY_NOTHING: [(&str, &[&str]); 3] = [
+    (
+        "a recording, or a copy of what the item's request says",
+        &[
+            "/response",
+            "/status_code",
+            "/original_value",
+            "/method",
+            "/url",
+        ],
+    ),
+    (
+        "another choice beside it switches it off",
+        &[
+            "/custom_parameters/0/end_at_fixed_length",
+            "/custom_parameters/0/start_af_offset",
+            "/custom_parameters/1/end_at_delimiter",
+            "/custom_parameters/1/start_after_expression",
+            "/custom_parameters/2/end_at_delimiter",
+            "/custom_parameters/2/end_at_fixed_length",
+            "/custom_parameters/2/end_mode",
+            "/custom_parameters/2/start_af_offset",
+            "/custom_parameters/2/start_after_expression",
+            "/custom_parameters/2/start_at_mode",
+            "/custom_parameters/3/end_at_fixed_length",
+            "/custom_parameters/3/start_af_offset",
+            "/preset_value",
+            "/actions/2/request_count",
+            "/rules/1/named_params",
+            "/rules/3/named_params",
+            "/rules/2/exclude_from_scope",
+            "/rules/2/include_in_scope",
+            "/rules/2/url_scope_advanced_mode",
+            "/actions/8/run_macro_action/tolerate_url_mismatch",
+            "/actions/8/run_macro_action/update_with_cookies",
+            "/actions/8/run_macro_action/update_with_params",
+            "/actions/8/run_macro_action/invoke_extension_action",
+        ],
+    ),
+    (
+        "of the action `prompt_for_browser_recovery`, which is named as a whole",
+        &["/rules/1/actions/3/enabled"],
+    ),
+];
+
+/// The rules and macros, which Burp's defaults have none of: its own export
+/// with every action and every kind of parameter.
+#[test]
+fn nothing_inside_a_rule_or_a_macro_is_dropped_in_silence() {
+    let burp: Value = serde_json::from_str(include_str!(
+        "../../qa/burp-captures-2026-12-24/macro-custom-params/project-options.json"
+    ))
+    .unwrap();
+    let burp = json!({"project_options": {"sessions": burp["project_options"]["sessions"]}});
+    let left = dropped(&burp, &|file| {
+        let mut app = App::new(webprobe_core::net::Shared::in_memory());
+        let notes = apply_project_options(&mut app, "file", &file.to_string(), file);
+        (notes, in_force(&app))
+    });
+    let ends = |path: &String| {
+        let mut all = SAY_NOTHING.iter().flat_map(|(_, ends)| *ends);
+        all.any(|end| path.ends_with(end))
+    };
+    let silent: Vec<_> = left.iter().filter(|path| !ends(path)).collect();
+    assert!(silent.is_empty(), "{silent:#?}");
+    // An entry that is no longer needed goes.
+    for end in SAY_NOTHING.iter().flat_map(|(_, ends)| *ends) {
+        assert!(left.iter().any(|path| path.ends_with(end)), "{end}");
+    }
+}
+
+#[test]
+fn a_message_has_first_what_is_said_of_settings_that_were_read() {
+    let absent = |n: usize| format!("display.a{n} (not applied by WebProbe)");
+    let mut notes: Vec<String> = (0..40).map(absent).collect();
+    notes.insert(20, "unsupported setting `x` ignored".into());
+    notes.push("Rule 1: run_macro: its macro is not in the file; skipped".into());
+    let short = notes_in_short(&notes);
+    assert!(short.starts_with("Notes: Rule 1: run_macro"), "{short}");
+    assert!(short.ends_with("; and 37 more in the event log"), "{short}");
+    assert_eq!(notes_in_short(&notes[..2]).matches(';').count(), 1);
 }

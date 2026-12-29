@@ -2846,7 +2846,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             if let Some(e) = tab_entry(app) {
                 app.sequencer.requests.push(e);
                 app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
-                app.tab = Tab::Sequencer;
+                app.sent_to_tool(Tab::Sequencer);
             }
         }
         RepAction::ToComparerRequest => {
@@ -2858,19 +2858,21 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 app.comparer.push_sent(&wire, sent);
             }
             toast(Level::Success, "Sent to Comparer");
+            app.sent_to_tool(Tab::Comparer);
         }
         RepAction::ToComparerResponse => {
             let sent = answered(app, &req, &svc);
             app.comparer
                 .push_sent(resp.as_deref().unwrap_or_default(), sent);
             toast(Level::Success, "Sent to Comparer");
+            app.sent_to_tool(Tab::Comparer);
         }
         RepAction::ToDecoder => {
             app.decoder.input = match selected_text(&req, app.repeater.req_pane.sel) {
                 Some(text) => text.into_bytes(),
                 None => wire_of(app, &req),
             };
-            app.tab = Tab::Decoder;
+            app.sent_to_tool(Tab::Decoder);
         }
         RepAction::ToOrganizer => {
             tab_to_organizer(app);
@@ -3276,7 +3278,7 @@ fn held_cells(shared: &net::Shared, i: &net::InterceptItem, listener: u16) -> Ve
     };
     let tick = |on: bool| {
         if on {
-            "\u{2713}".to_string()
+            crate::theme::icon::CHECK.to_string()
         } else {
             String::new()
         }
@@ -3569,7 +3571,7 @@ fn ws_table(
                 ink
             };
             let edited = if shared.ws.edited.lock().contains(&e.id) {
-                "\u{2713}"
+                crate::theme::icon::CHECK
             } else {
                 ""
             };
@@ -4338,8 +4340,8 @@ mod tests {
         assert_eq!(cell("URL"), "https://a.test/page.php?x=1");
         assert_eq!(cell("Status code"), "404");
         assert_eq!(cell("Length"), resp.len().to_string());
-        assert_eq!(cell("TLS"), "\u{2713}");
-        assert_eq!(cell("Params"), "\u{2713}");
+        assert_eq!(cell("TLS"), crate::theme::icon::CHECK);
+        assert_eq!(cell("Params"), crate::theme::icon::CHECK);
         assert_eq!(cell("MIME type"), "HTML");
         assert_eq!(cell("Extension"), "php");
         assert_eq!(cell("Title"), "Hi");

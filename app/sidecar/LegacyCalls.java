@@ -1,0 +1,247 @@
+// LegacyCalls.java: the calls of the old API's IBurpExtenderCallbacks that
+// hand something to WebProbe's tools or read its lists (#633): the send-to
+// calls, Proxy history, the site map, scan issues, the cookie jar, markers,
+// project options and HTTP/2 sends; and the hooks beside the listeners and
+// checks of Legacy: scanner and scope listeners, insertion point providers,
+// payload generators, session handling actions, and the Collaborator client.
+// Each goes through the bridge object the Montoya API uses for the same thing.
+
+import burp.api.montoya.collaborator.Interaction;
+import burp.api.montoya.collaborator.PayloadOption;
+import burp.api.montoya.core.Annotations;
+import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.core.Range;
+import burp.api.montoya.http.HttpMode;
+import burp.api.montoya.http.message.HttpHeader;
+import burp.api.montoya.http.message.HttpRequestResponse;
+import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.http.sessions.ActionResult;
+import burp.api.montoya.http.sessions.SessionHandlingAction;
+import burp.api.montoya.http.sessions.SessionHandlingActionData;
+import burp.api.montoya.intruder.AttackConfiguration;
+import burp.api.montoya.intruder.IntruderInsertionPoint;
+import burp.api.montoya.intruder.PayloadGenerator;
+import burp.api.montoya.intruder.PayloadGeneratorProvider;
+import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint;
+import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType;
+import burp.api.montoya.scanner.audit.issues.AuditIssue;
+
+import java.util.ArrayList;
+import java.util.List;
+
+final class LegacyCalls {
+    private LegacyCalls() {}
+
+    static void tools(Api.Obj o) {
+        o.on("sendToRepeater", a -> { Engine.repeater().sendToRepeater(request(a), a[4] == null ? "" : (String) a[4]); return null; })
+         // Without positions WebProbe marks them itself, as for a request the
+         // user sends there; with them, only the given {start, end} pairs.
+         .on("sendToIntruder", a -> {
+             if (a.length < 5 || a[4] == null) { Engine.intruder().sendToIntruder(request(a)); return null; }
+             List<Range> at = new ArrayList<>();
+             for (Object p : (List<?>) a[4]) at.add(Ui.range(((int[]) p)[0], ((int[]) p)[1]));
+             Engine.intruder().sendToIntruder(request(a).httpService(), Engine.template(Messages.bytes((byte[]) a[3]), at));
+             return null;
+         })
+         .on("sendToComparer", a -> { Engine.comparer().sendToComparer(Messages.bytes((byte[]) a[0])); return null; })
+         .on("getProxyHistory", a -> messages(Engine.paged("proxy.history", LegacyCalls::proxied, m -> true)))
+         .on("getSiteMap", a -> messages(Engine.paged("sitemap.items", Ui::pair, rr -> under((String) a[0], rr.request().url())).stream().map(LegacyCalls::listed).toList()))
+         .on("addToSiteMap", a -> { Engine.siteMap().add(Legacy.montoyaMessage(a[0])); return null; })
+         .on("getScanIssues", a -> array("burp.IScanIssue", Engine.issues().stream().filter(i -> under((String) a[0], i.baseUrl())).map(Legacy::legacyIssue).toList()))
+         .on("generateScanReport", a -> {
+             List<AuditIssue> issues = new ArrayList<>();
+             for (Object i : (Object[]) a[1]) issues.add(Legacy.auditIssue(i));
+             Engine.report(issues, String.valueOf(a[0]).toUpperCase(java.util.Locale.ROOT), ((java.io.File) a[2]).toPath());
+             return null;
+         })
+         .on("getCookieJarContents", a -> {
+             List<Object> out = new ArrayList<>();
+             for (var c : Engine.cookieJar().cookies()) out.add(Legacy.proxy("burp.ICookie", Api.obj()
+                     .on("getName", x -> c.name()).on("getValue", x -> c.value()).on("getDomain", x -> c.domain()).on("getPath", x -> c.path())
+                     .on("getExpiration", x -> c.expiration().map(t -> java.util.Date.from(t.toInstant())).orElse(null))
+                     .text(c.name() + "=" + c.value())));
+             return out;
+         })
+         // A cookie of this domain and name is changed, one with a null value
+         // is removed, any other is added.
+         .on("updateCookieJar", a -> {
+             java.util.Date until = (java.util.Date) of("burp.ICookie", a[0], "getExpiration");
+             StringBuilder s = new StringBuilder("{\"expires\":" + (until == null ? null : Math.max(0, until.getTime() / 1000)));
+             for (String f : new String[] { "Name", "Value", "Domain", "Path" })
+                 s.append(",\"").append(f.toLowerCase(java.util.Locale.ROOT)).append("\":").append(Wire.Json.esc((String) of("burp.ICookie", a[0], "get" + f)));
+             Wire.call("cookiejar.update", s.append('}').toString());
+             return null;
+         })
+         .on("setProxyInterceptionEnabled", a -> { Wire.call("proxy.intercept", "{\"on\":" + a[0] + "}"); return null; })
+         .on("applyMarkers", a -> Legacy.proxy("burp.IHttpRequestResponseWithMarkers", Legacy.messageTable(Legacy.unpack(a[0]))
+                 .on("getRequestMarkers", x -> a[1] == null ? List.of() : a[1])
+                 .on("getResponseMarkers", x -> a[2] == null ? List.of() : a[2])))
+         .on("saveConfigAsJson", a -> Bridge.exportOptions("suite.project-options", a))
+         .on("loadConfigFromJson", a -> { Bridge.importOptions("suite.import-project-options", a[0]); return null; })
+         // (service, headers, body[, force HTTP/2[, connection id]]).
+         .on("makeHttp2Request", a -> {
+             List<HttpHeader> headers = new ArrayList<>();
+             for (Object h : (List<?>) a[1]) headers.add(Messages.header((String) of("burp.IHttpHeader", h, "getName"), (String) of("burp.IHttpHeader", h, "getValue")));
+             ByteArray body = Messages.bytes(a[2] == null ? new byte[0] : (byte[]) a[2]);
+             Bridge.ReqOpts opts = Bridge.modeOpts(a.length > 3 && Boolean.TRUE.equals(a[3]) ? HttpMode.HTTP_2_IGNORE_ALPN : HttpMode.HTTP_2);
+             if (a.length > 4) opts.connectionId = (String) a[4];
+             HttpRequestResponse got = Bridge.sendWith(HttpRequest.http2Request(Messages.service(Legacy.svcOf(a[0])), headers, body), opts);
+             return got.response() == null ? new byte[0] : Messages.rawOf(got.response());
+         });
+    }
+
+    static void hooks(Api.Obj o) {
+        hook(o, "ScannerListener", x -> Bridge.register(Engine.ISSUE_HANDLERS,
+                i -> of("burp.IScannerListener", x, "newScanIssue", Legacy.legacyIssue(i))));
+        hook(o, "ScopeChangeListener", x -> Engine.scope().registerScopeChangeHandler(c -> of("burp.IScopeChangeListener", x, "scopeChanged")));
+        hook(o, "ScannerInsertionPointProvider", x -> Engine.reg(Engine.POINT_PROVIDERS, rr -> {
+            List<AuditInsertionPoint> out = new ArrayList<>();
+            if (of("burp.IScannerInsertionPointProvider", x, "getInsertionPoints", Legacy.legacyMessage(rr)) instanceof List<?> l)
+                for (Object p : l) if (p != null) out.add(point(rr, p));
+            return out;
+        }));
+        hook(o, "IntruderPayloadGeneratorFactory", x -> Engine.reg(Engine.GENERATORS, Api.obj()
+                .on("displayName", a -> of("burp.IIntruderPayloadGeneratorFactory", x, "getGeneratorName"))
+                .on("providePayloadGenerator", a -> generator(x, (AttackConfiguration) a[0]))
+                .as(PayloadGeneratorProvider.class)));
+        hook(o, "SessionHandlingAction", x -> Engine.reg(Engine.SESSION_ACTIONS, Api.obj()
+                .on("name", a -> of("burp.ISessionHandlingAction", x, "getActionName"))
+                .on("performAction", a -> {
+                    var data = (SessionHandlingActionData) a[0];
+                    Legacy.Msg m = new Legacy.Msg();
+                    m.request = Messages.rawOf(data.request());
+                    m.svc = Messages.svcOf(data.request().httpService());
+                    // Without a macro before it the old method gets null.
+                    Object[] ran = messages(data.macroRequestResponses().stream().map(Legacy::legacyMessage).toList());
+                    of("burp.ISessionHandlingAction", x, "performAction", Legacy.message(m), ran.length == 0 ? null : ran);
+                    return ActionResult.actionResult((HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class));
+                })
+                .as(SessionHandlingAction.class)));
+        o.on("createBurpCollaboratorClientContext", a -> collaborator());
+    }
+
+    /** `make` gives the Registration of the hook made for the old object. */
+    private static void hook(Api.Obj o, String kind, java.util.function.Function<Object, Object> make) {
+        Legacy.hook(o, kind, kind, x -> Legacy.install(kind, x, () -> make.apply(x)));
+    }
+
+    /** An old insertion point; Legacy hands the old object itself back to an
+     *  old scan check. */
+    private static AuditInsertionPoint point(HttpRequestResponse base, Object own) {
+        String iface = "burp.IScannerInsertionPoint";
+        return Api.obj().state(own)
+                .on("name", a -> of(iface, own, "getInsertionPointName"))
+                .on("baseValue", a -> of(iface, own, "getBaseValue"))
+                .on("buildHttpRequestWithPayload", a -> Messages.request((byte[]) of(iface, own, "buildRequest", ((ByteArray) a[0]).getBytes()),
+                        Messages.svcOf(base.request().httpService()), null, HttpRequest.class))
+                .on("issueHighlights", a -> {
+                    int[] at = (int[]) of(iface, own, "getPayloadOffsets", ((ByteArray) a[0]).getBytes());
+                    return at == null ? List.of() : List.of(Ui.range(at[0], at[1]));
+                })
+                .on("type", a -> AuditInsertionPointType.EXTENSION_PROVIDED)
+                .as(AuditInsertionPoint.class);
+    }
+
+    /** The generator an old factory makes for one attack. */
+    private static Object generator(Object factory, AttackConfiguration cfg) {
+        String iface = "burp.IIntruderPayloadGenerator";
+        Object made = of("burp.IIntruderPayloadGeneratorFactory", factory, "createNewInstance", Legacy.proxy("burp.IIntruderAttack", Api.obj()
+                .on("getHttpService", a -> cfg.httpService().isEmpty() ? null : Legacy.service(Messages.svcOf(cfg.httpService().get())))
+                .on("getRequestTemplate", a -> Engine.marked(cfg.requestTemplate(), java.nio.charset.StandardCharsets.ISO_8859_1))));
+        return Api.obj().on("generatePayloadFor", a -> {
+            Object next = !Boolean.TRUE.equals(of(iface, made, "hasMorePayloads")) ? null
+                    : of(iface, made, "getNextPayload", ((IntruderInsertionPoint) a[0]).baseValue().getBytes());
+            return Engine.generated(next == null ? null : Messages.bytes((byte[]) next));
+        }).as(PayloadGenerator.class);
+    }
+
+    /** IBurpCollaboratorClientContext: a client of its own. An interaction is
+     *  fetched once, as from Burp's server, which forgets what it hands out.
+     *  The property names and the time's format are those extensions read. */
+    private static Object collaborator() {
+        String key = java.util.UUID.randomUUID().toString();
+        java.util.Set<Object> fetched = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        Api.Impl fetch = a -> {
+            String id = a.length == 0 ? null : ((String) a[0]).split("\\.")[0];
+            List<Object> out = new ArrayList<>();
+            for (Object i : Engine.interactions(key, m -> (id == null || id.equals(m.get("token"))) && fetched.add(m.get("id")))) {
+                java.util.Map<String, String> p = properties((Interaction) i);
+                out.add(Legacy.proxy("burp.IBurpCollaboratorInteraction", Api.obj()
+                        .on("getProperty", x -> p.get((String) x[0])).on("getProperties", x -> p).text(p.toString())));
+            }
+            return out;
+        };
+        return Legacy.proxy("burp.IBurpCollaboratorClientContext", Api.obj()
+                .on("generatePayload", a -> Engine.payload(key, (Boolean) a[0] ? new Object[0] : new Object[] { PayloadOption.WITHOUT_SERVER_LOCATION }).toString())
+                .on("fetchAllCollaboratorInteractions", fetch)
+                .on("fetchCollaboratorInteractionsFor", fetch)
+                // WebProbe has no Infiltrator, so nothing it reports.
+                .on("fetchAllInfiltratorInteractions", a -> new ArrayList<>())
+                .on("fetchInfiltratorInteractionsFor", a -> new ArrayList<>())
+                .on("getCollaboratorServerLocation", a -> Engine.collaborator().createClient().server().address()));
+    }
+
+    private static java.util.Map<String, String> properties(Interaction i) {
+        java.util.Map<String, String> p = new java.util.LinkedHashMap<>();
+        p.put("interaction_id", i.id().toString());
+        p.put("type", i.type().name());
+        p.put("client_ip", i.clientIp().getHostAddress());
+        p.put("time_stamp", i.timeStamp().withZoneSameInstant(java.time.ZoneId.of("UTC"))
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MMM-dd HH:mm:ss z", java.util.Locale.ENGLISH)));
+        i.dnsDetails().ifPresent(d -> { p.put("query_type", d.queryType().name()); p.put("raw_query", Wire.b64(d.query().getBytes())); });
+        i.httpDetails().ifPresent(d -> {
+            p.put("protocol", d.protocol().name());
+            p.put("request", Wire.b64(Messages.rawOf(d.requestResponse().request())));
+            p.put("response", d.requestResponse().response() == null ? "" : Wire.b64(Messages.rawOf(d.requestResponse().response())));
+        });
+        i.smtpDetails().ifPresent(d -> { p.put("protocol", d.protocol().name()); p.put("conversation", Wire.b64(Messages.lowBytes(d.conversation()))); });
+        return p;
+    }
+
+    /** The request of a call that starts (host, port, https, request). */
+    private static HttpRequest request(Object[] a) {
+        return (HttpRequest) Messages.request((byte[]) a[3], new Messages.Svc((String) a[0], (Integer) a[1], (Boolean) a[2]), null, HttpRequest.class);
+    }
+
+    /** An item of one of WebProbe's lists: a comment or highlight set on it
+     *  is set on its row. */
+    private static Object listed(HttpRequestResponse rr) {
+        Legacy.Msg m = new Legacy.Msg();
+        m.request = Messages.rawOf(rr.request());
+        m.response = rr.response() == null ? null : Messages.rawOf(rr.response());
+        m.svc = Messages.svcOf(rr.request().httpService());
+        Annotations notes = rr.annotations();
+        m.annotated(notes);
+        return Legacy.proxy("burp.IHttpRequestResponse", Legacy.messageTable(m)
+                .on("setComment", a -> { m.comment = a[0] == null ? "" : (String) a[0]; notes.setNotes(m.comment); return null; })
+                .on("setHighlight", a -> { m.highlight = a[0] == null ? "" : (String) a[0]; notes.setHighlightColor(MontoyaBridge.color(m.highlight)); return null; }));
+    }
+
+    /** A Proxy history item: the request as sent, the response as received. */
+    private static Object proxied(java.util.Map<String, Object> m) {
+        var item = (burp.api.montoya.proxy.ProxyHttpRequestResponse) Engine.historyItem(m);
+        return listed(Messages.requestResponse(item.finalRequest(), item.originalResponse(), item.annotations()));
+    }
+
+    /** Whether a URL starts with the prefix, as text and with case (null: any
+     *  does). The prefix may name the scheme's own port, which WebProbe's URLs
+     *  leave out. */
+    static boolean under(String prefix, String url) {
+        if (prefix == null || url.startsWith(prefix)) return true;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(http|https)://(\\[[^\\]]*\\]|[^/:?#]*)").matcher(url);
+        if (!m.lookingAt() || url.startsWith(":", m.end())) return false;
+        return (m.group() + (m.group(1).equals("https") ? ":443" : ":80") + url.substring(m.end())).startsWith(prefix);
+    }
+
+    /** What the extension's object answers to a method of its interface. */
+    static Object of(String iface, Object o, String method, Object... args) {
+        for (var m : Legacy.cls(iface).getMethods()) if (m.getName().equals(method)) return Legacy.call(m, o, args);
+        throw new IllegalStateException(iface + "." + method + " is not available");
+    }
+
+    static Object[] messages(List<?> l) { return array("burp.IHttpRequestResponse", l); }
+
+    static Object[] array(String iface, List<?> l) {
+        return l.toArray((Object[]) java.lang.reflect.Array.newInstance(Legacy.cls(iface), 0));
+    }
+}

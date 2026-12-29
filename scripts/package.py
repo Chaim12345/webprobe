@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pack the built binaries for users (#1774): a .deb and a .tar.gz on Linux, a
-.zip on Windows, a .zip with WebProbe.app on macOS, each with its SHA-256.
+.zip on Windows, a .dmg with WebProbe.app on macOS, each with its SHA-256.
+packaging/windows-setup.sh makes the Windows installer from the .zip.
 
 Usage: package.py --bin-dir app/target/dist --out dist [--features LIST] [--tag vX.Y.Z]
 
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -204,8 +206,20 @@ def macos(files, bins, version, out):
         # Apple silicon runs signed code only; this signature names nobody.
         for path in [*(app / "Contents/MacOS").iterdir(), app]:
             run("codesign", "--force", "--sign", "-", str(path))
-        run("ditto", "-c", "-k", "--keepParent", str(top), str(out / f"{name}.zip"))
-    checksum(out / f"{name}.zip")
+        (top / "Applications").symlink_to("/Applications")
+        image = out / f"{name}.dmg"
+        make = ["hdiutil", "create", "-volname", "WebProbe", "-srcfolder", str(top),
+                "-fs", "HFS+", "-format", "UDZO", "-ov", str(image)]
+        # A virus scanner on the build machine can hold the new volume for a moment.
+        for wait in [5, 15, None]:
+            try:
+                run(*make)
+                break
+            except subprocess.CalledProcessError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    checksum(image)
 
 
 def main():

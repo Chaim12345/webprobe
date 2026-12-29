@@ -94,6 +94,29 @@ keeps the message out of history, while a later drop does not. History records t
 WebSocket id (`editedPayload()` is null). Calls into an extension's JVM
 (payload generation and processing, context-menu items, extension editors) never run on the UI thread.
 
+## The old API: `IBurpExtenderCallbacks` (#633)
+
+Extensions written for `IBurpExtender`, every Python and Ruby one among them, call this interface.
+`app/sidecar/Legacy.java` and `LegacyCalls.java` answer it over the same bridge objects as the Montoya API.
+The names are those of the interface; what is not in a row throws, as any unsupported call.
+
+| Calls | State | Notes |
+|---|---|---|
+| output, name, settings, alerts, version, file, temp files, unload, `customizeUiComponent` | full | `customizeUiComponent` changes nothing: the window is not Burp's |
+| listeners: HTTP, proxy, extension state; context menus; suite tabs; scanner checks; payload processors | full | |
+| `sendToRepeater`, `sendToIntruder` (with and without positions), `sendToComparer` | full | without positions WebProbe marks them itself |
+| `getProxyHistory`, `getSiteMap`, `addToSiteMap` | full | a comment or highlight set on a listed item is set on its row. The site map prefix is compared as text and with case; it may name the scheme's own port |
+| `getScanIssues`, `addScanIssue`, `generateScanReport`, `doActiveScan`, `doPassiveScan` | full | the issues carry their own type number |
+| `getCookieJarContents`, `updateCookieJar` | full | goes by domain and name; a null value removes the cookie |
+| `setProxyInterceptionEnabled`, `applyMarkers`, scope calls | full | the markers are kept on the object and not drawn in an issue's messages |
+| `saveConfigAsJson`, `loadConfigFromJson` | as `burpSuite` above | the project options export and import. Before, one setting was answered, with a fixed value |
+| `makeHttpRequest`, `makeHttp2Request` | full | the "force HTTP/1" and "force HTTP/2" arguments are followed; a connection id is accepted and not pinned, as in the http row |
+| `sendToSpider`, `saveConfig`, `loadConfig`, `saveState`, `restoreState`, `registerMenuItem` | not planned | withdrawn from the API long ago |
+| `exitSuite` | not planned | as `shutdown` |
+| scanner and scope listeners, `registerScannerInsertionPointProvider`, `registerIntruderPayloadGeneratorFactory`, `registerSessionHandlingAction` | full | a check gets an old provider's point as the object the provider made. An attack's template has the one-byte `§` around its positions |
+| `createBurpCollaboratorClientContext` | full | an interaction is fetched once. The property names and the format of `time_stamp` (`2026-Dec-29 07:30:00 UTC`) are the ones extensions read, not compared with a running Burp. The Infiltrator calls answer with empty lists: WebProbe has none |
+| message editor tabs | to do | |
+
 ## Unmodified BApps checked on the QA display (screenshots in `qa/r03-2026-11-18/`)
 
 | BApp | Loaded | Exercised |

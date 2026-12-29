@@ -27,7 +27,7 @@ fn run(app: &mut App, ctx: &egui::Context, asked: &Asked) {
     match picked.cmd {
         "decoder" => {
             app.decoder.input = shown();
-            app.tab = crate::nav::Tab::Decoder;
+            app.sent_to_tool(crate::nav::Tab::Decoder);
         }
         "comparer" => {
             if selection.is_some() {
@@ -190,7 +190,7 @@ mod tests {
             "Content-Length",
             "Send to Decoder",
         );
-        assert!(app.tab == Tab::Decoder);
+        assert!(app.shell.arrivals.contains(&Tab::Decoder));
         assert_eq!(app.decoder.input, RESPONSE);
         pick(
             &mut app,
