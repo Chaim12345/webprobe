@@ -180,7 +180,7 @@ mod tests {
         });
         let config = ScanConfig::default();
         let shown: Arc<dyn ProxyHooks> = hex.clone();
-        let (points, left_out) = points_of(&[shown.clone()], &entry(), &config);
+        let (points, left_out) = points_of(std::slice::from_ref(&shown), &entry(), &config);
         let names = |of: &[InsertionPoint]| -> Vec<(String, usize)> {
             (of.iter())
                 .map(|p| (p.name.clone(), p.occurrence))
@@ -223,7 +223,7 @@ mod tests {
         drop(last);
         assert_eq!(*hex.dropped.lock(), [7]);
         // A point that is still held does not keep the extension.
-        let held = points_of(&[shown.clone()], &entry(), &config).0;
+        let held = points_of(std::slice::from_ref(&shown), &entry(), &config).0;
         let gone = Arc::downgrade(&hex);
         drop((hex, shown));
         assert!(gone.upgrade().is_none());
