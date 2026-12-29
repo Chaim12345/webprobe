@@ -3762,6 +3762,112 @@ mod tests {
         );
     }
 
+    /// #633: the old API's calls into WebProbe's tools and lists reach them:
+    /// the send-to calls, Proxy history (a comment and a highlight set on an
+    /// item are its row's), the site map and the issues by URL prefix, a
+    /// report, the cookie jar, the intercept switch, markers and the project
+    /// options.
+    #[test]
+    fn legacy_calls_reach_webprobes_tools_and_lists() {
+        use webprobe_support::ext::ToolSend;
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyToolsExtension", &legacy)
+            .expect("tools extension compiles");
+        let shared = crate::net::Shared::in_memory();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "seen.test".into(),
+            port: 80,
+            path: "/seen".into(),
+            status: "200".into(),
+            source: webprobe_support::hist::HistSource::Proxy,
+            req_raw: b"GET /seen HTTP/1.1\r\nHost: seen.test\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                    .to_vec()
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        let issue = serde_json::json!({"name": "Listed issue", "detail": "d", "remediation": "", "baseUrl": "https://issue.test:8443/p",
+            "severity": "HIGH", "confidence": "CERTAIN", "evidence": []});
+        crate::scan::add_issues(&shared, vec![issue_of(&issue, "Other")]);
+        let sc = JavaSidecar::spawn_with(
+            dir.0.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("tools extension loads");
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] repeater: sent",
+            "[out] intruder: sent",
+            "[out] positions: sent",
+            "[out] comparer: sent",
+            "[out] history: 1 GET /seen HTTP/1.1 | HTTP/1.1 200 OK | seen.test:80 seen by the old API red",
+            "[out] add to site map: added",
+            "[out] site map: 2 1 2 0 0",
+            "[out] issues: 1 1 0 Listed issue High true report true",
+            "[out] cookies: old.test/ sid=1 4000000000000; then old.test/ sid=2 4000000000000; then []",
+            "[out] intercept: on",
+            "[out] markers: GET /seen HTTP/1.1 2 0",
+            "[out] http2: 0",
+            "[out] tools done",
+        ] {
+            assert!(log.iter().any(|l| l == want), "{want:?} not in {log:#?}");
+        }
+        assert!(
+            log.iter().any(|l| l.starts_with("[out] config: ")
+                && l.contains(r#""new_tasks_paused":true"#)
+                && l.contains(r#""normal_timeout":"#)),
+            "{log:#?}"
+        );
+        let tabs = shared.repeaters.lock();
+        let tab = tabs.last().unwrap();
+        assert_eq!(
+            (tab.name.as_str(), tab.host.as_str(), tab.port, tab.https),
+            ("Old tab", "old.test", 8443, true)
+        );
+        assert!(tab.request.starts_with("GET /send?a=1 HTTP/1.1\r\n"));
+        drop(tabs);
+        let sends = shared.ui_events.take_tool_sends();
+        let [
+            ToolSend::Intruder {
+                request: whole,
+                https: true,
+                ..
+            },
+            ToolSend::Intruder {
+                request: marked,
+                https: false,
+                ..
+            },
+            ToolSend::Comparer(bytes),
+        ] = sends.as_slice()
+        else {
+            panic!("{} sends: {log:#?}", sends.len());
+        };
+        assert!(whole.starts_with(b"GET /send?a=1 HTTP/1.1\r\n"));
+        let marked = String::from_utf8_lossy(marked);
+        assert!(
+            marked.starts_with("GET /send?a=\u{a7}1\u{a7} HTTP/1.1\r\n"),
+            "{marked}"
+        );
+        assert_eq!(bytes, &[1, 0xff]);
+        let row = shared.history.get(1).unwrap();
+        assert_eq!(
+            (row.note.as_deref(), row.highlight),
+            (Some("seen by the old API"), Some(0))
+        );
+        assert!(shared.intercept.on.load(Ordering::SeqCst));
+    }
+
     /// #657: HttpRequest.withDefaultHeaders adds Burp's default headers after
     /// the request's own, ending with Connection: close.
     #[test]

@@ -2337,6 +2337,32 @@ pub fn dispatch(
             });
             Ok(Value::Null)
         }
+        // The old API's updateCookieJar: a cookie of this domain and name takes
+        // the new value and expiry, or goes when the value is null; one the
+        // jar does not have is added. With several paths, the one named.
+        "cookiejar.update" => {
+            let text = |key: &str| args[key].as_str().unwrap_or_default();
+            let domain = text("domain").trim_start_matches('.').to_ascii_lowercase();
+            let mut jar = shared.session.cookie_jar.lock();
+            let same = |c: &webprobe_session::cookie_jar::Cookie| c.name == text("name") && c.domain == domain;
+            let path = args["path"].as_str().filter(|p| jar.cookies.iter().any(|c| same(c) && c.path == *p));
+            let hit = |c: &webprobe_session::cookie_jar::Cookie| same(c) && path.is_none_or(|p| c.path == p);
+            let known = jar.cookies.iter().any(hit);
+            match args["value"].as_str() {
+                None => jar.cookies.retain(|c| !hit(c)),
+                Some(value) if known => {
+                    for c in jar.cookies.iter_mut().filter(|c| hit(c)) {
+                        c.value = value.to_string();
+                        c.expires = args["expires"].as_u64();
+                    }
+                }
+                Some(_) => {
+                    drop(jar);
+                    return dispatch(shared, extension, "cookiejar.set", args);
+                }
+            }
+            Ok(Value::Null)
+        }
         "collab.payload" => {
             let _wanted = shared.oob.want();
             let got = shared.oob.take(1, std::time::Duration::from_secs(5));
@@ -4183,6 +4209,23 @@ mod tests {
             dispatch(&shared, "x", "cookiejar.cookies", &json!({})).unwrap()[0]["domain"],
             "r.test"
         );
+        // #633: the old API's updateCookieJar goes by domain and name.
+        let update = |value: Value, path: Value, name: &str| {
+            let args = json!({"name": name, "value": value, "domain": "r.test", "path": path, "expires": 7});
+            dispatch(&shared, "x", "cookiejar.update", &args).unwrap();
+            let jar = shared.session.cookie_jar.lock();
+            jar.cookies
+                .iter()
+                .map(|c| format!("{}{}={} {:?}", c.name, c.path, c.value, c.expires))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(update(json!("2"), Value::Null, "sid"), ["sid/=2 Some(7)"]);
+        assert_eq!(update(json!("3"), json!("/x"), "sid"), ["sid/=3 Some(7)"]);
+        assert_eq!(
+            update(json!("n"), json!("/x"), "new"),
+            ["sid/=3 Some(7)", "new/x=n Some(7)"]
+        );
+        assert_eq!(update(Value::Null, Value::Null, "sid"), ["new/x=n Some(7)"]);
         let error = dispatch(&shared, "x", "nope", &json!({})).unwrap_err();
         assert_eq!(error, CallError::Unsupported("nope".into()));
         assert_eq!(error.to_string(), "nope is not supported by WebProbe");
