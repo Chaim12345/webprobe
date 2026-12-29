@@ -29,16 +29,22 @@ use webprobe_support::util;
 
 use crate::net::{HistEntry, SendContext, Shared, Upstream, history_host, tool_slot};
 
+mod export;
 pub mod follow;
 mod live_filter;
 pub mod message;
+mod params;
 mod refusal;
+mod replace;
 mod values;
 
+pub use export::{Format, export};
 pub use live_filter::set_follow_if;
 pub use message::{REDACTED, redacted};
 use refusal::RefusalRule;
 pub use refusal::set_refused_if;
+use replace::Replacements;
+pub use replace::{MAX_REPLACEMENTS, Part, Replacement};
 pub use values::{MAX_RULES, Place, Source, ValueRule};
 use values::{Session, Sessions};
 
@@ -112,17 +118,33 @@ pub struct Identity {
     /// status of 401.
     #[serde(default)]
     pub expired_if: String,
-    /// What to take from the answers and put into the replays.
+    /// What to take from the answers, or to set, and put into the replays.
     #[serde(default)]
     pub rules: Vec<ValueRule>,
+    /// Parameters to take out of its replays: query, form and JSON. They are
+    /// taken out of the no-credential request as well.
+    #[serde(default)]
+    pub remove_params: Vec<String>,
+    /// Match and replace in its replays, after the parameters and before the
+    /// values taken from answers are put in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replace: Vec<Replacement>,
+    /// What a refusal looks like for this identity, beside the matrix's own
+    /// rule ([`ProjectAuthz::refused_if`]).
+    #[serde(default)]
+    pub refused_if: String,
 }
 
 impl Identity {
     /// Whether every credential it names has a value. A project file keeps
     /// the names only.
     fn complete(&self) -> bool {
-        (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in())
+        // A changed parameter alone is none: a saved identity whose cookie is
+        // gone would then be sent with no session, and look refused.
+        let secret = self.rules.iter().any(ValueRule::is_secret);
+        (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in() || secret)
             && self.headers.iter().all(|h| !h.value.trim().is_empty())
+            && !(self.rules.iter()).any(|r| r.is_secret() && r.expr.is_empty())
     }
 
     /// Whether it has a login to run.
@@ -132,7 +154,7 @@ impl Identity {
 
     /// Whether it takes anything from the application during a run.
     fn dynamic(&self) -> bool {
-        self.signs_in() || !self.rules.is_empty()
+        self.signs_in() || self.rules.iter().any(ValueRule::reads)
     }
 }
 
@@ -313,26 +335,54 @@ impl Row {
 /// Credentials are dropped where it is serialized, so that no save path can
 /// forget to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "LoadedAuthz")]
 pub struct ProjectAuthz {
-    #[serde(default)]
     pub identities: Vec<Identity>,
     /// An expression (`log_expr`) true of an answer that refuses access;
     /// empty for none.
-    #[serde(default)]
     pub refused_if: String,
     /// An expression true of the proxied requests live replay takes; empty
     /// for all but the parts of a page (`live_filter`).
-    #[serde(default)]
     pub follow_if: String,
-    #[serde(default, deserialize_with = "shared_rows")]
     pub rows: Vec<Arc<Row>>,
 }
 
-fn shared_rows<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Arc<Row>>, D::Error> {
-    Ok(Vec::<Row>::deserialize(d)?
-        .into_iter()
-        .map(Arc::new)
-        .collect())
+/// A rule with a fixed value as a project file has it: beside the identities
+/// and not among their rules. A WebProbe that does not know this kind of rule
+/// could not open the project otherwise.
+#[derive(Serialize, Deserialize)]
+struct FixedValue {
+    identity: String,
+    rule: ValueRule,
+}
+
+/// The section as a project file has it.
+#[derive(Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+struct LoadedAuthz {
+    identities: Vec<Identity>,
+    fixed_values: Vec<FixedValue>,
+    refused_if: String,
+    follow_if: String,
+    rows: Vec<Row>,
+}
+
+impl From<LoadedAuthz> for ProjectAuthz {
+    fn from(mut loaded: LoadedAuthz) -> Self {
+        for fixed in loaded.fixed_values {
+            let mut owner = loaded.identities.iter_mut();
+            if let Some(owner) = owner.find(|i| i.name == fixed.identity) {
+                owner.rules.push(fixed.rule);
+            }
+        }
+        ProjectAuthz {
+            identities: loaded.identities,
+            refused_if: loaded.refused_if,
+            follow_if: loaded.follow_if,
+            rows: loaded.rows.into_iter().map(Arc::new).collect(),
+        }
+    }
 }
 
 impl Serialize for ProjectAuthz {
@@ -340,6 +390,8 @@ impl Serialize for ProjectAuthz {
         #[derive(Serialize)]
         struct Saved<'a> {
             identities: Vec<Identity>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            fixed_values: Vec<FixedValue>,
             refused_if: &'a str,
             #[serde(skip_serializing_if = "str::is_empty")]
             follow_if: &'a str,
@@ -352,11 +404,19 @@ impl Serialize for ProjectAuthz {
             }
         };
         let mut identities = self.identities.clone();
+        let mut fixed_values = Vec::new();
         for i in &mut identities {
             i.cookies.clear();
             i.headers.iter_mut().for_each(|h| h.value.clear());
             if !i.keep_login && !i.login.trim().is_empty() {
                 i.login = values::redacted_login(&i.login);
+            }
+            for rule in i.rules.iter_mut().filter(|r| r.is_secret()) {
+                rule.expr.clear();
+            }
+            for rule in i.rules.extract_if(.., |r| !r.reads()) {
+                let identity = i.name.clone();
+                fixed_values.push(FixedValue { identity, rule });
             }
         }
         let rows = self
@@ -373,6 +433,7 @@ impl Serialize for ProjectAuthz {
             .collect();
         Saved {
             identities,
+            fixed_values,
             refused_if: &self.refused_if,
             follow_if: &self.follow_if,
             rows,
@@ -412,6 +473,11 @@ struct Follow {
     enabled: bool,
     paused: bool,
     include_state_changing: bool,
+    /// What an agent's call switched it on with: a narrower scope than the
+    /// project's, and its own word on state-changing methods.
+    grant: Option<follow::Grant>,
+    /// The generation whose worker is testing an item now.
+    busy: Option<u64>,
     /// Which worker thread is the current one.
     generation: u64,
     queue: VecDeque<HistEntry>,
@@ -458,6 +524,8 @@ pub fn replace(shared: &Shared, section: ProjectAuthz) {
         let mut follow = slot.follow.lock();
         follow.enabled = false;
         follow.paused = false;
+        follow.include_state_changing = false;
+        follow.grant = None;
         follow.generation += 1;
         follow.queue.clear();
         follow.sessions = Sessions::default();
@@ -533,6 +601,13 @@ fn check(identities: &[Identity]) -> Result<(), AuthzError> {
                 return fail(format!("{name}: two rules are called {}", rule.name));
             }
         }
+        if i.remove_params.iter().any(|p| p.trim().is_empty()) {
+            return fail(format!("{name}: a parameter to remove has no name"));
+        }
+        if let Err(why) = Replacements::parse(&i.replace) {
+            return fail(format!("{name}: {why}"));
+        }
+        RefusalRule::of_identity(i)?;
         let var = i.login_env.trim();
         if !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return fail(format!(
@@ -562,6 +637,12 @@ pub fn set_identities(shared: &Shared, mut identities: Vec<Identity>) -> Result<
     Ok(())
 }
 
+/// Whether a replay could start now: every identity has its values and the
+/// rules can be read.
+pub fn check_ready(shared: &Arc<Shared>) -> Result<(), AuthzError> {
+    Job::new(shared, RunOptions::default(), &everything, &|| false).map(drop)
+}
+
 /// The request of history item `id` as a login step.
 pub fn login_step_from_history(shared: &Shared, id: u64) -> Result<String, AuthzError> {
     let e = shared.history.get(id).ok_or(AuthzError::NoItem(id))?;
@@ -584,7 +665,7 @@ pub fn parse_identities_for(shared: &Shared, value: &Value) -> Result<Vec<Identi
 
 /// Identities from JSON (tool arguments, a headless file): an array of
 /// `{name, cookies, headers, remove, login, keep_login, login_env,
-/// expired_if, rules}`, a header being `{name, value}` or
+/// expired_if, rules, remove_params, replace, refused_if}`, a header being `{name, value}` or
 /// `"Name: value"` and a rule `{name, from, expr, into, field, format}`.
 pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
     let bad = |why: &str| AuthzError::Identity(why.to_string());
@@ -601,6 +682,7 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
             keep_login: row.get("keep_login").and_then(Value::as_bool) == Some(true),
             login_env: text("login_env").trim().to_string(),
             expired_if: text("expired_if").to_string(),
+            refused_if: text("refused_if").trim().to_string(),
             ..Identity::default()
         };
         for rule in row
@@ -610,7 +692,7 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
             .flatten()
         {
             let rule = serde_json::from_value(rule.clone()).map_err(|_| {
-                bad("a rule is {name, from: header|cookie|regex|json|field, expr, into: cookie|header|parameter|placeholder, field, format}")
+                bad("a rule is {name, from: header|cookie|regex|json|field|fixed, expr, into: cookie|header|parameter|placeholder, field, format}")
             })?;
             identity.rules.push(rule);
         }
@@ -631,16 +713,27 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
                 .headers
                 .push(field.ok_or_else(|| bad("a header is {name, value} or \"Name: value\""))?);
         }
-        for name in row
-            .get("remove")
-            .and_then(Value::as_array)
+        for rule in (row.get("replace").and_then(Value::as_array))
             .into_iter()
             .flatten()
         {
-            let name = name
-                .as_str()
-                .ok_or_else(|| bad("remove lists header names"))?;
-            identity.remove.push(name.trim().to_string());
+            let rule = serde_json::from_value(rule.clone())
+                .map_err(|_| bad("a replacement is {part: url|header|body, find, with}"))?;
+            identity.replace.push(rule);
+        }
+        for (key, into, why) in [
+            ("remove", &mut identity.remove, "remove lists header names"),
+            (
+                "remove_params",
+                &mut identity.remove_params,
+                "remove_params lists parameter names",
+            ),
+        ] {
+            let names = row.get(key).and_then(Value::as_array);
+            for name in names.into_iter().flatten() {
+                let name = name.as_str().ok_or_else(|| bad(why))?;
+                into.push(name.trim().to_string());
+            }
         }
         out.push(identity);
     }
@@ -739,6 +832,8 @@ struct Sent {
 enum NotSent {
     Ended,
     NoSession(String),
+    /// Its replacements made a request that may not be sent.
+    Unfit(String),
 }
 
 /// One run or one followed item: what every replay shares.
@@ -750,6 +845,10 @@ struct Job<'a> {
     sessions: Sessions,
     named: BTreeSet<String>,
     refusal: Option<Arc<RefusalRule>>,
+    /// The refusal rule of each identity, in the same order.
+    own_refusal: Arc<[Option<RefusalRule>]>,
+    /// The replacements of each identity, in the same order.
+    replacements: Vec<Replacements>,
     options: RunOptions,
     /// A narrower scope than the project's (an agent call's origins).
     allowed: &'a dyn Fn(&str) -> bool,
@@ -769,10 +868,16 @@ impl<'a> Job<'a> {
         let identities = section.identities.clone();
         if let Some(i) = identities.iter().find(|i| !i.complete()) {
             return Err(AuthzError::Identity(format!(
-                "{}: enter its cookie or header values (a project file keeps the names only)",
+                "{}: enter its cookie, header or secret parameter values (a project file keeps the names only)",
                 i.name
             )));
         }
+        let own = identities.iter().map(RefusalRule::of_identity);
+        let own_refusal = own.collect::<Result<Arc<[_]>, _>>()?;
+        let replacements = identities.iter().map(|i| Replacements::parse(&i.replace));
+        let replacements = replacements
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|why| AuthzError::Identity(why.to_string()))?;
         let env = |name: &str| std::env::var(name).ok();
         let logins = identities
             .iter()
@@ -788,6 +893,8 @@ impl<'a> Job<'a> {
             named: message::named_headers(&identities),
             identities,
             refusal,
+            own_refusal,
+            replacements,
             options,
             allowed,
             stop,
@@ -930,11 +1037,46 @@ impl<'a> Job<'a> {
         (request, up)
     }
 
+    /// `base` with the replacements of identity `i`. A URL they changed must
+    /// be in scope as well: the check before saw the original one.
+    fn replaced(&self, i: usize, e: &HistEntry, base: Vec<u8>) -> Result<Vec<u8>, NotSent> {
+        let before = request_target(&base).1;
+        let out = self.replacements[i]
+            .apply(base)
+            .map_err(|why| NotSent::Unfit(why.to_string()))?;
+        let after = request_target(&out).1;
+        if after != before {
+            let url = history_host(e) + &after;
+            if !self.shared.scope.lock().in_scope(&url) || !(self.allowed)(&url) {
+                return Err(NotSent::Unfit("the replaced URL is out of scope".into()));
+            }
+        }
+        Ok(out)
+    }
+
     /// The request of identity `who` (nobody with `None`), signing in first
     /// and once more when the answer says the session is over.
     fn replay(&mut self, who: Option<usize>, e: &HistEntry, raw: &[u8]) -> Result<Sent, NotSent> {
         let identity = who.map(|i| self.identities[i].clone());
         let base = message::request_as(raw, identity.as_ref(), &self.named);
+        let base = match &identity {
+            Some(identity) => {
+                self.session(&identity.name).note_secrets(&identity.rules);
+                values::shaped(identity, base)
+            }
+            None => {
+                let names = self.identities.iter().flat_map(|i| &i.remove_params);
+                let nobody = Identity {
+                    remove_params: names.cloned().collect(),
+                    ..Identity::default()
+                };
+                values::shaped(&nobody, base)
+            }
+        };
+        let base = match who {
+            Some(i) => self.replaced(i, e, base)?,
+            None => base,
+        };
         let Some(identity) = identity.filter(Identity::dynamic) else {
             let up = self.exchange(&e.host, e.port, e.https, &base);
             let up = self.list_scrubbed(e, &base, up);
@@ -1034,6 +1176,12 @@ impl<'a> Job<'a> {
         let rule = rule
             .as_ref()
             .map(|r| r.beside(e, &original_request, &original));
+        let own_rules = self.own_refusal.clone();
+        let shapes =
+            |i: &Identity| !i.remove_params.is_empty() || i.rules.iter().any(|r| !r.reads());
+        if params::is_multipart(&raw) && self.identities.iter().any(shapes) {
+            notes.push("the body is multipart: parameters are set and removed in the URL only");
+        }
         let mut cells = Vec::with_capacity(who.len());
         // Kept whole until every value of the row is known and taken out.
         let mut evidence = Vec::with_capacity(who.len());
@@ -1059,6 +1207,7 @@ impl<'a> Job<'a> {
             } else {
                 match self.replay(who, e, &raw) {
                     Err(NotSent::Ended) => cell.note = "the run ended first".into(),
+                    Err(NotSent::Unfit(why)) => cell.note = format!("not sent: {why}"),
                     Err(NotSent::NoSession(why)) => {
                         cell.verdict = Verdict::Failed;
                         cell.note = format!("not sent, no session: {why}");
@@ -1074,12 +1223,22 @@ impl<'a> Job<'a> {
                                 Some(rule) => rule.judge(verdict, &sent.request, &sent.response),
                                 None => (verdict, ""),
                             };
+                            let own = who.and_then(|i| own_rules[i].as_ref());
+                            let (verdict, by_own) = match own {
+                                Some(own) => own.beside(e, &original_request, &original).judge(
+                                    verdict,
+                                    &sent.request,
+                                    &sent.response,
+                                ),
+                                None => (verdict, ""),
+                            };
                             cell.verdict = verdict;
                             cell.similarity = alike;
                             cell.status = message::status(&sent.response);
                             cell.length = message::body_length(&sent.response);
                             let mut said = Vec::new();
-                            let reasons = [why, by_rule].into_iter().filter(|r| !r.is_empty());
+                            let reasons =
+                                [why, by_rule, by_own].into_iter().filter(|r| !r.is_empty());
                             said.extend(reasons.map(str::to_string));
                             if verdict == Verdict::Refused {
                                 if let Some(rule) = &sent.missing {
@@ -1238,7 +1397,7 @@ pub fn start(
     if items.is_empty() {
         return Err(AuthzError::NothingToRun);
     }
-    Job::new(shared, options, &everything, &|| false)?;
+    check_ready(shared)?;
     let state = slot(shared);
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(AuthzError::Busy);

@@ -134,6 +134,20 @@ fn switching_on_lists_proxied_requests_with_verdicts_and_a_cell_opens_its_messag
     assert!(texts.iter().any(|(t, _)| t == "401 Refused"), "{texts:?}");
     assert!(texts.iter().any(|(t, _)| t == "No credential"), "{texts:?}");
 
+    {
+        use crate::authz_view::{EXPORT_LABEL, EXPORTS};
+        let _queue = crate::save_as::TEST_ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        click(&ctx, &mut app, EXPORT_LABEL);
+        click(&ctx, &mut app, EXPORTS[0].0);
+        let files = crate::save_as::take_asked();
+        assert_eq!(files.len(), 1);
+        let text = String::from_utf8_lossy(&files[0].1);
+        assert!(text.contains(",Refused,401,"), "{text}");
+        frame(&ctx, &mut app, Vec::new());
+    }
+
     click(&ctx, &mut app, "401 Refused");
     let none = authz::current(&app.shared).rows[0].cells[0]
         .exchange
@@ -175,6 +189,33 @@ fn the_identity_editor_opens_the_login_and_adds_a_rule() {
     let held = authz::current(&app.shared).identities.clone();
     assert!(held[0].keep_login);
     assert_eq!(held[0].rules.len(), 1);
+
+    click(&ctx, &mut app, crate::authz_session_ui::REMOVE_HINT);
+    frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("role, debug".into())],
+    );
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&ctx, &mut app, vec![key(true), key(false)]);
+    frame(&ctx, &mut app, Vec::new());
+    let held = authz::current(&app.shared).identities.clone();
+    assert_eq!(held[0].remove_params, ["role", "debug"]);
+
+    click(&ctx, &mut app, crate::authz_session_ui::ADD_REPLACEMENT);
+    click(&ctx, &mut app, "Regular expression");
+    frame(&ctx, &mut app, vec![egui::Event::Text("admin".into())]);
+    frame(&ctx, &mut app, vec![key(true), key(false)]);
+    frame(&ctx, &mut app, Vec::new());
+    let held = authz::current(&app.shared).identities.clone();
+    assert_eq!(held[0].replace.len(), 1);
+    assert_eq!(held[0].replace[0].find, "admin");
 }
 
 /// #1873: half a name or cookie is not used for traffic.
@@ -302,4 +343,36 @@ fn history_item_numbers_and_ranges_are_read() {
     assert_eq!(parse_ids("7-5"), None);
     assert_eq!(parse_ids("a"), None);
     assert_eq!(parse_ids(" "), None);
+}
+
+/// The box is what the user's live replay and runs go by, and nobody else
+/// sets it: an agent's live replay has a permission of its own.
+#[test]
+fn the_state_changing_box_is_the_users() {
+    use crate::authz_view::STATE_LABEL;
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    let on = |app: &App| follow::status(&app.shared).include_state_changing;
+    click(&ctx, &mut app, STATE_LABEL);
+    assert!(on(&app));
+    click(&ctx, &mut app, STATE_LABEL);
+    assert!(!on(&app));
+    let grant = follow::Grant {
+        only: std::sync::Arc::new(|_: &str| true),
+        include_state_changing: true,
+    };
+    follow::enable_within(&app.shared, grant).unwrap();
+    assert!(!on(&app), "an agent's word is not the user's");
+    frame(&ctx, &mut app, Vec::new());
+    assert_eq!(follow::status(&app.shared).granted, Some(true));
+    follow::set_enabled(&app.shared, false).unwrap();
+    assert_eq!(follow::status(&app.shared).granted, None);
+    // It is not carried over to another project.
+    follow::set_include_state_changing(&app.shared, true);
+    authz::replace(&app.shared, Default::default());
+    assert!(!on(&app));
 }

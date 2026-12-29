@@ -1,8 +1,9 @@
 //! Target > Authorization: one identity's session (ledger NX-7), in a dialog:
-//! the login it signs in with and the rules that take values from the answers.
+//! the login it signs in with, the rules that take values from the answers or
+//! set parameters, and what a refusal looks like for it.
 
 use eframe::egui::{self, RichText, Ui};
-use webprobe_core::authz::{self, Place, Source, ValueRule};
+use webprobe_core::authz::{self, Part, Place, Replacement, Source, ValueRule};
 use webprobe_core::net::Shared;
 
 use crate::dialog::WindowExt;
@@ -11,6 +12,9 @@ use crate::{feedback, theme};
 pub(crate) const BUTTON: &str = "Session…";
 pub(crate) const KEEP_LABEL: &str = "Keep the login request's credentials in the project";
 pub(crate) const ADD_RULE: &str = "Add rule";
+pub(crate) const ADD_REPLACEMENT: &str = "Add replacement";
+pub(crate) const REMOVE_HINT: &str = "names in the URL, form or JSON body: role, debug";
+const REFUSED_HINT: &str = "for this identity, beside the rule of the whole matrix";
 
 /// The session part of an identity as typed.
 #[derive(Clone, Default, PartialEq)]
@@ -20,6 +24,10 @@ pub struct SignIn {
     pub login_env: String,
     pub expired_if: String,
     pub rules: Vec<ValueRule>,
+    /// Parameter names, comma separated.
+    pub remove_params: String,
+    pub refused_if: String,
+    pub replace: Vec<Replacement>,
 }
 
 /// Which identity's dialog is open, and what is typed beside it.
@@ -55,7 +63,12 @@ fn rule_row(ui: &mut Ui, i: usize, rule: &mut ValueRule, remove: &mut Option<usi
                         .changed();
                 }
             });
-        changed |= line(ui, &mut rule.expr, "Name, regex or /pointer", 190.0);
+        let hint = if rule.from == Source::Fixed {
+            "The value"
+        } else {
+            "Name, regex or /pointer"
+        };
+        changed |= line(ui, &mut rule.expr, hint, 190.0);
         ui.label("to");
         egui::ComboBox::from_id_salt(("authz_rule_into", i))
             .selected_text(rule.into.label())
@@ -72,6 +85,44 @@ fn rule_row(ui: &mut Ui, i: usize, rule: &mut ValueRule, remove: &mut Option<usi
             *remove = Some(i);
         }
     });
+    changed
+}
+
+/// The identity's match and replace rules; true when they changed.
+fn replacements(ui: &mut Ui, rules: &mut Vec<Replacement>) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (i, rule) in rules.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(("authz_replace_part", i))
+                .selected_text(rule.part.label())
+                .show_ui(ui, |ui| {
+                    for part in Part::ALL {
+                        changed |= ui
+                            .selectable_value(&mut rule.part, part, part.label())
+                            .changed();
+                    }
+                });
+            changed |= line(ui, &mut rule.find, "Regular expression", 240.0);
+            ui.label("to");
+            changed |= line(ui, &mut rule.with, "Text, $1 for a group", 200.0);
+            if ui.button("Remove").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        rules.remove(i);
+        changed = true;
+    }
+    let room = rules.len() < authz::MAX_REPLACEMENTS;
+    if ui
+        .add_enabled(room, egui::Button::new(ADD_REPLACEMENT))
+        .clicked()
+    {
+        rules.push(Replacement::default());
+        changed = true;
+    }
     changed
 }
 
@@ -136,10 +187,13 @@ pub(crate) fn show(
                 changed |= line(ui, &mut draft.expired_if, "empty: status 401", 240.0);
             });
             ui.separator();
-            ui.strong("Values taken from the answers");
+            ui.strong("Values put into the replays");
             note(
                 ui,
-                "Held in memory for the run only: never saved, reported or logged.",
+                "Values taken from the answers are held in memory for the run only: never \
+                 saved, reported or logged. A fixed value goes into a parameter or placeholder \
+                 and is saved in the project, unless the parameter's name says that it is a \
+                 secret (token, sid, api_key, password).",
             );
             let mut remove = None;
             for (i, rule) in draft.rules.iter_mut().enumerate() {
@@ -167,6 +221,23 @@ pub(crate) fn show(
                 });
                 changed = true;
             }
+            ui.separator();
+            ui.strong("Match and replace");
+            note(
+                ui,
+                "In this identity's replays only, its own cookies and headers included. A header \
+                 line replaced by nothing is taken out. The rules are saved in the project.",
+            );
+            changed |= replacements(ui, &mut draft.replace);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Parameters to remove");
+                changed |= line(ui, &mut draft.remove_params, REMOVE_HINT, 340.0);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Access is also refused when");
+                changed |= line(ui, &mut draft.refused_if, REFUSED_HINT, 480.0);
+            });
             if !error.is_empty() {
                 ui.label(RichText::new(error).size(12.0).color(theme::bad()));
             }
