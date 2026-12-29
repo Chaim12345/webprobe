@@ -391,7 +391,10 @@ pub(super) mod tests {
             arm(
                 &shared,
                 true,
-                Some(Arc::new(|url: &str| url.ends_with("/me")))
+                Some(Grant {
+                    only: Arc::new(|url: &str| url.ends_with("/me")),
+                    include_state_changing: false,
+                })
             )
             .is_some()
         );
