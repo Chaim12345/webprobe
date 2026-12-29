@@ -419,6 +419,7 @@ pub fn tab_target(tab: usize) -> Option<(usize, bool)> {
 /// Plain text of a knowledge-base HTML fragment.
 pub fn advisory_text(html: &str) -> String {
     html2text::from_read(html.as_bytes(), 110)
+        .unwrap_or_else(|_| html.to_string())
         .trim_end()
         .to_string()
 }

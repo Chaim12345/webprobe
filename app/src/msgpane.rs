@@ -2165,6 +2165,7 @@ pub fn decode_image(body: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
 
 pub fn render_text(body: &str) -> String {
     html2text::from_read(body.as_bytes(), 100)
+        .unwrap_or_else(|e| format!("This page cannot be shown as text: {e}"))
 }
 
 /// One message pane. `height` is the full height including title and search row.
