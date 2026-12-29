@@ -945,7 +945,9 @@ mod tests {
         let hit = found(&["<script", "<img", "onfocus"], &text).expect("another handler");
         assert!(hit.contains("<svg onload=alert(1)>"), "{hit}");
         let hit = found(&["<script", "on"], &text).expect("a link that is a script");
-        assert!(hit.contains("<iframe src=javascript:alert(1)>"), "{hit}");
+        // The filter also takes "on" out of the random words, now and then: the
+        // same tag with another script is as good (#2374).
+        assert!(hit.contains("<iframe src=javascript:"), "{hit}");
         // In an attribute whose quote is taken out only before `a=`.
         let attribute = |v: &str| format!("<input value=\"{v}\">");
         let hit = found(&["\" a=", "alert", "<script"], &attribute).expect("an attribute");
