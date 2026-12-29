@@ -420,7 +420,7 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                     "in_response_headers": bool_prop("search response headers, default true"),
                     "in_response_body": bool_prop("search response bodies, default true"),
                     "tools": arr_prop(
-                        "tools to search: proxy, repeater, scanner, websockets, sitemap (crawled pages); default [\"proxy\"]",
+                        "tools to search: proxy, repeater, organizer, scanner, websockets, sitemap (crawled pages); default [\"proxy\"]",
                         "string",
                     ),
                     "source": str_prop("of HTTP history (tool proxy), only rows from this source: proxy, scanner or crawler; default every row"),
@@ -583,7 +583,7 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         for name in names {
             let Some(source) = name.as_str().and_then(SearchSource::parse) else {
                 return ToolOutcome::err(format!(
-                    "unknown tool {name}: use proxy, repeater, scanner, websockets or sitemap"
+                    "unknown tool {name}: use proxy, repeater, organizer, scanner, websockets or sitemap"
                 ));
             };
             *tools.slot(source) = true;
