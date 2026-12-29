@@ -268,23 +268,31 @@ impl ValueRule {
     }
 }
 
-/// `request` with what `identity` takes out of it and sets by itself.
-pub(super) fn shaped(identity: &Identity, request: Vec<u8>) -> Vec<u8> {
+/// `request` with what `identity` takes out of it and sets by itself, and
+/// the names of its fixed credentials the request has no place for.
+pub(super) fn shaped(identity: &Identity, request: Vec<u8>) -> (Vec<u8>, Vec<String>) {
     let mut fixed = identity.rules.iter().filter(|r| !r.reads()).peekable();
     if fixed.peek().is_none() && identity.remove_params.is_empty() {
-        return request;
+        return (request, Vec::new());
     }
     // A chunked body is put in one piece, so that it can be looked into.
     let request = webprobe_codec::plain_body::plain_body(&request);
     let mut out = params::remove(&request, &identity.remove_params);
+    let mut unplaced = Vec::new();
     for rule in fixed {
-        let value = rule.fixed().unwrap_or_default();
-        out = match rule.into {
-            Place::Placeholder => fill(&out, rule.field(), &value),
-            _ => params::set(&out, rule.field(), &value),
+        let put = |value: &str| match rule.into {
+            Place::Placeholder => fill(&out, rule.field(), value),
+            _ => params::set(&out, rule.field(), value),
         };
+        let value = rule.fixed().unwrap_or_default();
+        let with = put(&value);
+        // The same request can also have had this very value.
+        if rule.is_secret() && with == out && put(&format!("{value}0")) == out {
+            unplaced.push(rule.name.clone());
+        }
+        out = with;
     }
-    out
+    (out, unplaced)
 }
 
 /// `json` as it stands between the quotes of a JSON string.
@@ -412,9 +420,11 @@ impl Session {
     }
 
     /// Remember the identity's own secrets for the scrubbing.
-    pub(super) fn note_secrets(&mut self, rules: &[ValueRule]) {
-        let secrets = rules.iter().filter(|r| r.is_secret());
+    pub(super) fn note_secrets(&mut self, identity: &Identity) {
+        let secrets = identity.rules.iter().filter(|r| r.is_secret());
         self.seen.extend(secrets.map(|r| r.expr.clone()));
+        let replaced = identity.replace.iter().flat_map(|r| r.secrets());
+        self.seen.extend(replaced);
     }
 
     pub(super) fn note_cookies(&mut self) {

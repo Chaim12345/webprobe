@@ -1,11 +1,13 @@
 //! Match and replace in the replays of one identity (#1752), as Autorize has
 //! it: a regular expression over the URL, each header line or the body.
 
+use std::sync::LazyLock;
+
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
 use webprobe_support::util;
 
-use super::message::split_message;
+use super::message::{REDACTED, names_secret, split_message};
 
 /// Rules of one identity at most.
 pub const MAX_REPLACEMENTS: usize = 16;
@@ -43,6 +45,45 @@ pub struct Replacement {
     pub find: String,
     /// What each match becomes; `$1` or `${1}` stands for a group.
     pub with: String,
+}
+
+impl Replacement {
+    /// The credentials the rule puts in, told by the names beside them
+    /// ("token=…", "Authorization: Bearer …") or by what it looks for. They
+    /// are not saved in the project and are taken out of kept messages.
+    pub(super) fn secrets(&self) -> Vec<String> {
+        static NAMED: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r#"([\w.\-]+)"?\s*[=:]\s*"?([^&;",\r\n]+)"#).expect("a fixed pattern")
+        });
+        // What a group stands for comes from the request itself.
+        static GROUP: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"\$(?:\w+|\{\w+\})").expect("a fixed pattern"));
+        let mut found: Vec<&str> = (NAMED.captures_iter(&self.with))
+            .filter_map(|c| Some((c.get(1)?.as_str(), c.get(2)?.as_str())))
+            .filter(|(name, _)| names_secret(name))
+            .map(|(_, value)| value)
+            .collect();
+        let mut sought =
+            (self.find).split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)));
+        if found.is_empty() && sought.any(names_secret) {
+            found.push(&self.with);
+        }
+        let mut out = Vec::new();
+        for value in found {
+            for text in GROUP.split(value).map(str::trim).filter(|t| !t.is_empty()) {
+                out.push(text.to_string());
+                // The token of "Bearer token" or "sid=token" is one by itself.
+                let parts = [text.rsplit_once(' '), text.split_once('=')];
+                out.extend(parts.into_iter().flatten().map(|(_, own)| own.to_string()));
+            }
+        }
+        out
+    }
+
+    /// Whether its text was left out when the project was saved.
+    pub(super) fn is_blanked(&self) -> bool {
+        self.with.contains(REDACTED)
+    }
 }
 
 /// Why rules cannot be used, or their result cannot be sent.

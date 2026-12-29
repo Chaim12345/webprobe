@@ -230,8 +230,10 @@ const USER_FIELDS: &[&str] = &[
 /// Accounts most applications have. The name a crawl types into a login is
 /// mostly one that does not exist.
 const COMMON_ACCOUNTS: [&str; 4] = ["admin", "administrator", "test", "user"];
-/// How often a name is tried when its answers do not agree.
-const NAME_ATTEMPTS: usize = 3;
+/// How often a name is tried when its answers do not agree. Each try is a wrong
+/// password for an account that may be real, and many applications lock one
+/// after five or more: two tries are five passwords at most.
+const NAME_ATTEMPTS: usize = 2;
 const PASSWORD_FIELDS: &[&str] = &["password", "pass", "pwd", "passwd"];
 
 /// The top-level string fields of a form or JSON object body, in order.
@@ -637,7 +639,7 @@ fn token_values(resp: &[u8]) -> Vec<(String, String)> {
 /// An answer that already says requests are being limited ("too many
 /// requests", "try again later"): when the original request was itself
 /// throttled, more of the same answer says nothing about a missing limit.
-fn throttle_answer(resp: &[u8]) -> bool {
+pub(super) fn throttle_answer(resp: &[u8]) -> bool {
     let p = util::parse_http(resp);
     if p.status.trim() == "429" {
         return true;

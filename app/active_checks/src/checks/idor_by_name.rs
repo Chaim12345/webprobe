@@ -9,7 +9,7 @@
 //! the session. A field that is only longer or more detailed does not count:
 //! people read each other's posts.
 
-use super::idor_checks::{IDOR_ISSUE, anonymous};
+use super::idor_checks::{IDOR_ISSUE, anonymous, undecided};
 use super::*;
 use serde_json::{Map, Value};
 
@@ -189,7 +189,7 @@ fn look(cx: &ScanCtx, pair: &Pair) -> Look {
     let Some(open) = cx.exchange_with(anonymous(req).as_bytes(), &ctx).resp else {
         return Look::Nothing;
     };
-    if private_field(&open, pair, &pair.names[1]).is_some() {
+    if undecided(&open) || private_field(&open, pair, &pair.names[1]).is_some() {
         return Look::Nothing;
     }
     let e = util::html_encode;

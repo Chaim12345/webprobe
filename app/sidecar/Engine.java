@@ -1411,7 +1411,7 @@ final class Engine {
      *  id of the message that asked for them. A long crawl and audit holds on
      *  to its points, so only the latest are kept. Used on the lane "points". */
     static final Map<Integer, List<AuditInsertionPoint>> SCAN_POINTS = new java.util.LinkedHashMap<>() {
-        @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<AuditInsertionPoint>> e) { return size() > 256; }
+        @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<AuditInsertionPoint>> e) { return size() > 4096; }
     };
 
     /** What the provider gave for a request, until the extension's own checks

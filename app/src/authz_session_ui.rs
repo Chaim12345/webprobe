@@ -226,7 +226,9 @@ pub(crate) fn show(
             note(
                 ui,
                 "In this identity's replays only, its own cookies and headers included. A header \
-                 line replaced by nothing is taken out. The rules are saved in the project.",
+                 line replaced by nothing is taken out. The rules are saved in the project, but \
+                 not a text that puts in a credential (token=..., Authorization: ...): enter it \
+                 again after opening the project.",
             );
             changed |= replacements(ui, &mut draft.replace);
             ui.separator();

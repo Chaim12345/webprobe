@@ -145,6 +145,15 @@ impl Identity {
         (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in() || secret)
             && self.headers.iter().all(|h| !h.value.trim().is_empty())
             && !(self.rules.iter()).any(|r| r.is_secret() && r.expr.is_empty())
+            && !self.replace.iter().any(Replacement::is_blanked)
+    }
+
+    /// Whether its fixed parameters are all it has to show who it is.
+    fn only_parameters(&self) -> bool {
+        self.cookies.trim().is_empty()
+            && self.headers.is_empty()
+            && !self.dynamic()
+            && self.replace.iter().all(|r| r.secrets().is_empty())
     }
 
     /// Whether it has a login to run.
@@ -413,6 +422,9 @@ impl Serialize for ProjectAuthz {
             }
             for rule in i.rules.iter_mut().filter(|r| r.is_secret()) {
                 rule.expr.clear();
+            }
+            for rule in i.replace.iter_mut().filter(|r| !r.secrets().is_empty()) {
+                rule.with = REDACTED.to_string();
             }
             for rule in i.rules.extract_if(.., |r| !r.reads()) {
                 let identity = i.name.clone();
@@ -826,6 +838,10 @@ struct Sent {
     error: Option<String>,
     /// A rule that had no value to put in.
     missing: Option<String>,
+    /// Why a refusal of it proves nothing.
+    unproven: Option<String>,
+    /// Parameters were taken out of the request nobody is signed in with.
+    cut: bool,
 }
 
 /// Why a replay was not sent.
@@ -868,7 +884,7 @@ impl<'a> Job<'a> {
         let identities = section.identities.clone();
         if let Some(i) = identities.iter().find(|i| !i.complete()) {
             return Err(AuthzError::Identity(format!(
-                "{}: enter its cookie, header or secret parameter values (a project file keeps the names only)",
+                "{}: enter its cookie, header, secret parameter and secret replacement values (a project file keeps the names only)",
                 i.name
             )));
         }
@@ -1037,21 +1053,17 @@ impl<'a> Job<'a> {
         (request, up)
     }
 
-    /// `base` with the replacements of identity `i`. A URL they changed must
-    /// be in scope as well: the check before saw the original one.
-    fn replaced(&self, i: usize, e: &HistEntry, base: Vec<u8>) -> Result<Vec<u8>, NotSent> {
-        let before = request_target(&base).1;
-        let out = self.replacements[i]
-            .apply(base)
-            .map_err(|why| NotSent::Unfit(why.to_string()))?;
-        let after = request_target(&out).1;
-        if after != before {
+    /// The URL of a replay made from `raw` must be in scope as well when a
+    /// rule changed it: the check before saw the original one.
+    fn check_url(&self, e: &HistEntry, raw: &[u8], request: &[u8]) -> Result<(), NotSent> {
+        let after = request_target(request).1;
+        if after != request_target(raw).1 {
             let url = history_host(e) + &after;
             if !self.shared.scope.lock().in_scope(&url) || !(self.allowed)(&url) {
-                return Err(NotSent::Unfit("the replaced URL is out of scope".into()));
+                return Err(NotSent::Unfit("the changed URL is out of scope".into()));
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The request of identity `who` (nobody with `None`), signing in first
@@ -1059,10 +1071,20 @@ impl<'a> Job<'a> {
     fn replay(&mut self, who: Option<usize>, e: &HistEntry, raw: &[u8]) -> Result<Sent, NotSent> {
         let identity = who.map(|i| self.identities[i].clone());
         let base = message::request_as(raw, identity.as_ref(), &self.named);
+        let mut unproven = None;
+        let mut cut = false;
         let base = match &identity {
             Some(identity) => {
-                self.session(&identity.name).note_secrets(&identity.rules);
-                values::shaped(identity, base)
+                self.session(&identity.name).note_secrets(identity);
+                let (base, unplaced) = values::shaped(identity, base);
+                let secrets = identity.rules.iter().filter(|r| r.is_secret()).count();
+                if secrets > 0 && unplaced.len() == secrets && identity.only_parameters() {
+                    unproven = Some(format!(
+                        "the request has no place for {}, so it went without a credential and the refusal proves nothing",
+                        unplaced.join(", ")
+                    ));
+                }
+                base
             }
             None => {
                 let names = self.identities.iter().flat_map(|i| &i.remove_params);
@@ -1070,13 +1092,18 @@ impl<'a> Job<'a> {
                     remove_params: names.cloned().collect(),
                     ..Identity::default()
                 };
-                values::shaped(&nobody, base)
+                let (shaped, _) = values::shaped(&nobody, base.clone());
+                cut = shaped != base;
+                shaped
             }
         };
         let base = match who {
-            Some(i) => self.replaced(i, e, base)?,
+            Some(i) => {
+                (self.replacements[i].apply(base)).map_err(|why| NotSent::Unfit(why.to_string()))?
+            }
             None => base,
         };
+        self.check_url(e, raw, &base)?;
         let Some(identity) = identity.filter(Identity::dynamic) else {
             let up = self.exchange(&e.host, e.port, e.https, &base);
             let up = self.list_scrubbed(e, &base, up);
@@ -1085,6 +1112,8 @@ impl<'a> Job<'a> {
                 response: up.resp.unwrap_or_default(),
                 error: up.error,
                 missing: None,
+                unproven,
+                cut,
             });
         };
         let script = who.and_then(|i| self.logins[i].clone());
@@ -1118,6 +1147,8 @@ impl<'a> Job<'a> {
             response: up.resp.unwrap_or_default(),
             error: up.error,
             missing,
+            unproven,
+            cut,
         })
     }
 
@@ -1246,6 +1277,13 @@ impl<'a> Job<'a> {
                                     said.push(format!(
                                         "the rule {rule} found no value, so the refusal proves nothing"
                                     ));
+                                }
+                                if let Some(why) = sent.unproven {
+                                    cell.verdict = Verdict::Different;
+                                    said.push(why);
+                                }
+                                if sent.cut {
+                                    said.push("sent without the parameters the identities take out, which can be the reason".into());
                                 }
                                 if let Some(field) = &token {
                                     said.push(format!(

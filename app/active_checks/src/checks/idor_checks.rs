@@ -245,6 +245,14 @@ pub fn another_object(own: &Value, other: &(bool, Value), ids: &[u64]) -> bool {
         && without_ids(own, ids) != without_ids(&other.1, ids)
 }
 
+/// Whether an answer to the request without a session says nothing about who
+/// may see the object: there is none, or the server was busy or failed.
+pub(super) fn undecided(answer: &[u8]) -> bool {
+    answer.is_empty()
+        || util::parse_http(answer).status.trim().starts_with('5')
+        || super::extra_checks::throttle_answer(answer)
+}
+
 /// `answer` has every field an object of the kind of `own` has. It may have
 /// more: an application can tell a visitor what it leaves out for a user, as
 /// Juice Shop does with "liked" in its reviews.
@@ -336,9 +344,8 @@ impl RequestCheck for InsecureDirectObjectReference {
                 if get(&fake).is_some_and(|(_, jf)| another_object(&own.1, &jf, &[n, m, made_up])) {
                     break;
                 }
-                // No answer at all says nothing about that.
                 let open = cx.send(anonymous(&req).as_bytes());
-                let Some(open) = open.filter(|answer| !answer.is_empty()) else {
+                let Some(open) = open.filter(|answer| !undecided(answer)) else {
                     break;
                 };
                 if json_of(&open).is_some_and(|open| served(&own.1, &open)) {
@@ -491,5 +498,23 @@ mod tests {
             r#"{"error":"sign in"}"#.to_string()
         ))));
         assert!(!reported(|_| None));
+    }
+
+    #[test]
+    fn a_busy_or_failing_server_has_not_refused_the_visitor() {
+        for (status, body) in [
+            ("429 Too Many Requests", "{}"),
+            ("503 Service Unavailable", "{}"),
+            ("500 Internal Server Error", "oops"),
+            ("403 Forbidden", "Rate limit exceeded"),
+        ] {
+            let answer = format!("HTTP/1.1 {status}\r\n\r\n{body}");
+            assert!(undecided(answer.as_bytes()), "{status}");
+        }
+        assert!(!undecided(b"HTTP/1.1 401 Unauthorized\r\n\r\nsign in"));
+        assert!(!undecided(
+            b"HTTP/1.1 302 Found\r\nLocation: /login\r\n\r\n"
+        ));
+        assert!(!reported(|_| Some(("429 Too Many Requests", "{}".into()))));
     }
 }
