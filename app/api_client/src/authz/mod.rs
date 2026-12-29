@@ -877,7 +877,7 @@ impl<'a> Job<'a> {
         let replacements = identities.iter().map(|i| Replacements::parse(&i.replace));
         let replacements = replacements
             .collect::<Result<Vec<_>, _>>()
-            .map_err(AuthzError::Identity)?;
+            .map_err(|why| AuthzError::Identity(why.to_string()))?;
         let env = |name: &str| std::env::var(name).ok();
         let logins = identities
             .iter()
@@ -1041,7 +1041,9 @@ impl<'a> Job<'a> {
     /// be in scope as well: the check before saw the original one.
     fn replaced(&self, i: usize, e: &HistEntry, base: Vec<u8>) -> Result<Vec<u8>, NotSent> {
         let before = request_target(&base).1;
-        let out = self.replacements[i].apply(base).map_err(NotSent::Unfit)?;
+        let out = self.replacements[i]
+            .apply(base)
+            .map_err(|why| NotSent::Unfit(why.to_string()))?;
         let after = request_target(&out).1;
         if after != before {
             let url = history_host(e) + &after;

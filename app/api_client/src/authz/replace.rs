@@ -45,20 +45,33 @@ pub struct Replacement {
     pub with: String,
 }
 
+/// Why rules cannot be used, or their result cannot be sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum ReplaceError {
+    #[error("{MAX_REPLACEMENTS} replacements at most")]
+    TooMany,
+    #[error("the expression {0:?} does not compile")]
+    Expression(String),
+    #[error("a replacement in the URL or a header holds a line break")]
+    LineBreak,
+    #[error("the replaced URL is not a path that can be sent")]
+    NotAPath,
+}
+
 /// An identity's rules, compiled.
 pub(super) struct Replacements(Vec<(Part, Regex, Vec<u8>)>);
 
 impl Replacements {
-    pub(super) fn parse(rules: &[Replacement]) -> Result<Self, String> {
+    pub(super) fn parse(rules: &[Replacement]) -> Result<Self, ReplaceError> {
         if rules.len() > MAX_REPLACEMENTS {
-            return Err(format!("{MAX_REPLACEMENTS} replacements at most"));
+            return Err(ReplaceError::TooMany);
         }
         let mut compiled = Vec::new();
         for rule in rules.iter().filter(|r| !r.find.is_empty()) {
-            let re = Regex::new(&rule.find)
-                .map_err(|_| format!("the expression {:?} does not compile", rule.find))?;
+            let re =
+                Regex::new(&rule.find).map_err(|_| ReplaceError::Expression(rule.find.clone()))?;
             if rule.part != Part::Body && rule.with.contains(['\r', '\n']) {
-                return Err("a replacement in the URL or a header holds a line break".into());
+                return Err(ReplaceError::LineBreak);
             }
             compiled.push((rule.part, re, rule.with.clone().into_bytes()));
         }
@@ -67,7 +80,7 @@ impl Replacements {
 
     /// `request` with the rules applied in their order, or why the result
     /// cannot be sent.
-    pub(super) fn apply(&self, request: Vec<u8>) -> Result<Vec<u8>, String> {
+    pub(super) fn apply(&self, request: Vec<u8>) -> Result<Vec<u8>, ReplaceError> {
         if self.0.is_empty() {
             return Ok(request);
         }
@@ -98,7 +111,7 @@ impl Replacements {
             }
         }
         if !target.starts_with(b"/") || target.iter().any(|b| *b <= b' ' || *b == 0x7f) {
-            return Err("the replaced URL is not a path that can be sent".into());
+            return Err(ReplaceError::NotAPath);
         }
         let mut out = [method, target.as_slice(), version].join(&b' ');
         out.extend_from_slice(b"\r\n");
@@ -120,7 +133,7 @@ impl Replacements {
 mod tests {
     use super::*;
 
-    fn applied(rules: &[(Part, &str, &str)], request: &str) -> Result<String, String> {
+    fn applied(rules: &[(Part, &str, &str)], request: &str) -> Result<String, ReplaceError> {
         let rules: Vec<Replacement> = rules
             .iter()
             .map(|(part, find, with)| Replacement {
