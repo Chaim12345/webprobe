@@ -164,12 +164,13 @@ fn apply_tag_choice(app: &mut App, ctx: &egui::Context, choice: crate::conversio
         crate::conversion_tags_ui::Choice::EditOwn => crate::conversion_tags_ui::edit_own(ctx),
         // Each position shows its own base value.
         crate::conversion_tags_ui::Choice::ShowExpanded => {
-            crate::conversion_tags_ui::show_expanded(
-                app,
-                ctx,
-                &intruder::clear_markers(&app.intr.req),
-                true,
+            let request = intruder::clear_markers(&app.intr.req);
+            let request = webprobe_core::conversion_tags::traffic::escape_named(
+                request.as_bytes(),
+                &app.intr.text_tags,
             );
+            let request = String::from_utf8_lossy(&request);
+            crate::conversion_tags_ui::show_expanded(app, ctx, &request, true);
         }
     }
 }

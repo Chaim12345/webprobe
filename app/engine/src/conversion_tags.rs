@@ -26,7 +26,7 @@ use crate::net::Shared;
 
 mod rules;
 pub mod traffic;
-pub use rules::{RuleTags, install, marked_template, rule_tags, session_value};
+pub use rules::{RuleTags, for_marked_scan, install, marked_template, rule_tags, session_value};
 
 pub use crate::conversion_tag_defs::CustomTag;
 
@@ -1060,21 +1060,30 @@ pub fn changed(prepared: Cow<'_, [u8]>) -> Option<Vec<u8>> {
 }
 
 /// An Intruder request with its payloads placed, ready for [`prepare`]. With
-/// the switch on, payloads are escaped first: tags are only what the template
-/// holds, and a payload inside one is converted as it is.
-pub fn place_payloads(shared: &Shared, template: &Template, payloads: &[Option<&[u8]>]) -> Vec<u8> {
+/// the switch on, payloads are escaped: tags are only what the template
+/// holds, and a payload inside one is converted as it is. The template's tags
+/// named in `text_tags` came with the traffic and are escaped too.
+pub fn place_payloads(
+    shared: &Shared,
+    template: &Template,
+    payloads: &[Option<&[u8]>],
+    text_tags: &traffic::Names,
+) -> Vec<u8> {
     if !switched_on(shared, TagTool::Intruder) {
         return template.render_bytes(payloads);
     }
-    let escaped: Vec<Option<Cow<'_, [u8]>>> = payloads.iter().map(|p| p.map(escape)).collect();
-    template.render_bytes(&escaped.iter().map(|p| p.as_deref()).collect::<Vec<_>>())
+    traffic::place(template, payloads, text_tags)
 }
 
 /// Before an attack starts: a template whose tags are malformed is refused.
-pub fn check_template(shared: &Shared, template: &Template) -> Result<(), TagError> {
+pub fn check_template(
+    shared: &Shared,
+    template: &Template,
+    text_tags: &traffic::Names,
+) -> Result<(), TagError> {
     if switched_on(shared, TagTool::Intruder) {
-        let plain = template.render(&vec![None; template.positions()]);
-        parse_with(plain.as_bytes(), &library(shared))?;
+        let plain = traffic::place(template, &vec![None; template.positions()], text_tags);
+        parse_with(&plain, &library(shared))?;
     }
     Ok(())
 }

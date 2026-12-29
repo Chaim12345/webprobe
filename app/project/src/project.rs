@@ -2041,6 +2041,10 @@ pub struct ProjectIntruder {
     /// whose target is `ProjectEditors::intruder_target`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
+    /// Names of conversion tags that came into the tab with somebody else's
+    /// text and are not expanded, as in a Repeater tab.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub text_tags: crate::conversion_tags::traffic::Names,
 }
 
 impl Default for ProjectIntruder {
@@ -2061,6 +2065,7 @@ impl Default for ProjectIntruder {
             update_host: None,
             tab_name: String::new(),
             target: String::new(),
+            text_tags: Default::default(),
         }
     }
 }

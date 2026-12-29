@@ -257,6 +257,16 @@ pub fn session_value(
     Some(made)
 }
 
+/// `marked`, whose tags in `text_tags` came with the traffic, as
+/// [`marked_template`] has to get it.
+pub fn for_marked_scan(shared: &Shared, marked: &str, text_tags: &super::traffic::Names) -> String {
+    if !switched_on(shared, TagTool::Intruder) {
+        return marked.into();
+    }
+    let escaped = super::traffic::escape_named(marked.as_bytes(), text_tags);
+    String::from_utf8_lossy(&escaped).into_owned()
+}
+
 /// Intruder's request for "Scan defined insertion points", its `§` markers
 /// still in it, with the tags expanded when Intruder's switch is on. A scan
 /// puts its payloads into the request it is given, so a tag is expanded

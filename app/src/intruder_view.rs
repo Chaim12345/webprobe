@@ -24,6 +24,9 @@ pub struct IntruderView {
     /// Intruder attack settings, running attack and results-window state (C-05..C-07).
     pub x: intruder_ui::IntruderExtra,
     pub req: String,
+    /// The tags that came into `req` with somebody else's text: they are
+    /// text (`conversion_tags::traffic`).
+    pub text_tags: webprobe_core::conversion_tags::traffic::Names,
     pub https: bool,
     pub payloads: String,
     /// Which of the four attack types (C-01).
@@ -59,6 +62,13 @@ pub struct IntruderTabs {
 }
 
 impl IntruderView {
+    /// Put a request in the tab that the user did not write: its tags are
+    /// text, whether Intruder's switch is on now or later.
+    pub fn fill_from_traffic(&mut self, req: String) {
+        self.text_tags = webprobe_core::conversion_tags::traffic::names_in_template(&req);
+        self.req = req;
+    }
+
     /// For a request just put in the tab: when its Host header names another
     /// place than the target, it is sent with that header (#1870).
     pub fn keep_other_host_header(&mut self) {
@@ -348,6 +358,7 @@ impl Default for IntruderView {
             win: intruder_ui::AttackWindow::default(),
             x: intruder_ui::IntruderExtra::default(),
             req: String::new(),
+            text_tags: Default::default(),
             https: false,
             payloads: "admin\n' OR 1=1--\ntest".to_string(),
             attack: intruder::AttackType::Sniper,
