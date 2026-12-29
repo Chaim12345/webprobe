@@ -439,7 +439,12 @@ fn wants(want: &[InsertionPointKind], ip: &InsertionPoint) -> bool {
 /// The point as the runner takes it. A parameter, a header, a cookie or the
 /// whole body the runner places itself; every other point goes through the
 /// scan's own insertion.
-fn to_bcheck_ip(ip: &InsertionPoint, req: &str, https: bool, host_hdr: &str) -> BcheckIp {
+pub(super) fn to_bcheck_ip(
+    ip: &InsertionPoint,
+    req: &str,
+    https: bool,
+    host_hdr: &str,
+) -> BcheckIp {
     let by_name = matches!(
         ip.kind,
         IpKind::Query | IpKind::Header | IpKind::Cookie | IpKind::Body | IpKind::EntireBody
@@ -448,7 +453,8 @@ fn to_bcheck_ip(ip: &InsertionPoint, req: &str, https: bool, host_hdr: &str) -> 
         let (point, req, host_hdr) = (ip.clone(), req.to_string(), host_hdr.to_string());
         Place(Arc::new(move |value| {
             let raw = inject_payload(&req, &point, value).into_bytes();
-            request_data(&raw, &util::parse_http(&raw), https, &host_hdr)
+            // Empty: the point's extension built no request for the value.
+            (!raw.is_empty()).then(|| request_data(&raw, &util::parse_http(&raw), https, &host_hdr))
         }))
     });
     BcheckIp {

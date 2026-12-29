@@ -113,6 +113,25 @@ pub fn start_active_scan_collecting(
         return;
     }
     let (host, port) = net::split_h_p(&host_header, entry.port);
+    // Claim the scanner before touching its progress: a refused second
+    // scan must not reset the running one's counters.
+    let Some((guard, host_scope)) = crate::host_probe_state::admit(&shared) else {
+        shared.event(
+            Level::Warn,
+            "scan.busy",
+            "Scanner: a scan is already running",
+            &[],
+        );
+        return;
+    };
+    super::bcheck_checks::reset_scan_state(&shared);
+    // A parallel item worker's run shares its batch's stop token: clearing
+    // it here could undo a Stop pressed while another item was starting.
+    if shared.scan.run().parent.is_none() {
+        shared.scan.run().stop.store(false, Ordering::SeqCst);
+    }
+    // After the reset, and with the scanner claimed: an extension may take
+    // its time to name its points, and a Stop pressed meanwhile counts.
     let config = crate::scan_config::run_config(&shared).lock().clone();
     let mut all = audit_points(&req, &config);
     all.extend(super::extension_points(&shared, &entry, &config));
@@ -133,18 +152,6 @@ pub fn start_active_scan_collecting(
             &[],
         );
     }
-    // Claim the scanner before touching its progress: a refused second
-    // scan must not reset the running one's counters.
-    let Some((guard, host_scope)) = crate::host_probe_state::admit(&shared) else {
-        shared.event(
-            Level::Warn,
-            "scan.busy",
-            "Scanner: a scan is already running",
-            &[],
-        );
-        return;
-    };
-    super::bcheck_checks::reset_scan_state(&shared);
     // #1031: the Dashboard's Active phase and Insertion points for the item.
     let audit_id = entry.id;
     let records = super::audit_record::AuditRecords::of(&shared);
@@ -180,11 +187,6 @@ pub fn start_active_scan_collecting(
     oob.extend(oob_for_extension_points(&shared, &points, &config));
     let planned = planned_progress(&entry, points.len(), oob.len());
     (shared.scan.run()).set_progress(Counting::Requests, 0, planned);
-    // A parallel item worker's run shares its batch's stop token: clearing
-    // it here could undo a Stop pressed while another item was starting.
-    if shared.scan.run().parent.is_none() {
-        shared.scan.run().stop.store(false, Ordering::SeqCst);
-    }
     shared.scan.direct.store(
         shared.scan.running_task.load(Ordering::SeqCst) == 0,
         Ordering::SeqCst,

@@ -20,10 +20,20 @@ impl ProxyHooks for Hex {
             ..Default::default()
         })
     }
-    fn provide_points(&self, _: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+    fn provide_points(
+        &self,
+        _: &ScanMessage,
+        _: &dyn Fn() -> bool,
+    ) -> Option<(u64, Vec<ScanPoint>)> {
         Some((1, vec![ScanPoint::new("hidden", "name", "")]))
     }
-    fn build_point(&self, _: u64, _: usize, payload: &[u8]) -> Option<Vec<u8>> {
+    fn build_point(
+        &self,
+        _: u64,
+        _: usize,
+        payload: &[u8],
+        _: &dyn Fn() -> bool,
+    ) -> Option<Vec<u8>> {
         let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
         Some(request(&hex, self.port).into_bytes())
     }
@@ -114,4 +124,65 @@ fn a_scan_attacks_the_point_an_extension_provides() {
     assert!(with[0].contains("hidden"), "{with:?}");
     // The point has Collaborator payloads of its own.
     assert!(names.iter().any(|n| n.contains(".oast.test")), "{names:?}");
+}
+
+/// Its user presses Stop while it looks for its points.
+struct Stopped(std::sync::Weak<crate::net::Shared>);
+
+impl ProxyHooks for Stopped {
+    fn extension_name(&self) -> &str {
+        "Stopped"
+    }
+    fn ui(&self) -> Option<ExtUi> {
+        Some(ExtUi {
+            point_providers: 1,
+            ..Default::default()
+        })
+    }
+    fn provide_points(
+        &self,
+        _: &ScanMessage,
+        stopped: &dyn Fn() -> bool,
+    ) -> Option<(u64, Vec<ScanPoint>)> {
+        let shared = self.0.upgrade()?;
+        assert!(!stopped(), "an earlier scan's stop is cleared first");
+        shared
+            .scan
+            .run()
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(stopped());
+        None
+    }
+}
+
+#[test]
+fn a_stop_while_an_extension_names_its_points_ends_the_scan() {
+    crate::test_checks();
+    let (port, names) = greeter();
+    let shared = crate::net::Shared::in_memory();
+    crate::ext_host::with_host(&shared, |h| {
+        let extension = Stopped(Arc::downgrade(&shared));
+        h.extensions
+            .push(crate::ext_host::LoadedExtension::new(extension));
+    });
+    // Left over from a scan before this one.
+    let stop = shared.scan.run().stop.clone();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let entry = crate::net::HistEntry {
+        id: 1,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/hello?h=6e616d65".into(),
+        req_raw: request("6e616d65", port).into_bytes().into(),
+        ..Default::default()
+    };
+    crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(90) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!shared.scan.is_busy(), "the scan did not finish");
+    assert_eq!(*names.lock(), [String::new(); 0], "nothing was sent");
 }

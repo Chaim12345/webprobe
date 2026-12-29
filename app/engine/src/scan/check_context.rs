@@ -499,16 +499,7 @@ impl ScanCtx {
     ) -> (crate::net::Upstream, std::time::Duration) {
         // An extension could not build the request for its point (`inject`).
         if raw.is_empty() {
-            let up = crate::net::Upstream {
-                resp: None,
-                error: Some("the extension built no request".into()),
-                protocol: "HTTP/1.1",
-                timing: None,
-                handled: None,
-                reusable: false,
-                interim: Vec::new(),
-            };
-            return (up, std::time::Duration::ZERO);
+            return (crate::scan_send::no_request(), std::time::Duration::ZERO);
         }
         // #1467: a gRPC request audited through its JSON view leaves as gRPC.
         let grpc = webprobe_support::grpc_view::unview_request(raw);

@@ -279,7 +279,9 @@ fn an_identity_sets_and_removes_parameters_of_its_replays() {
         [
             path,
             "/public?account=77&token=own-token-1",
-            "/public?account=5&token=alice-token",
+            // The recorded user's token is a credential, which this one has
+            // none of; the account number is not.
+            "/public?account=5",
         ]
     );
     // The account number is kept, the token is not.

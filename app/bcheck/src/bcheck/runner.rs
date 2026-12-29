@@ -37,9 +37,10 @@ pub struct InsertionPoint {
     pub place: Option<Place>,
 }
 
-/// Builds the base request with a value at one insertion point.
+/// Builds the base request with a value at one insertion point; None when
+/// there is no such request, and nothing may be sent.
 #[derive(Clone)]
-pub struct Place(pub std::sync::Arc<dyn Fn(&str) -> RequestData + Send + Sync>);
+pub struct Place(pub std::sync::Arc<dyn Fn(&str) -> Option<RequestData> + Send + Sync>);
 
 impl std::fmt::Debug for Place {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -414,7 +415,10 @@ fn apply_payload(
     combined: &str,
 ) -> Result<(), ExecError> {
     if let Some(place) = &ip.place {
-        *req = (place.0)(combined);
+        // Refused, not a fault in the check: the next value may be built.
+        *req = (place.0)(combined).ok_or_else(|| {
+            IoError::Refused("no request could be built with the payload".to_string())
+        })?;
         return Ok(());
     }
     // The combined value is decoded; it goes back through the insertion
@@ -858,6 +862,41 @@ mod tests {
             sent[0].body, "q=base%26z%3D9&keep=1",
             "siblings must survive"
         );
+    }
+
+    /// A payload its point has no request for is not sent, and does not keep
+    /// the next value from running.
+    #[test]
+    fn a_payload_without_a_request_is_not_sent() {
+        let src = "metadata:\n language: v2-beta\n name: \"t\"\nrun for each:\n v = \"no\", \"yes\"\ngiven insertion point then\n send payload:\n  replacing: {v}\n report issue and continue:\n  severity: low\n  confidence: firm\n";
+        let def = match parse(src) {
+            Ok(d) => d,
+            Err(e) => panic!("{e:?}"),
+        };
+        let lab = Lab {
+            sent: Mutex::new(Vec::new()),
+            responder: Box::new(ok200),
+        };
+        let b = base("http://lab.local/f", "", 200);
+        let request = b.request.clone();
+        let ip = InsertionPoint {
+            kind: InsertionPointKind::Any,
+            name: "p".into(),
+            base_value: "1".into(),
+            place: Some(Place(std::sync::Arc::new(move |value| {
+                (value != "no").then(|| RequestData {
+                    body: value.to_string(),
+                    ..request.clone()
+                })
+            }))),
+        };
+        let failed = run_definition(&def, &b, Some(&ip), &lab, None).unwrap_err();
+        assert_eq!(failed.errors.len(), 1, "{failed}");
+        assert!(!failed.can_pass());
+        assert_eq!(failed.issues.len(), 1, "of the value that was sent");
+        let sent = lab.sent.lock();
+        let bodies: Vec<&str> = sent.iter().map(|r| r.body.as_str()).collect();
+        assert_eq!(bodies, ["yes"]);
     }
 
     #[test]

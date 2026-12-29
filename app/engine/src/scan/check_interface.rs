@@ -162,12 +162,17 @@ impl PairCtx {
 
     /// One request to `item`'s service and its same-origin redirects; each
     /// request counts toward progress. Stage A4 does not look for new
-    /// stored input (burp.Zpqv senders are not detectors).
+    /// stored input (burp.Zpqv senders are not detectors). An empty `raw` is
+    /// a request that an extension did not build: nothing is sent, and there
+    /// is no exchange to judge or to keep as evidence.
     pub fn send_following(
         &self,
         item: &webprobe_stored::stored::Item,
         raw: &str,
     ) -> Vec<(String, Option<Vec<u8>>)> {
+        if raw.is_empty() {
+            return Vec::new();
+        }
         let _audited = crate::net::audit_of(item.req.as_bytes());
         let mut out = Vec::new();
         let mut req = raw.to_string();

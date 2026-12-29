@@ -30,6 +30,8 @@ pub(crate) const EXPORTS: [(&str, &str, authz::Format); 2] = [
     ),
 ];
 pub(crate) const STATE_LABEL: &str = "Include state-changing methods";
+/// Beside the box while an agent's call is what ticked it.
+pub(crate) const AGENT_STATE_NOTE: &str = "(set by an agent, for its live replay only)";
 const REFUSAL_LABEL: &str = "Access is also refused when";
 pub(crate) const REFUSAL_HINT: &str =
     "for example status == 200 AND response.body contains \"access denied\"";
@@ -261,11 +263,11 @@ pub fn run_items(shared: &Arc<Shared>, entries: Vec<HistEntry>) {
     report(authz::start(shared, entries, options(shared)));
 }
 
-/// How a run sends. The box is live replay's own switch, which an agent can
-/// set too, so that it always shows what is in force.
-fn options(shared: &Shared) -> RunOptions {
+/// How a run sends: as the box says, unless an agent ticked it, which was for
+/// the live replay of its own targets.
+pub(crate) fn options(shared: &Shared) -> RunOptions {
     RunOptions {
-        include_state_changing: follow::status(shared).include_state_changing,
+        include_state_changing: follow::status(shared).runs_include_state_changing,
         max_requests: 0,
     }
 }
@@ -349,6 +351,14 @@ fn follow_bar(shared: &Arc<Shared>, ui: &mut Ui) {
             .changed()
         {
             follow::set_include_state_changing(shared, include);
+        }
+        if status.include_state_changing && !status.runs_include_state_changing {
+            ui.label(
+                RichText::new(AGENT_STATE_NOTE)
+                    .size(12.0)
+                    .color(theme::ink_faint()),
+            )
+            .on_hover_text("To send them in your own runs too, untick the box and tick it again.");
         }
         if status.enabled {
             let mut text = format!("{} waiting", status.queued);

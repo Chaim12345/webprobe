@@ -60,16 +60,36 @@ fn cell_of<'a>(row: &'a Row, who: Option<&str>) -> Option<&'a Cell> {
     })
 }
 
-/// The URL with the credentials in its query hidden.
+/// The URL with the credentials in its query and in its path parameters
+/// (`/cart;jsessionid=1A2B/items`) hidden.
 fn shown_url(url: &str) -> String {
-    let Some((path, query)) = url.split_once('?') else {
-        return url.to_string();
+    fn hidden(pair: &str) -> Option<String> {
+        let (name, _) = pair.split_once('=')?;
+        names_secret(name).then(|| format!("{name}={REDACTED}"))
+    }
+    // What stands before the first `;` is no path parameter.
+    let parameters = |text: &str| -> String {
+        let mut parts = text.split(';');
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            out.push(';');
+            out.push_str(&hidden(part).unwrap_or_else(|| part.to_string()));
+        }
+        out
     };
-    let pairs = query.split('&').map(|pair| match pair.split_once('=') {
-        Some((name, _)) if names_secret(name) => format!("{name}={REDACTED}"),
-        _ => pair.to_string(),
-    });
-    format!("{path}?{}", pairs.collect::<Vec<_>>().join("&"))
+    let (path, query) = match url.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (url, None),
+    };
+    let segments: Vec<String> = path.split('/').map(parameters).collect();
+    let mut out = segments.join("/");
+    if let Some(query) = query {
+        // Some servers take `;` between the pairs too.
+        let pairs = (query.split('&')).map(|pair| hidden(pair).unwrap_or_else(|| parameters(pair)));
+        out.push('?');
+        out.push_str(&pairs.collect::<Vec<_>>().join("&"));
+    }
+    out
 }
 
 fn csv(rows: &[&Row], who: &[Option<&str>]) -> String {
@@ -277,6 +297,25 @@ mod tests {
         // An identity that is gone keeps its column.
         section.identities.remove(1);
         assert_eq!(export(&section, Format::Html, &|_| true), text);
+    }
+
+    #[test]
+    fn a_session_in_the_path_is_hidden_as_one_in_the_query_is() {
+        for (url, shown) in [
+            (
+                "http://h/shop;JSESSIONID=1A2B;v=2/cart;jsessionid=3C?x=1&sid=4",
+                "http://h/shop;JSESSIONID=[redacted];v=2/cart;jsessionid=[redacted]?x=1&sid=[redacted]",
+            ),
+            (
+                "http://h/a;jsessionid=5D",
+                "http://h/a;jsessionid=[redacted]",
+            ),
+            ("http://h/?a=1;token=6", "http://h/?a=1;token=[redacted]"),
+            ("http://h/?token=7;8", "http://h/?token=[redacted]"),
+            ("http://h/a;b/c=d?", "http://h/a;b/c=d?"),
+        ] {
+            assert_eq!(shown_url(url), shown);
+        }
     }
 
     #[test]

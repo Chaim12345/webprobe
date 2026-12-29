@@ -1454,8 +1454,18 @@ impl JavaSidecar {
         msg: serde_json::Value,
         wait: std::time::Duration,
     ) -> Result<serde_json::Value, SidecarError> {
+        self.exchange_until(msg, wait, &|| false)
+    }
+
+    /// [`JavaSidecar::exchange`] that nobody waits for once `stopped`.
+    fn exchange_until(
+        &self,
+        msg: serde_json::Value,
+        wait: std::time::Duration,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<serde_json::Value, SidecarError> {
         let mut no_scan = |_: &str, _: &serde_json::Value| Err("no scan is running".into());
-        self.exchange_with(msg, &[], wait, &mut no_scan, &|| false)
+        self.exchange_with(msg, &[], wait, &mut no_scan, stopped)
     }
 
     /// [`JavaSidecar::exchange`] that also answers the bridge's "scan-"
@@ -1576,6 +1586,11 @@ impl JavaSidecar {
                             wait.as_secs()
                         ));
                         break Err(SidecarError::Timeout);
+                    }
+                    // Nobody wants the request any more. A check that runs may
+                    // still report what it found (`scan_active`).
+                    Progress::Running(_) if lane == Lane::Points && stopped() => {
+                        break Err(SidecarError::GaveUp);
                     }
                     Progress::Running(time) => look = crate::ext_lane::LOOK.min(wait - time),
                     // The reply is on its way from the reader thread.
@@ -1915,9 +1930,13 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         .map(|a| {
             a.iter()
                 .filter_map(|m| {
-                    // The markers of the extension's message.
+                    // The markers of the extension's message, each read by
+                    // itself: one that is no pair does not cost the others.
                     let marks = |key: &str| -> Vec<(usize, usize)> {
-                        serde_json::from_value(m[key].clone()).unwrap_or_default()
+                        let pairs = m[key].as_array().into_iter().flatten();
+                        pairs
+                            .filter_map(|p| serde_json::from_value(p.clone()).ok())
+                            .collect()
                     };
                     Some(
                         webprobe_support::issues::ScanEvidence::new(
@@ -2404,7 +2423,11 @@ impl ProxyHooks for JavaSidecar {
         }
     }
 
-    fn provide_points(&self, msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+    fn provide_points(
+        &self,
+        msg: &ScanMessage,
+        stopped: &dyn Fn() -> bool,
+    ) -> Option<(u64, Vec<ScanPoint>)> {
         if self.ui.lock().point_providers == 0 {
             return None;
         }
@@ -2417,7 +2440,7 @@ impl ProxyHooks for JavaSidecar {
         line["type"] = "points".into();
         let set = self.next_id.fetch_add(1, Ordering::Relaxed);
         line["id"] = set.into();
-        let Ok(reply) = self.exchange(line, self.hook_timeout) else {
+        let Ok(reply) = self.exchange_until(line, self.hook_timeout, stopped) else {
             // An answer that comes too late is not kept.
             self.drop_points(set);
             return None;
@@ -2429,10 +2452,24 @@ impl ProxyHooks for JavaSidecar {
         Some((set, points))
     }
 
-    fn build_point(&self, set: u64, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
+    fn build_point(
+        &self,
+        set: u64,
+        point: usize,
+        payload: &[u8],
+        stopped: &dyn Fn() -> bool,
+    ) -> Option<Vec<u8>> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let payload = webprobe_support::util::b64_encode(payload);
-        let line = serde_json::json!({"type": "point-build", "set": set, "point": point, "payload": payload});
-        b64_field(&self.ask(line)?, "request")
+        let line = serde_json::json!({"type": "point-build", "id": id, "set": set, "point": point, "payload": payload});
+        let reply = self.exchange_until(line, self.hook_timeout, stopped);
+        b64_field(&reply.ok()?, "request")
+    }
+
+    fn point_given_up(&self, name: &str, failures: u32) {
+        self.own_event(&format!(
+            "no more payloads go to its insertion point {name}: {failures} requests in a row were not built"
+        ));
     }
 
     fn drop_points(&self, set: u64) {
@@ -3682,6 +3719,26 @@ mod tests {
         assert!(i.detail.contains("Reported by the extension Ext."));
     }
 
+    /// A marker that cannot be read costs itself only, not the others of its
+    /// side of the message.
+    #[test]
+    fn an_issues_markers_are_read_pair_by_pair() {
+        let b64 = |t: &str| webprobe_support::util::b64_encode(t.as_bytes());
+        let v = serde_json::json!({
+            "baseUrl": "http://h/p",
+            "name": "n",
+            "evidence": [{
+                "request": b64("GET /page HTTP/1.1\r\nHost: h\r\n\r\n"),
+                "response": b64("HTTP/1.1 200 OK\r\n\r\nhello"),
+                "requestMarks": [[4, 9], [-1, 3], [0, 3]],
+                "responseMarks": [[9], "x", [9, 12]],
+            }],
+        });
+        let evidence = &issue_of(&v, "Ext").evidence[0];
+        assert_eq!(evidence.request_marks, [(4, 9), (0, 3)]);
+        assert_eq!(evidence.response_marks, [(9, 12)]);
+    }
+
     /// A failing legacy entry must not stop the Montoya entry.
     /// #631/#1018: legacy `helpers.updateParameter` adds a missing parameter
     /// and matches real Burp's delimiter, percent-encoded and bodyless-body
@@ -4049,14 +4106,16 @@ mod tests {
         sc.issues_added(&[issue("Not heard")]);
         // WebProbe's own checks use the provider's point too, until they say
         // that they are done with it.
-        let (set, points) = sc.provide_points(&msg).expect("the provider answers");
+        let (set, points) = sc
+            .provide_points(&msg, &|| false)
+            .expect("the provider answers");
         assert_eq!(points, [ScanPoint::new("own", "base", "")]);
         assert_eq!(
-            sc.build_point(set, 0, b"\x01'<\xff").as_deref(),
+            sc.build_point(set, 0, b"\x01'<\xff", &|| false).as_deref(),
             Some(&b"GET /own/\x01'<\xff HTTP/1.1\r\n\r\n"[..])
         );
         sc.drop_points(set);
-        assert_eq!(sc.build_point(set, 0, b"x"), None);
+        assert_eq!(sc.build_point(set, 0, b"x", &|| false), None);
         sc.unload();
         let log = sc.errors();
         assert!(!log.iter().any(|l| l.contains("Not heard")), "{log:#?}");
@@ -8769,6 +8828,11 @@ mod tests {
     #[test]
     fn montoya_an_extensions_request_that_waits_too_long_goes_on_and_says_so() {
         lane_tests::an_extensions_request_that_waits_too_long_goes_on_and_says_so();
+    }
+
+    #[test]
+    fn montoya_a_stopped_scan_does_not_wait_for_an_insertion_point() {
+        lane_tests::a_stopped_scan_does_not_wait_for_an_insertion_point();
     }
 
     #[test]

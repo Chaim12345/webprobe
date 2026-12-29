@@ -336,7 +336,8 @@ fn history_item_numbers_and_ranges_are_read() {
     assert_eq!(parse_ids(" "), None);
 }
 
-/// The box is what live replay and the runs go by, whoever set it.
+/// The box is what live replay goes by, whoever set it, and the runs when it
+/// was the user.
 #[test]
 fn the_state_changing_box_shows_what_is_in_force() {
     use crate::authz_view::STATE_LABEL;
@@ -355,6 +356,21 @@ fn the_state_changing_box_shows_what_is_in_force() {
     follow::set_include_state_changing(&app.shared, true);
     click(&ctx, &mut app, STATE_LABEL);
     assert!(!on(&app));
+    // What an agent's call allows for its own origins is shown, is not taken
+    // for the user's runs, and ends with that replay.
+    let runs = |app: &App| crate::authz_view::options(&app.shared).include_state_changing;
+    follow::enable_within(&app.shared, std::sync::Arc::new(|_: &str| false), true).unwrap();
+    let note = crate::authz_view::AGENT_STATE_NOTE;
+    let texts = frame(&ctx, &mut app, Vec::new());
+    assert!(texts.iter().any(|(t, _)| t == note), "{texts:?}");
+    assert!(on(&app) && !runs(&app));
+    click(&ctx, &mut app, STATE_LABEL);
+    assert!(!on(&app));
+    click(&ctx, &mut app, STATE_LABEL);
+    assert!(on(&app) && runs(&app), "the user's own tick");
+    click(&ctx, &mut app, crate::authz_view::FOLLOW_LABEL);
+    assert!(!follow::status(&app.shared).enabled);
+    assert!(!on(&app) && !runs(&app));
     // It is not carried over to another project.
     follow::set_include_state_changing(&app.shared, true);
     authz::replace(&app.shared, Default::default());

@@ -2804,6 +2804,7 @@ fn scan_urls(mut args: Vec<String>) {
     sent.extend(burp_items);
     let mut api_tests_failed = 0;
     let mut api_test_cases: Vec<webprobe_report::junit::ApiTestCase> = Vec::new();
+    let mut all_left_out = false;
     for (file, ops, ws) in &api_requests {
         let go_on = || signals.stopped_by().is_none();
         let run =
@@ -2821,12 +2822,12 @@ fn scan_urls(mut args: Vec<String>) {
         webprobe_core::api_workbench::session::install(&shared, ops, ws, &run, &mut |line| {
             eprintln!("{file}: {line}")
         });
-        if go_on()
-            && run.entries.iter().all(|e| e.resp_raw.is_none())
-            && webprobe_core::api_workbench::enabled(ops, ws)
-                .next()
-                .is_some()
-        {
+        let wanted = webprobe_core::api_workbench::enabled(ops, ws).count();
+        if go_on() && wanted > 0 && run.left_out == wanted {
+            // No fault of the target: what else was given is still scanned.
+            eprintln!("{file}: the scope excludes all of its operations");
+            all_left_out = true;
+        } else if go_on() && wanted > 0 && run.entries.iter().all(|e| e.resp_raw.is_none()) {
             eprintln!("{file}: no answer to any of its operations, so the scan ends here");
             std::process::exit(1);
         }
@@ -2847,6 +2848,10 @@ fn scan_urls(mut args: Vec<String>) {
             }
         }));
         sent.extend(run.entries);
+    }
+    if all_left_out && sent.is_empty() && args.is_empty() && api_collections.is_empty() {
+        eprintln!("webprobe-headless: nothing is left to scan, so the scan ends here");
+        std::process::exit(1);
     }
     for what in &api_collections {
         let set = collection_source(
