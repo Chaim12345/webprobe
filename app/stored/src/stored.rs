@@ -206,6 +206,23 @@ impl StoredInputs {
             .collect()
     }
 
+    /// The points of item `item` whose token was sent, with the token, in
+    /// the order the tokens were made.
+    pub fn injected_points(&self, item: usize) -> Vec<(InsertionPoint, String)> {
+        let g = self.inner.lock();
+        let mut found: Vec<(usize, &String)> = g
+            .tokens
+            .iter()
+            .filter(|&(_, &idx)| g.points[idx].0 == item && !g.points[idx].2.is_empty())
+            .map(|(token, &idx)| (idx, token))
+            .collect();
+        found.sort_unstable();
+        found
+            .into_iter()
+            .map(|(idx, token)| (g.points[idx].1.clone(), token.clone()))
+            .collect()
+    }
+
     /// Search one response to item `retrieval` for tokens of other points
     /// (one pass: every occurrence of the fixed prefix, then a lookup).
     /// Tokens the request itself carries are not stored input (burp.Zp0f).

@@ -468,6 +468,12 @@ pub static STORED_CHECKS: &[&dyn StoredCheck] = &[
 /// only when the retrieving item happens to be audited after the storing
 /// one; a page audited first is never asked again.
 pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
+    sweep_retrievals_within(shared, collect_gen, SWEEP_ROUND_BUDGET);
+}
+
+/// [`sweep_retrievals`] with at most `budget` page requests for asking
+/// after each point, or after each storing item.
+fn sweep_retrievals_within(shared: &Arc<Shared>, collect_gen: u64, budget: usize) {
     // A token was placed once, while its item was audited, and everything
     // the audit sent after it went into the same store. A page that shows
     // only its newest entries (a "latest comments" box, the first page of a
@@ -516,7 +522,7 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
     // a second point of the same item rewrites a single-slot store (a
     // session value, a "last search" field) with the original value and
     // loses the first point's token (DVWA high's session-input.php).
-    if injections.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
+    if injections.len().saturating_mul(pages) <= budget {
         for (item, request) in &injections {
             if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return;
@@ -527,20 +533,148 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
             }
             sweep_once(shared, collect_gen);
         }
-    } else if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
+    } else if storing.len().saturating_mul(pages) <= budget {
         for item in storing {
             if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return;
             }
             replant(Some(item));
+            replant_together(shared, item);
             sweep_once(shared, collect_gen);
         }
     } else {
+        // The joint requests go last, after every item's own replants, so
+        // that no replant puts an original value over them. Two items that
+        // write the same single slot still replace each other's token here.
         replant(None);
+        for item in storing {
+            replant_together(shared, item);
+        }
         sweep_once(shared, collect_gen);
     }
     influence_sweep(shared);
 }
+
+/// Puts the tokens of an item's parameters back at the same time. When the
+/// points of an item are put back one after another and the pages are asked
+/// only then, each request writes the original values of the other
+/// parameters, and a store that keeps one value per field is left with the
+/// last token at most. One request with all of them leaves every field its
+/// token.
+///
+/// A second request adds the tokens a server is more likely to refuse (see
+/// [`JointPart::Refusable`]), for an item that has such points. If it is
+/// refused, the first one still counts.
+fn replant_together(shared: &Arc<Shared>, index: usize) {
+    let run = shared.scan.run();
+    let Some(item) = run.stored.item(index) else {
+        return;
+    };
+    let points = run.stored.injected_points(index);
+    // The only point was put back last already.
+    if points.len() < 2 {
+        return;
+    }
+    let mut last = None;
+    for with_refusable in [false, true] {
+        let request = joint_request(&item.req, &points, with_refusable);
+        if request == item.req || last.as_ref() == Some(&request) {
+            continue;
+        }
+        if run.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = send_one(
+            shared,
+            item.https,
+            &item.host,
+            item.port,
+            request.as_bytes(),
+        );
+        bump_progress(shared);
+        last = Some(request);
+    }
+}
+
+/// How a point takes part in the joint request of [`replant_together`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JointPart {
+    Parameter,
+    /// A file name or the User-Agent or Referer header: often checked
+    /// (allowed extensions, same-site Referer).
+    Refusable,
+    /// Not put back together with others: a cookie may be the session, a
+    /// path segment changes which page is asked, the entire body replaces
+    /// the parameters, other headers may carry the login, and an anti-CSRF
+    /// token with another value gets the whole request refused.
+    Alone,
+}
+
+fn joint_part(ip: &InsertionPoint) -> JointPart {
+    // A nested point is placed inside its outermost parent's value.
+    let mut root = ip;
+    while let Some(parent) = &root.parent {
+        root = parent;
+    }
+    if is_csrf_token_param(&root.name, &root.value) {
+        return JointPart::Alone;
+    }
+    match &root.kind {
+        IpKind::Query | IpKind::Body | IpKind::Json(_) | IpKind::Multipart { .. } => {
+            JointPart::Parameter
+        }
+        // These are placed by byte offset. A nested point would move the
+        // offsets of its parent's neighbours, so only the parent is used.
+        IpKind::XmlParam { .. } | IpKind::XmlTag { .. } | IpKind::XmlAttr { .. }
+            if ip.parent.is_none() =>
+        {
+            JointPart::Parameter
+        }
+        IpKind::MultipartFilename { .. } => JointPart::Refusable,
+        IpKind::Header
+            if ["User-Agent", "Referer"]
+                .iter()
+                .any(|name| root.name.eq_ignore_ascii_case(name)) =>
+        {
+            JointPart::Refusable
+        }
+        _ => JointPart::Alone,
+    }
+}
+
+/// Where a point's byte offset into the body starts, for the kinds that are
+/// placed by offset; the others are found again by name, path or index.
+fn body_offset(ip: &InsertionPoint) -> Option<usize> {
+    match ip.kind {
+        IpKind::XmlParam { start, .. } | IpKind::XmlAttr { start, .. } => Some(start),
+        IpKind::XmlTag { close, .. } => Some(close),
+        _ => None,
+    }
+}
+
+/// `req` with the token of every point that can share a request.
+fn joint_request(req: &str, points: &[(InsertionPoint, String)], with_refusable: bool) -> String {
+    let mut used: Vec<&(InsertionPoint, String)> = points
+        .iter()
+        .filter(|(ip, _)| match joint_part(ip) {
+            JointPart::Parameter => true,
+            JointPart::Refusable => with_refusable,
+            JointPart::Alone => false,
+        })
+        .collect();
+    // From the end of the body to its start, so that a token does not move
+    // the offsets still to be used. The sort keeps the order of all others:
+    // of a parameter and the points nested in it, the last one stays, as it
+    // does when they are put back one by one.
+    used.sort_by_key(|(ip, _)| std::cmp::Reverse(body_offset(ip)));
+    used.iter().fold(req.to_string(), |req, (ip, token)| {
+        inject_payload(&req, ip, token)
+    })
+}
+
+#[cfg(test)]
+#[path = "stored_budget_tests.rs"]
+mod stored_budget_tests;
 
 /// Pages whose content depends on a stored value that is never echoed: a
 /// session id used in a lookup that prints only the matching row (DVWA
