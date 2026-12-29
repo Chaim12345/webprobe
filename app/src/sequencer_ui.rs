@@ -680,10 +680,33 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         }
     }
     crate::sequencer_run::show(app, ui);
+    // The estimate of the randomness first, as Burp has it.
+    // Each Analyze action computes the results from its exact samples; two
+    // unrelated manual batches may have the same sample count.
+    match &app.sequencer.stats {
+        Some(_) => match &app.sequencer.bits {
+            Some(Ok(bits)) => crate::analysis_ui::show_bit_report(
+                ui,
+                bits,
+                &app.sequencer.samples,
+                &mut app.sequencer.export_path,
+            ),
+            Some(Err(refusal)) => {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(refusal.to_string())
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                );
+            }
+            None => {}
+        },
+        None => app.sequencer.bits = None,
+    }
     if let Some(stats) = &app.sequencer.stats {
         ui.add_space(10.0);
         ui.label(
-            RichText::new("Summary")
+            RichText::new("Token statistics")
                 .strong()
                 .size(14.0)
                 .color(theme::ink()),
@@ -709,34 +732,12 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
     if app.sequencer.stats.is_some() {
         hint(
             ui,
-            "Pooled character statistics describe the alphabet, not token unpredictability. See the bit-level result below.",
+            "Pooled character statistics describe the alphabet, not token unpredictability. See the overall result above.",
         );
     }
     if let Some(report) = &app.sequencer.report {
         ui.add_space(8.0);
         crate::analysis_ui::show_sequencer_report(ui, report);
-    }
-    // Each Analyze action computes the results from its exact samples; two
-    // unrelated manual batches may have the same sample count.
-    match &app.sequencer.stats {
-        Some(_) => match &app.sequencer.bits {
-            Some(Ok(bits)) => crate::analysis_ui::show_bit_report(
-                ui,
-                bits,
-                &app.sequencer.samples,
-                &mut app.sequencer.export_path,
-            ),
-            Some(Err(refusal)) => {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(refusal.to_string())
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-            }
-            None => {}
-        },
-        None => app.sequencer.bits = None,
     }
 }
 

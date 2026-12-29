@@ -19,8 +19,8 @@
 //
 // Slice 1 bridges: the callbacks object (output, name, settings, http,
 // scope, extension state), helpers, IHttpListener, IContextMenuFactory and
-// IExtensionStateListener. IScannerCheck registrations are accepted and
-// logged as not yet run (slice 2).
+// IExtensionStateListener. LegacyCalls has the other hooks and the calls
+// into WebProbe's tools.
 
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.scanner.AuditResult;
@@ -98,11 +98,6 @@ final class Legacy {
     /** The extension's class loader; set by discovery. */
     static volatile ClassLoader loader;
 
-    static final List<Object> STATE_LISTENERS = new CopyOnWriteArrayList<>();
-    static final List<Object> HTTP_LISTENERS = new CopyOnWriteArrayList<>();
-    static final List<Object> MENU_FACTORIES = new CopyOnWriteArrayList<>();
-    static final List<Object> PROXY_LISTENERS = new CopyOnWriteArrayList<>();
-    static final List<Object> SCANNER_CHECKS = new CopyOnWriteArrayList<>();
     /** The key of a hook registration: one legacy object may be registered
      *  for several hook types (a class implementing both IHttpListener and
      *  IScannerCheck), so the hook type is part of the key (#965, #966). */
@@ -119,7 +114,7 @@ final class Legacy {
     }
 
     /** Guarded by itself: install and dereg are atomic with each other, and so
-     *  are the hook lists (HTTP_LISTENERS and the others) with them: the
+     *  are the hook lists (see hook) with them: the
      *  register and remove callbacks take this lock around the list change and
      *  the registration, so the lists and the registrations cannot disagree
      *  when calls overlap. A registration that removes itself from inside the
@@ -131,13 +126,22 @@ final class Legacy {
      *  stored under one lock, so a removal cannot slip in between and a second
      *  call for the same (hook, object) is a no-op. False when it was already
      *  registered. */
-    private static boolean install(String hook, Object legacy, java.util.function.Supplier<Object> register) {
+    static boolean install(String hook, Object legacy, java.util.function.Supplier<Object> register) {
         synchronized (REGISTRATIONS) {
             RegKey key = new RegKey(hook, legacy);
             if (REGISTRATIONS.containsKey(key)) return false;
             REGISTRATIONS.put(key, register.get());
             return true;
         }
+    }
+
+    /** register, get and remove for one kind of hook, as the callbacks name
+     *  them. `register` installs what it makes under the key `hook`. */
+    static void hook(Api.Obj o, String kind, String hook, java.util.function.Consumer<Object> register) {
+        List<Object> listed = new CopyOnWriteArrayList<>();
+        o.on("register" + kind, a -> { synchronized (REGISTRATIONS) { addUnique(listed, a[0]); register.accept(a[0]); } return null; })
+         .on("get" + (kind.endsWith("y") ? kind.substring(0, kind.length() - 1) + "ies" : kind + "s"), a -> new ArrayList<>(listed))
+         .on("remove" + kind, a -> { synchronized (REGISTRATIONS) { removeIdentity(listed, a[0]); dereg(hook, a[0]); } return null; });
     }
 
     // ------------------------------------------------------------ lookup
@@ -224,29 +228,6 @@ final class Legacy {
          .on("getStderr", a -> Logs.ERR)
          .on("printOutput", a -> { Logs.output(String.valueOf(a[0])); return null; })
          .on("printError", a -> { Logs.error(String.valueOf(a[0])); return null; })
-         .on("registerExtensionStateListener", a -> { synchronized (REGISTRATIONS) { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); } return null; })
-         .on("getExtensionStateListeners", a -> new ArrayList<>(STATE_LISTENERS))
-         .on("removeExtensionStateListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(STATE_LISTENERS, a[0]); dereg("state", a[0]); } return null; })
-         .on("registerIntruderPayloadProcessor", a -> { registerPayloadProcessor(a[0]); return null; })
-         .on("removeIntruderPayloadProcessor", a -> { dereg("processor", a[0]); return null; })
-         .on("registerHttpListener", a -> { synchronized (REGISTRATIONS) { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); } return null; })
-         .on("getHttpListeners", a -> new ArrayList<>(HTTP_LISTENERS))
-         .on("removeHttpListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(HTTP_LISTENERS, a[0]); dereg("http", a[0]); } return null; })
-         .on("registerContextMenuFactory", a -> { synchronized (REGISTRATIONS) { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); } return null; })
-         .on("getContextMenuFactories", a -> new ArrayList<>(MENU_FACTORIES))
-         .on("removeContextMenuFactory", a -> { synchronized (REGISTRATIONS) { removeIdentity(MENU_FACTORIES, a[0]); dereg("menu", a[0]); } return null; })
-         .on("registerScannerCheck", a -> { synchronized (REGISTRATIONS) { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); } return null; })
-         .on("registerProxyListener", a -> {
-             synchronized (REGISTRATIONS) {
-                 addUnique(PROXY_LISTENERS, a[0]);
-                 registerProxyListener(a[0]);
-             }
-             return null;
-         })
-         .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
-         .on("removeProxyListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(PROXY_LISTENERS, a[0]); dereg("proxy", a[0]); } return null; })
-         .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
-         .on("removeScannerCheck", a -> { synchronized (REGISTRATIONS) { removeIdentity(SCANNER_CHECKS, a[0]); dereg("scanner", a[0]); } return null; })
          .on("addSuiteTab", a -> { registerSuiteTab(a[0]); return null; })
          .on("removeSuiteTab", a -> { dereg("tab", a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
@@ -266,10 +247,11 @@ final class Legacy {
          .on("isExtensionBapp", a -> Bridge.extension().isBapp())
          .on("issueAlert", a -> { Wire.event("info", String.valueOf(a[0])); return null; })
          .on("getToolName", a -> toolName(((Number) a[0]).intValue()))
-         .on("makeHttpRequest", 2, a -> send(a[0], (byte[]) a[1]))
-         .on("makeHttpRequest", 3, a -> send(a[0], (byte[]) a[1]))
-         .on("makeHttpRequest", 4, a -> responseBytes(send(a[0], a[1], a[2], (byte[]) a[3])))
-         .on("makeHttpRequest", 5, a -> responseBytes(send(a[0], a[1], a[2], (byte[]) a[3])))
+         // The last argument of the longer forms asks for HTTP/1.
+         .on("makeHttpRequest", 2, a -> exchange(svcOf(a[0]), (byte[]) a[1], false))
+         .on("makeHttpRequest", 3, a -> exchange(svcOf(a[0]), (byte[]) a[1], (Boolean) a[2]))
+         .on("makeHttpRequest", 4, a -> responseBytes(send(a[0], a[1], a[2], (byte[]) a[3], false)))
+         .on("makeHttpRequest", 5, a -> responseBytes(send(a[0], a[1], a[2], (byte[]) a[3], (Boolean) a[4])))
          .on("saveToTempFile", a -> {
              byte[] buf = (byte[]) a[0];
              return proxy("burp.ITempFile", Api.obj().on("getBuffer", x -> buf).on("delete", x -> null));
@@ -292,7 +274,6 @@ final class Legacy {
              return out;
          })
          .on("getHeaders", a -> headerLines((byte[]) a[0]).toArray(new String[0]))
-         .on("saveConfigAsJson", a -> configJson((String[]) a[0]))
          .on("addScanIssue", a -> {
              // The old API's issue goes to the same sink as a Montoya extension's
              // siteMap().add(AuditIssue) (#1001).
@@ -306,58 +287,16 @@ final class Legacy {
              Logs.error("[bridge] registerMenuItem (the pre-2015 menu API) is not bridged");
              throw Api.unsupported("IBurpExtenderCallbacks", "registerMenuItem");
          });
+        hook(o, "ExtensionStateListener", "state", Legacy::registerState);
+        hook(o, "HttpListener", "http", Legacy::registerHttp);
+        hook(o, "ProxyListener", "proxy", Legacy::registerProxyListener);
+        hook(o, "ContextMenuFactory", "menu", Legacy::registerMenu);
+        hook(o, "ScannerCheck", "scanner", Legacy::registerScanner);
+        hook(o, "IntruderPayloadProcessor", "processor", Legacy::registerPayloadProcessor);
+        LegacyCalls.hooks(o);
+        LegacyCalls.tools(o);
         callbacksObject = proxy("burp.IBurpExtenderCallbacks", o);
         return callbacksObject;
-    }
-
-    /** Burp settings the bridge can answer, by dotted path, in the units
-     *  Burp stores them (milliseconds for timeouts). Real Burp's default for
-     *  the normal timeout is 120 s. */
-    private static final java.util.Map<String, Object> SETTINGS = java.util.Map.of(
-            "project_options.connections.timeouts.normal_timeout", 120000);
-
-    /** saveConfigAsJson(paths...): the requested settings as Burp prints
-     *  them, one nesting level per line. A path the bridge has no value for
-     *  is left out (and said once). */
-    static String configJson(String[] paths) {
-        java.util.Map<String, Object> tree = new java.util.LinkedHashMap<>();
-        for (String path : paths) {
-            Object v = SETTINGS.get(path);
-            if (v == null) {
-                Logs.error("[bridge] IBurpExtenderCallbacks.saveConfigAsJson: no value for '" + path + "' in WebProbe");
-                continue;
-            }
-            java.util.Map<String, Object> at = tree;
-            String[] k = path.split("\\.");
-            for (int i = 0; i < k.length - 1; i++) {
-                @SuppressWarnings("unchecked")
-                java.util.Map<String, Object> next = (java.util.Map<String, Object>) at.computeIfAbsent(k[i], x -> new java.util.LinkedHashMap<String, Object>());
-                at = next;
-            }
-            at.put(k[k.length - 1], v);
-        }
-        StringBuilder sb = new StringBuilder();
-        writeTree(sb, tree, 0);
-        return sb.toString();
-    }
-
-    /** One object, its keys one per line, nested objects opened on the
-     *  key's own line. */
-    @SuppressWarnings("unchecked")
-    private static void writeTree(StringBuilder sb, java.util.Map<String, Object> m, int depth) {
-        String pad = "    ".repeat(depth);
-        sb.append("{\n");
-        int i = 0;
-        for (var e : m.entrySet()) {
-            sb.append(pad).append("    \"").append(e.getKey()).append("\":");
-            if (e.getValue() instanceof java.util.Map<?, ?> sub) {
-                writeTree(sb, (java.util.Map<String, Object>) sub, depth + 1);
-            } else {
-                sb.append(e.getValue() instanceof String str ? "\"" + str + "\"" : String.valueOf(e.getValue()));
-            }
-            sb.append(++i < m.size() ? ",\n" : "\n");
-        }
-        sb.append(pad).append('}');
     }
 
     /** IMessageEditor over a plain text area (the bytes shown as Latin-1). */
@@ -899,13 +838,13 @@ final class Legacy {
         throw (T) t;
     }
 
-    private static Object legacyMessage(HttpRequestResponse rr) {
+    static Object legacyMessage(HttpRequestResponse rr) {
         byte[] req = Messages.rawOf(rr.request());
         byte[] resp = rr.hasResponse() ? Messages.rawOf(rr.response()) : null;
         return message(req, resp, Messages.svcOf(rr.request().httpService()), "", "");
     }
 
-    private static HttpRequestResponse montoyaMessage(Object legacyMessage) {
+    static HttpRequestResponse montoyaMessage(Object legacyMessage) {
         Msg m = unpack(legacyMessage);
         HttpRequest req = (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class);
         HttpResponse resp = m.response == null || m.response.length == 0 ? null : (HttpResponse) Messages.response(m.response, null, HttpResponse.class);
@@ -956,6 +895,8 @@ final class Legacy {
 
     /** IScannerInsertionPoint over a Montoya insertion point. */
     private static Object insertionPoint(AuditInsertionPoint p) {
+        // A point of an old provider is given back as the object it made.
+        if (cls("burp.IScannerInsertionPoint").isInstance(Api.stateOf(p))) return Api.stateOf(p);
         return proxy("burp.IScannerInsertionPoint", Api.obj()
                 .on("getInsertionPointName", a -> p.name())
                 .on("getBaseValue", a -> p.baseValue())
@@ -1126,7 +1067,7 @@ final class Legacy {
         }
     }
 
-    private static AuditIssue auditIssue(Object issue) {
+    static AuditIssue auditIssue(Object issue) {
         Class<?> c = cls("burp.IScanIssue");
         String sev = String.valueOf(getter(c, issue, "getSeverity"));
         String conf = String.valueOf(getter(c, issue, "getConfidence"));
@@ -1153,11 +1094,11 @@ final class Legacy {
     }
 
     /** IScanIssue over a Montoya issue (for consolidation). */
-    private static Object legacyIssue(AuditIssue i) {
+    static Object legacyIssue(AuditIssue i) {
         return proxy("burp.IScanIssue", Api.obj()
                 .on("getUrl", a -> new URL(i.baseUrl()))
                 .on("getIssueName", a -> i.name())
-                .on("getIssueType", a -> 0x08000000)
+                .on("getIssueType", a -> i.definition().typeIndex())
                 .on("getSeverity", a -> switch (i.severity()) { case HIGH -> "High"; case MEDIUM -> "Medium"; case LOW -> "Low"; case FALSE_POSITIVE -> "False positive"; default -> "Information"; })
                 .on("getConfidence", a -> switch (i.confidence()) { case CERTAIN -> "Certain"; case FIRM -> "Firm"; default -> "Tentative"; })
                 .on("getIssueBackground", a -> i.definition().background())
@@ -1239,7 +1180,7 @@ final class Legacy {
         return m.proxy;
     }
 
-    private static Api.Obj messageTable(Msg m) {
+    static Api.Obj messageTable(Msg m) {
         Api.Obj o = Api.obj();
         o.on("getRequest", a -> m.request)
          .on("setRequest", a -> { m.request = a[0] == null ? new byte[0] : (byte[]) a[0]; return null; })
@@ -1285,7 +1226,7 @@ final class Legacy {
     }
 
     /** The request/response bytes and service of a legacy IHttpRequestResponse. */
-    private static Msg unpack(Object legacyMessage) {
+    static Msg unpack(Object legacyMessage) {
         try {
             Class<?> c = cls("burp.IHttpRequestResponse");
             Msg m = new Msg();
@@ -1300,18 +1241,13 @@ final class Legacy {
 
     // ------------------------------------------------------------ http
 
-    private static Object send(Object legacyService, byte[] request) {
-        Messages.Svc svc = svcOf(legacyService);
-        return exchange(svc, request);
+    private static Object send(Object host, Object port, Object https, byte[] request, boolean http1) {
+        return exchange(new Messages.Svc(String.valueOf(host), ((Number) port).intValue(), Boolean.TRUE.equals(https)), request, http1);
     }
 
-    private static Object send(Object host, Object port, Object https, byte[] request) {
-        return exchange(new Messages.Svc(String.valueOf(host), ((Number) port).intValue(), Boolean.TRUE.equals(https)), request);
-    }
-
-    private static Object exchange(Messages.Svc svc, byte[] request) {
+    private static Object exchange(Messages.Svc svc, byte[] request, boolean http1) {
         String[] err = new String[1];
-        byte[] resp = Wire.sendRequest(request, svc.host(), svc.port(), svc.secure(), err);
+        byte[] resp = Wire.sendRequest(request, svc.host(), svc.port(), svc.secure(), err, http1 ? "HTTP_1" : null, null, null, null);
         if (resp == null) Logs.error("makeHttpRequest to " + svc + " failed: " + err[0]);
         return message(request, resp, svc, "", "");
     }
@@ -1390,7 +1326,7 @@ final class Legacy {
 
     private static HighlightColor Bridge_color(String name) { return MontoyaBridge.color(name); }
 
-    private static Object call(Method m, Object target, Object... args) {
+    static Object call(Method m, Object target, Object... args) {
         try {
             return m.invoke(target, args);
         } catch (InvocationTargetException e) {

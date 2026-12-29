@@ -432,6 +432,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Shade the tab under the pointer",
             "Selected tab marked along the top",
             "Tab names in capitals",
+            "Open the tool when an item is sent to it",
             "Tool bar",
             "Status bar",
             "Hide the status bar",

@@ -3762,6 +3762,237 @@ mod tests {
         );
     }
 
+    /// #633: the old API's calls into WebProbe's tools and lists reach them:
+    /// the send-to calls, Proxy history (a comment and a highlight set on an
+    /// item are its row's), the site map and the issues by URL prefix, a
+    /// report, the cookie jar, the intercept switch, markers and the project
+    /// options.
+    #[test]
+    fn legacy_calls_reach_webprobes_tools_and_lists() {
+        use webprobe_support::ext::ToolSend;
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyToolsExtension", &legacy)
+            .expect("tools extension compiles");
+        let shared = crate::net::Shared::in_memory();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "seen.test".into(),
+            port: 80,
+            path: "/seen".into(),
+            status: "200".into(),
+            source: webprobe_support::hist::HistSource::Proxy,
+            req_raw: b"GET /seen HTTP/1.1\r\nHost: seen.test\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                    .to_vec()
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        let issue = serde_json::json!({"name": "Listed issue", "detail": "d", "remediation": "", "baseUrl": "https://issue.test:8443/p",
+            "severity": "HIGH", "confidence": "CERTAIN", "evidence": []});
+        crate::scan::add_issues(&shared, vec![issue_of(&issue, "Other")]);
+        let sc = JavaSidecar::spawn_with(
+            dir.0.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("tools extension loads");
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] repeater: sent",
+            "[out] intruder: sent",
+            "[out] positions: sent",
+            "[out] comparer: sent",
+            "[out] history: 1 GET /seen HTTP/1.1 | HTTP/1.1 200 OK | seen.test:80 seen by the old API red",
+            "[out] add to site map: added",
+            "[out] site map: 2 1 2 0 0",
+            "[out] issues: 1 1 0 Listed issue High true report true",
+            "[out] cookies: old.test/ sid=1 4000000000000; then old.test/ sid=2 4000000000000; then []",
+            "[out] intercept: on",
+            "[out] markers: GET /seen HTTP/1.1 2 0",
+            "[out] http2: 0",
+            "[out] tools done",
+        ] {
+            assert!(log.iter().any(|l| l == want), "{want:?} not in {log:#?}");
+        }
+        assert!(
+            log.iter().any(|l| l.starts_with("[out] config: ")
+                && l.contains(r#""new_tasks_paused":true"#)
+                && l.contains(r#""normal_timeout":"#)),
+            "{log:#?}"
+        );
+        let tabs = shared.repeaters.lock();
+        let tab = tabs.last().unwrap();
+        assert_eq!(
+            (tab.name.as_str(), tab.host.as_str(), tab.port, tab.https),
+            ("Old tab", "old.test", 8443, true)
+        );
+        assert!(tab.request.starts_with("GET /send?a=1 HTTP/1.1\r\n"));
+        drop(tabs);
+        let sends = shared.ui_events.take_tool_sends();
+        let [
+            ToolSend::Intruder {
+                request: whole,
+                https: true,
+                ..
+            },
+            ToolSend::Intruder {
+                request: marked,
+                https: false,
+                ..
+            },
+            ToolSend::Comparer(bytes),
+        ] = sends.as_slice()
+        else {
+            panic!("{} sends: {log:#?}", sends.len());
+        };
+        assert!(whole.starts_with(b"GET /send?a=1 HTTP/1.1\r\n"));
+        let marked = String::from_utf8_lossy(marked);
+        assert!(
+            marked.starts_with("GET /send?a=\u{a7}1\u{a7} HTTP/1.1\r\n"),
+            "{marked}"
+        );
+        assert_eq!(bytes, &[1, 0xff]);
+        let row = shared.history.get(1).unwrap();
+        assert_eq!(
+            (row.note.as_deref(), row.highlight),
+            (Some("seen by the old API"), Some(0))
+        );
+        assert!(shared.intercept.on.load(Ordering::SeqCst));
+    }
+
+    /// #633: the old API's other hooks run: scanner and scope listeners, an
+    /// insertion point provider (its own point comes back to its check), a
+    /// payload generator, a session handling action and the Collaborator
+    /// client, which hands an interaction out once.
+    #[test]
+    fn legacy_hooks_and_collaborator_client_work() {
+        struct NoHelp;
+        impl ScanHelper for NoHelp {
+            fn send(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn build(&self, _: usize, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn stopped(&self) -> bool {
+                false
+            }
+        }
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyHooksExtension", &legacy)
+            .expect("hooks extension compiles");
+        let made = AtomicU64::new(0);
+        let link = Arc::new(HostLink {
+            send: Box::new(|_, _, _| Err("unused".into())),
+            event: Box::new(|_, _| {}),
+            call: Box::new(move |_, op, _| match op {
+                "collab.payload" => {
+                    let id = format!("pay{}", made.fetch_add(1, Ordering::SeqCst) + 1);
+                    Ok(
+                        serde_json::json!({"id": id, "payload": format!("{id}.oast.test"), "server": "oast.test"}),
+                    )
+                }
+                "collab.interactions" => Ok(serde_json::json!([
+                    {"id": 1, "token": "pay1", "time": 0, "client": "192.0.2.1:53", "type": "DNS", "qtype": 28, "query": "cQ=="},
+                    {"id": 2, "token": "pay2", "time": 0, "client": "192.0.2.1:99", "type": "HTTP",
+                        "request": webprobe_support::util::b64_encode(b"GET /x HTTP/1.1\r\n\r\n")},
+                ])),
+                "scanner.issue-messages" => Ok(serde_json::json!([])),
+                _ => Ok(serde_json::Value::Null),
+            }),
+            ws: no_websockets(),
+            pool: Box::new(|_| None),
+        });
+        let sc = JavaSidecar::spawn_with(dir.0.to_str().unwrap(), Some(link))
+            .expect("hooks extension loads");
+        let logged = |want: &str| {
+            eventually(|| {
+                (sc.errors().iter().any(|l| l == want))
+                    .then_some(())
+                    .or_else(|| {
+                        assert!(
+                            !sc.errors()
+                                .iter()
+                                .any(|l| l.contains("not supported") || l.contains("failed")),
+                            "{:#?}",
+                            sc.errors()
+                        );
+                        None
+                    })
+            })
+        };
+        for want in [
+            "[out] listed: true 1 1 1 1",
+            "[out] payloads: pay1.oast.test pay2 @ oast.test",
+            "[out] one: {interaction_id=pay1, type=DNS, client_ip=192.0.2.1, time_stamp=1970-Jan-01 00:00:00 UTC, query_type=AAAA, raw_query=cQ==}",
+            "[out] rest: pay2 HTTP GET /x HTTP/1.1 null",
+            "[out] again: 0 0",
+            "[out] hooks done",
+        ] {
+            logged(want);
+        }
+        assert_eq!(
+            ProxyHooks::generate_payloads(
+                &sc,
+                "Old numbers",
+                "GET /?a=\u{a7}1\u{a7} HTTP/1.1\r\n\r\n".as_bytes(),
+                "b"
+            ),
+            Ok(vec!["b1".to_string(), "b2".into(), "b3".into()])
+        );
+        logged("[out] attack: GET /?a=\u{a7}1\u{a7} HTTP/1.1 null");
+        let svc = HttpService::new("h", 80, false);
+        let ran = MenuMessage {
+            request: b"GET /login HTTP/1.1\r\n\r\n".to_vec(),
+            response: Some(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()),
+            service: svc.clone(),
+            ..Default::default()
+        };
+        let act = |ran: &[MenuMessage]| {
+            let req = b"GET /s HTTP/1.1\r\nHost: h\r\n\r\n";
+            let out = ProxyHooks::session_action(&sc, "Repeater", "Old action", &svc, req, ran);
+            String::from_utf8(out.unwrap()).unwrap()
+        };
+        assert_eq!(act(&[]), "GET /s HTTP/1.1\r\nX-Macro: none\r\n\r\n");
+        assert_eq!(
+            act(&[ran]),
+            "GET /s HTTP/1.1\r\nX-Macro: HTTP/1.1 204 No Content\r\n\r\n"
+        );
+        eventually(|| sc.ui().filter(|u| u.active_checks == 1));
+        let msg = ScanMessage {
+            request: b"GET /s HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
+            response: None,
+            service: svc.clone(),
+            points: Vec::new(),
+        };
+        assert!(sc.scan_active(&msg, &NoHelp).is_empty());
+        logged("[out] point: true GET /own/ZZ HTTP/1.1 ZZ");
+        let issue = |name: &str| {
+            serde_json::json!({"id": 5, "name": name, "detail": "d", "remediation": "", "baseUrl": "http://h/s",
+                "severity": "HIGH", "confidence": "CERTAIN", "type": 1})
+        };
+        sc.issues_added(&[issue("Heard")]);
+        logged("[out] issue: Heard @ http://h/s 0");
+        sc.scope_changed();
+        logged("[out] scope changed");
+        logged("[out] listeners left: 0");
+        sc.issues_added(&[issue("Not heard")]);
+        sc.unload();
+        let log = sc.errors();
+        assert!(!log.iter().any(|l| l.contains("Not heard")), "{log:#?}");
+    }
+
     /// #657: HttpRequest.withDefaultHeaders adds Burp's default headers after
     /// the request's own, ending with Connection: close.
     #[test]

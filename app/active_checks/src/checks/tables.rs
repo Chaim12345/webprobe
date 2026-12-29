@@ -53,6 +53,31 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &MarkdownLinkReflected,
 ];
 
+/// Point checks that need nothing from the checks before them on the same
+/// point and leave nothing for those after: they read and write no flag of
+/// `PointRun` and no marker of `ScanState` (a Collaborator slot belongs to one
+/// check of one point). On a slow page they may run beside the others.
+pub static CHECKS_ON_THEIR_OWN: &[&str] = &[
+    "active.file-path-traversal",
+    "active.link-manipulation",
+    "active.css-injection",
+    "active.client-side-hpp",
+    "active.form-action-hijacking",
+    "active.file-path-manipulation",
+    "active.ssi-injection",
+    "active.server-side-template-injection",
+    "active.client-side-template-injection",
+    "active.input-returned-reflected",
+    "active.suspicious-input-transformation",
+    "active.http-response-header-injection",
+    "active.open-redirection",
+    "active.server-side-js-injection",
+    "active.xml-injection-error",
+    "active.ldap-injection",
+    "active.expression-language-injection",
+    "active.static-js-reflected",
+];
+
 /// Request-level and host-level checks, in run order.
 pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &DomXss,

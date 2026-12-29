@@ -316,7 +316,9 @@ impl ToolJob {
                                             s.title.clone().unwrap_or_default()
                                         },
                                         s.addresses.join(", ")
-                                    ),
+                                    ) + &(s.takeover_note())
+                                        .map(|note| format!("\n\nThis host {note}."))
+                                        .unwrap_or_default(),
                                 )
                             })
                             .collect();

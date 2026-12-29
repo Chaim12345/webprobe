@@ -33,9 +33,34 @@ if (location.pathname === '/in/parent') { var f = document.createElement('iframe
 // A handler that trusts every sender, and a message of the page to itself.
 window.addEventListener('message', function (e) { document.getElementById('a').innerHTML = 'got ' + e.data; });
 if (location.pathname === '/in/messages') { window.postMessage('hello canary77', '*'); }
+// A page that writes into an empty frame, and one with a frame whose
+// document is given in an attribute.
+if (location.pathname === '/in/holder') {
+  var blank = document.createElement('iframe');
+  document.body.appendChild(blank);
+  blank.contentDocument.body.innerHTML = 'blank ' + decodeURIComponent(location.hash.slice(1));
+  var given = document.createElement('iframe');
+  given.srcdoc = '<body><script>document.body.innerHTML = "given " + decodeURIComponent(parent.location.hash.slice(1));<\/script></body>';
+  document.body.appendChild(given);
+}
+// A page that pollutes the prototype long after it has loaded, when a
+// message comes.
+if (location.pathname === '/in/late') {
+  window.addEventListener('message', function (e) { if (e.data === 'now') { ({})['__proto__']['late_canary77'] = 'x'; } });
+  setTimeout(function () { window.postMessage('now', '*'); }, 2200);
+}
 // A page that copies its query into an object key by key, then reads an
 // option no object of its own has; and one that takes a name it did not
 // define for its own, which an element of the document has as its id.
+// A page that is left and comes back with the Back button. The browser
+// keeps it alive meanwhile; "persisted" says so.
+if (location.pathname === '/in/back1') {
+  window.addEventListener('pageshow', function (e) {
+    if (sessionStorage.getItem('left')) { document.getElementById('a').innerHTML = 'back ' + e.persisted + ' canary77'; }
+    else { sessionStorage.setItem('left', '1'); setTimeout(function () { location = '/in/back2'; }, 300); }
+  });
+}
+if (location.pathname === '/in/back2') { setTimeout(function () { history.back(); }, 300); }
 if (location.pathname === '/in/merge') {
   new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
   var options = {};
@@ -183,6 +208,11 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
         clobbering: false,
     };
     set(&shared, on);
+
+    // The page that was open before is listed as not watched.
+    wait_for("the row of the page that was open", || {
+        (results(&shared).visits.iter()).any(|v| shows(v, "/in/before") && v.missed)
+    });
 
     // The page that was open before can find the reporting function. What it
     // sends with it is counted and is not a result.
@@ -333,6 +363,42 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     assert_eq!(
         (second.origin.as_str(), second.trusted),
         ("https://evil.test", false)
+    );
+
+    // Empty frames: what the page writes into them is the page's.
+    open_tab(&shared, &format!("{origin}/in/holder#canary77"));
+    wait_for("the empty frames", || {
+        let in_frames: Vec<(String, String)> = (results(&shared).visits.iter())
+            .filter(|v| shows(v, "/in/holder"))
+            .flat_map(|v| &v.findings)
+            .filter(|f| f.name == "element.innerHTML")
+            .map(|f| (f.frame_url.clone(), f.value.clone()))
+            .collect();
+        let has =
+            |frame: &str, value: &str| in_frames.iter().any(|(f, v)| f == frame && v == value);
+        has("about:blank", "blank canary77") && has("about:srcdoc", "given canary77")
+    });
+
+    // Pollution that comes long after the page has loaded, when a message
+    // arrives, is seen too.
+    open_tab(&shared, &format!("{origin}/in/late"));
+    wait_for("the late pollution", || {
+        (results(&shared).visits.iter())
+            .filter(|v| shows(v, "/in/late"))
+            .flat_map(|v| &v.findings)
+            .any(|f| f.kind == Kind::Pollution && f.value == "late_canary77=x")
+    });
+
+    // The Back button: the page that comes back is still watched, and what
+    // it does then is on a row of its own.
+    open_tab(&shared, &format!("{origin}/in/back1"));
+    let came_back = |v: &Visit| v.findings.iter().any(|f| f.value == "back true canary77");
+    wait_for("the page that came back", || {
+        (results(&shared).visits.iter()).any(|v| shows(v, "/in/back1") && came_back(v))
+    });
+    assert!(
+        (results(&shared).visits.iter()).all(|v| !shows(v, "/in/back2") || !came_back(v)),
+        "not on the row of the page it came back from"
     );
 
     // Prototype pollution: the address writes a property to the object all

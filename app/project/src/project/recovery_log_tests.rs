@@ -550,12 +550,22 @@ fn a_write_later_than_the_bound_is_counted_and_said_once() {
             .count()
     };
     let late = || queue.counts.late.load(Ordering::Relaxed);
-    // In time: counted as a write, and nothing is said.
+    // A write to the file is counted. This one says nothing of how long it
+    // took: it makes the folder and the file, and on a busy machine that
+    // alone has taken longer than the bound (#2294).
     record(&mut writer.buf, SAVED, |_| {});
-    writer.since = Some(Instant::now());
+    writer.since = None;
     writer.flush();
     assert_eq!((late(), said()), (0, 0));
     assert_eq!(queue.counts.writes.load(Ordering::Relaxed), 1);
+    // In time: counted as a write, and nothing is said. The count is taken
+    // without the disk between the clock's two readings, so the speed of
+    // the machine's disk cannot make this write a late one.
+    record(&mut writer.buf, SAVED, |_| {});
+    writer.since = Some(Instant::now());
+    writer.written();
+    assert_eq!((late(), said()), (0, 0));
+    assert_eq!(queue.counts.writes.load(Ordering::Relaxed), 2);
     // Its oldest change was handed over longer ago than the bound.
     let Some(long_ago) = Instant::now().checked_sub(BOUND * 3) else {
         // A machine that has been up for less than that.

@@ -334,7 +334,8 @@ pub(crate) fn send_entry_to_repeater(app: &mut App, e: &net::HistEntry) {
         ws: None,
     });
     app.repeater.sel = reps.len() - 1;
-    app.tab = Tab::Repeater;
+    drop(reps);
+    app.sent_to_tool(Tab::Repeater);
 }
 
 /// The selected Repeater tab's (request, https, host, port).
@@ -379,7 +380,7 @@ fn request_to_intruder(app: &mut App, req: String, host: &str, port: u16, https:
         .map(|service| service.origin())
         .unwrap_or_default();
     app.intr.keep_other_host_header();
-    app.tab = Tab::Intruder;
+    app.sent_to_tool(Tab::Intruder);
 }
 
 pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
@@ -532,22 +533,22 @@ fn entry_command_now(app: &mut App, e: &net::HistEntry, cmd: &str, tool: &str) {
         "sequencer" => {
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
-            app.tab = Tab::Sequencer;
+            app.sent_to_tool(Tab::Sequencer);
         }
         // The request, as Repeater's "Send to Decoder" sends it.
         "decoder" => {
             app.decoder.input = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
-            app.tab = Tab::Decoder;
+            app.sent_to_tool(Tab::Decoder);
         }
         "cmp_req" => {
             {
                 send_to_comparer(app, e, false);
             }
-            app.tab = Tab::Comparer;
+            app.sent_to_tool(Tab::Comparer);
         }
         "cmp_resp" => {
             send_to_comparer(app, e, true);
-            app.tab = Tab::Comparer;
+            app.sent_to_tool(Tab::Comparer);
         }
         _ => {}
     }

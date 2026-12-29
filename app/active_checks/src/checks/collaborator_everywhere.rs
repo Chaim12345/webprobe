@@ -1,3 +1,4 @@
+use super::point_order::PointChecks;
 use super::*;
 
 // ---------------------------------------------------------------- Collaborator everywhere
@@ -316,7 +317,8 @@ pub fn zibp_zu_value_ok(v: &str) -> bool {
 /// The insertion-point phase: every applicable check in registry order on
 /// every point. Up to `scan_cfg.concurrency` points are audited at once
 /// (AR-05); with 1 they go strictly in order. A point's own checks always
-/// run one after another. No new point is started once the scan is stopped.
+/// run one after another, except those a helper takes ([`PointChecks`]). No
+/// new point is started once the scan is stopped.
 /// Run the point checks over `points`. True when the audit item failed
 /// (`scanner.error_handling`): enough insertion points in a row were cut
 /// short by requests that got no response that the rest were skipped.
@@ -360,14 +362,10 @@ pub fn run_point_checks_counted(
                 in_script_or_attribute: false,
                 slow_pattern: false,
             };
-            // Failed checks in a row on this point. A check failed when
-            // more than half of its own requests got no response.
-            let mut failed_checks = 0u64;
-            let mut point_failed = false;
             // scanner.frequently_occurring_insertion_points: a frequent
             // point whose lightweight audit shows no processing is done.
-            let checks: Vec<_> = (POINT_CHECKS.iter())
-                .filter(|c| check_applies(**c, ip, &config) && cx.runs_check(c.id(), c.issue()))
+            let checks: Vec<_> = (POINT_CHECKS.iter().copied())
+                .filter(|c| check_applies(*c, ip, &config) && cx.runs_check(c.id(), c.issue()))
                 .collect();
             let frequent = (!checks.is_empty() && config.frequent_points.covers(ip))
                 .then(|| FrequentPoint::of(cx, idx, ip, checks.len()));
@@ -389,28 +387,12 @@ pub fn run_point_checks_counted(
                 point: ip.describe_short(false),
                 ..cx.clone()
             };
-            for check in checks.into_iter().filter(|_| !quick_only) {
-                let before = crate::net::scanner_sends();
-                let started = std::time::Instant::now();
-                check.run(&point_cx, &mut st, &mut pt);
-                let after = crate::net::scanner_sends();
-                let (sent, bad) = (after.0 - before.0, after.1 - before.1);
-                crate::net::check_stats::record(&cx.shared, check.id(), sent, started.elapsed());
-                if sent > 0 {
-                    if bad * 2 > sent {
-                        failed_checks += 1;
-                    } else {
-                        failed_checks = 0;
-                    }
-                }
-                if errors.skip_point_after > 0 && failed_checks >= errors.skip_point_after {
-                    point_failed = true;
-                    break;
-                }
-                if pt.slow_pattern {
-                    break;
-                }
+            let run = PointChecks::new(&point_cx, &checks, errors.skip_point_after);
+            if !quick_only {
+                run.audit(&mut st, &mut pt, &item_failed);
             }
+            let failed_checks = run.failed_in_a_row();
+            let point_failed = run.failed();
             if point_failed {
                 cx.shared.event(
                     webprobe_support::diagnostics::Level::Warn,

@@ -970,14 +970,12 @@ impl Run<'_> {
 
     fn scanner(&mut self, shared: &Shared) {
         let ids: Vec<u64> = shared.issues.lock().iter().map(|i| i.id).collect();
+        // Looked up in the traffic once for each host and Host header.
+        let mut services = std::collections::HashMap::new();
         for id in ids {
             // Evidence bodies are shared handles: the clone is cheap.
             let issue = shared.issues.lock().iter().find(|i| i.id == id).cloned();
             if let Some(issue) = issue {
-                let https = issue
-                    .base_url
-                    .as_deref()
-                    .is_none_or(|u| !u.starts_with("http://"));
                 let scope = &self.scope;
                 let base = (issue.base_url.as_deref()).and_then(Address::parse);
                 let below = self
@@ -1027,7 +1025,13 @@ impl Run<'_> {
                     }
                     if let Some((location, excerpt)) = verdict(&self.query.opts, found) {
                         let ev = issue.evidence.get(evidence);
-                        let scheme = if https { "https" } else { "http" };
+                        let request = ev.map_or(&[][..], |ev| &ev.request);
+                        let (port, https) = match &issue.base_url {
+                            Some(_) => evidence_service(shared, &issue, request),
+                            None => *services
+                                .entry((issue.host.clone(), host_header(request)))
+                                .or_insert_with(|| evidence_service(shared, &issue, request)),
+                        };
                         self.emit(SearchHit {
                             source: SearchSource::Scanner,
                             id,
@@ -1035,10 +1039,11 @@ impl Run<'_> {
                             label: issue.name.clone(),
                             path: issue.path.clone(),
                             url: issue.base_url.clone().unwrap_or_else(|| {
-                                format!("{scheme}://{}{}", issue.host, issue.path)
+                                let origin = origin_of(https, &issue.host, port);
+                                format!("{origin}{}", issue.path)
                             }),
                             host: issue.host.clone(),
-                            port: 0,
+                            port,
                             https,
                             method: ev.map(|ev| request_line(&ev.request).0).unwrap_or_default(),
                             status: ev
@@ -1332,6 +1337,10 @@ pub fn evidence_entry(
     })
 }
 
+fn host_header(request: &[u8]) -> Option<String> {
+    webprobe_support::util::get_header(&webprobe_support::util::parse_http(request).headers, "Host")
+}
+
 /// Port and TLS of an issue's request. The issue keeps neither: the port is
 /// that of the request's Host header, and the scheme that of the traffic seen
 /// there.
@@ -1346,10 +1355,7 @@ fn evidence_service(
     if let Some(service) = given {
         return service;
     }
-    let authority = webprobe_support::util::get_header(
-        &webprobe_support::util::parse_http(request).headers,
-        "Host",
-    );
+    let authority = host_header(request);
     // A check may have put another host there.
     let named = authority.and_then(|a| {
         let (host, port) = crate::net::split_h_p(&a, 0);
@@ -1714,6 +1720,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids, [1, 3]);
+    }
+
+    /// An issue keeps its host only: it is listed at the port and the
+    /// scheme its request went to.
+    #[test]
+    fn an_issue_is_listed_at_the_service_it_was_found_on() {
+        let shared = Shared::in_memory();
+        shared.history.push(HistEntry {
+            id: 1,
+            host: "shop.test".into(),
+            port: 9005,
+            path: "/".into(),
+            ..Default::default()
+        });
+        let request = b"GET /a HTTP/1.1\r\nHost: shop.test:9005\r\n\r\n";
+        let issue = |id: u64, evidence: Vec<ScanEvidence>| ScanIssue {
+            id,
+            name: "Weak thing".into(),
+            host: "shop.test".into(),
+            path: "/a".into(),
+            evidence,
+            ..Default::default()
+        };
+        shared.issues.lock().extend([
+            issue(1, vec![ScanEvidence::new(request, None)]),
+            issue(2, Vec::new()),
+            ScanIssue {
+                base_url: Some("https://shop.test:8443/a".into()),
+                ..issue(3, Vec::new())
+            },
+        ]);
+        let (hits, _) = search_all(&shared, &SearchOptions::text("Weak thing")).unwrap();
+        let listed: Vec<_> = (hits.iter())
+            .map(|h| (h.url.as_str(), h.port, h.https))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("http://shop.test:9005/a", 9005, false),
+                ("http://shop.test:9005/a", 9005, false),
+                ("https://shop.test:8443/a", 8443, true),
+            ]
+        );
     }
 
     /// An issue without a base URL does not say which port it was on: one of

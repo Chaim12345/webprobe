@@ -37,12 +37,12 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "graphql_operations",
-            "List the queries, mutations and subscriptions of a GraphQL schema with their arguments and return types, and the cycles among its types (User.posts > Post.author > User), which a query can follow as deep as the server lets it. The schema comes from history_id, schema or path, else from an introspection query sent to url. A schema is an introspection answer (JSON) or a file in the schema definition language (SDL, schema.graphql).",
+            "List the queries, mutations and subscriptions of a GraphQL schema with their arguments and return types, and the cycles among its types (User.posts > Post.author > User), which a query can follow as deep as the server lets it (graphql_build_request builds one with cycle), and points_of_interest: the types, fields and arguments whose names point at credentials, tokens, roles, personal data, files, addresses the server may call, debug switches or deletes, found by name only. The schema comes from history_id, schema or path, else from an introspection query sent to url. A schema is an introspection answer (JSON) or a file in the schema definition language (SDL, schema.graphql).",
             schema_of(source_props(), json!({})),
         ).sends(),
         ToolSpec::new(
             "graphql_build_request",
-            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. With alias_batch, one request with one operation many times. A subscription also comes with the WebSocket messages that start it (graphql-transport-ws and the older graphql-ws) and, as websocket_send, the arguments that make the websocket_send tool open it and collect its events. Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
+            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. With alias_batch, one request with one operation many times. With cycle, one query that follows a cycle of the schema's types round and round. A subscription also comes with the WebSocket messages that start it (graphql-transport-ws and the older graphql-ws) and, as websocket_send, the arguments that make the websocket_send tool open it and collect its events. Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
             schema_of(
                 source_props(),
                 json!({
@@ -60,6 +60,15 @@ pub fn specs() -> Vec<ToolSpec> {
                             "limit": {"type": "integer", "description": "the most copies (default 10, at most 1000); values beyond it are left out and counted"},
                         },
                         "required": ["argument", "values"],
+                    },
+                    "cycle": {
+                        "type": "object",
+                        "description": "build one query that follows a cycle among the schema's types, to see whether the server limits depth: its answer grows with every round. It is built and returned, never sent; it cannot be saved as a scan",
+                        "properties": {
+                            "index": {"type": "integer", "description": "the cycle's place in the cycles list of graphql_operations, from 0"},
+                            "rounds": {"type": "integer", "description": "how often the query goes round (default 5); the nesting is 400 levels at most"},
+                        },
+                        "required": ["index"],
                     },
                 }),
             ),
@@ -148,11 +157,17 @@ fn operations(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
         })
         .collect();
     let cycles = schema.cycles();
+    let (interest, more_interest) = schema.points_of_interest();
     Ok(json!({
         "url": endpoint.map(|e| e.url()),
         "operations": rows,
         "cycles": cycles.found.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "more_cycles": cycles.more,
+        "points_of_interest": interest
+            .iter()
+            .map(|p| json!({"kind": p.category, "place": p.place}))
+            .collect::<Vec<_>>(),
+        "more_points_of_interest": more_interest,
     })
     .to_string())
 }
@@ -233,6 +248,43 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             vec![made.built]
         }
     };
+    // A query that follows a cycle, in place of the operations. Built and
+    // returned, as the batch is.
+    let mut followed = None;
+    let built = match args.get("cycle").filter(|c| !c.is_null()) {
+        None => built,
+        Some(asked) => {
+            if save == Some("scan") {
+                return Err("a cycle query is not scanned: it is returned for you to send".into());
+            }
+            if batch.is_some() {
+                return Err("give alias_batch or cycle, not both".into());
+            }
+            let index = asked
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(
+                    "cycle needs index: its place in the cycles of graphql_operations, from 0",
+                )?;
+            let rounds = asked
+                .get("rounds")
+                .and_then(Value::as_u64)
+                .map_or(graphql::attacks::DEFAULT_ROUNDS, |n| {
+                    usize::try_from(n).unwrap_or(usize::MAX)
+                });
+            let cycles = schema.cycles();
+            let cycle = cycles.found.get(index).ok_or_else(|| {
+                ToolError(format!(
+                    "there is no cycle {index}: graphql_operations lists {}",
+                    cycles.found.len()
+                ))
+            })?;
+            let made = schema.cycle_query(cycle, rounds).map_err(failed)?;
+            followed = Some(json!({"follows": cycle.to_string()}));
+            vec![made]
+        }
+    };
     let requests: Vec<Value> = built
         .iter()
         .take(BUILD_ROWS)
@@ -277,6 +329,9 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     });
     if let Some(batch) = batch {
         out["alias_batch"] = batch;
+    }
+    if let Some(followed) = followed {
+        out["cycle"] = followed;
     }
     match save {
         Some("api_collection") => {
@@ -465,6 +520,63 @@ mod tests {
         assert!(ok, "{listed}");
         assert_eq!(listed["cycles"], json!(["Post.author > User.posts > Post"]));
         assert_eq!(listed["more_cycles"], false);
+        assert_eq!(listed["points_of_interest"], json!([]));
+    }
+
+    /// #1752 (InQL): the names worth a look are listed, and a query that
+    /// follows a cycle is built and returned, not sent and not scanned.
+    #[test]
+    fn a_cycle_query_is_built_and_names_worth_a_look_are_listed() {
+        let shared = Shared::in_memory();
+        let schema = "type Query { me: User } type Mutation { deleteUser(id: ID!): Boolean } type User { apiKey: String posts: [Post] } type Post { author: User }";
+        let (ok, listed) = call(
+            &shared,
+            &[],
+            "graphql_operations",
+            json!({"schema": schema}),
+        );
+        assert!(ok, "{listed}");
+        assert_eq!(
+            listed["points_of_interest"],
+            json!([
+                {"kind": "Deletes and resets", "place": "Mutation.deleteUser"},
+                {"kind": "Tokens and keys", "place": "User.apiKey"},
+            ])
+        );
+        assert_eq!(listed["more_points_of_interest"], false);
+        let ask = |extra: Value| {
+            let mut args = json!({"schema": schema, "url": "https://api.test/graphql"});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(&shared, &[], "graphql_build_request", args)
+        };
+        let (ok, built) = ask(json!({"cycle": {"index": 0, "rounds": 2}}));
+        assert!(ok, "{built}");
+        assert_eq!(built["built"], 1);
+        assert_eq!(
+            built["cycle"],
+            json!({"follows": "Post.author > User.posts > Post"})
+        );
+        let query = built["requests"][0]["query"].as_str().unwrap();
+        assert_eq!(
+            query.split_whitespace().collect::<Vec<_>>().join(" "),
+            "query User_cycle { me { posts { author { posts { author { __typename } } } } } }"
+        );
+        // Nothing was sent or queued.
+        assert!(shared.history.is_empty());
+        assert!(built.get("task_id").is_none());
+        for (bad, why) in [
+            (json!({"cycle": {"index": 3}}), "there is no cycle 3"),
+            (json!({"cycle": {}}), "cycle needs index"),
+            (
+                json!({"cycle": {"index": 0}, "save": "scan"}),
+                "not scanned",
+            ),
+        ] {
+            let (ok, refused) = ask(bad);
+            assert!(!ok && refused.to_string().contains(why), "{refused}");
+        }
     }
 
     /// #1752: a subscription comes with arguments for `websocket_send`,

@@ -26,6 +26,9 @@ pub struct ShellState {
     pub onboarding_hidden: bool,
     /// The user's order of the top-level tool tabs (drag to reorder).
     pub tab_order: crate::tab_order::TabOrder,
+    /// Tools that were sent something and not looked at since: their tabs
+    /// are marked.
+    pub arrivals: Vec<crate::nav::Tab>,
     /// The Event log window: open flag and its table.
     pub event_log_open: bool,
     pub event_log: crate::event_log_view::EventLogView,
@@ -64,6 +67,7 @@ impl Default for ShellState {
             settings_help: ui::SettingsPane::Appearance,
             onboarding_hidden: false,
             tab_order: crate::tab_order::TabOrder::load(&ui::tab_names()),
+            arrivals: Vec::new(),
             event_log_open: false,
             event_log: crate::event_log_view::EventLogView::default(),
             port_txt: String::new(),
@@ -72,6 +76,18 @@ impl Default for ShellState {
             settings_load: Default::default(),
             restart: None,
             scope_had_entry: None,
+        }
+    }
+}
+
+impl App {
+    /// Something was sent to the tool at `tab`. As in Burp its tab is marked
+    /// and the user goes on where they are; a setting opens the tool instead.
+    pub(crate) fn sent_to_tool(&mut self, tab: crate::nav::Tab) {
+        if crate::ui_prefs::with(|p| p.open_tool_on_send) {
+            self.tab = tab;
+        } else if self.tab != tab && !self.shell.arrivals.contains(&tab) {
+            self.shell.arrivals.push(tab);
         }
     }
 }
