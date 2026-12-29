@@ -4967,6 +4967,59 @@ fn stage_a4_finds_the_stored_g11_families() {
     }
 }
 
+/// #1459: a page that lists every stored value inside one `<style>` element.
+/// A stored breakout ends that element for all values behind it, so the check
+/// of the style position has to look before the script injection check does.
+#[test]
+fn a_stored_breakout_does_not_hide_the_style_position() {
+    let log = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = super::tests::lab_serve(listener, move |method, _, raw| {
+        let mut log = log.lock();
+        let body = if method == "POST" {
+            let sent = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            let value = sent.strip_prefix("c=").unwrap_or("");
+            log.push(webprobe_support::util::url_decode(value));
+            "saved".to_string()
+        } else {
+            let rules: Vec<String> = log.iter().map(|c| format!("p{{color:{c};}}")).collect();
+            format!(
+                "<html><head><style>{}</style></head></html>",
+                rules.concat()
+            )
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let shared = Shared::new();
+    let item = |method: &str, path: &str, body: &str| {
+        let entry = guestbook_entry(port, method, path, body);
+        webprobe_stored::stored::Item {
+            req: String::from_utf8_lossy(&entry.req_raw).into_owned(),
+            entry,
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+        }
+    };
+    let pair = webprobe_stored::stored::Pair {
+        item: item("POST", "/theme", "c=red"),
+        point: InsertionPoint::new(IpKind::Body, "c", "red"),
+        retrieval: item("GET", "/page", ""),
+        injection: (vec![], None),
+        influence: false,
+    };
+    let cx = checks::PairCtx::new(shared.clone(), pair);
+    for check in checks::STORED_CHECKS {
+        check.run(&cx);
+    }
+    for name in ["CSS injection (stored)", "Cross-site scripting (stored)"] {
+        assert_eq!(issues_named(&shared, name).len(), 1, "{name}");
+    }
+}
+
 /// Stage A4's stored open redirection: input stored by POST /comment
 /// becomes the Location of GET /go. A retrieval page that only shows the
 /// input (GET /list) is not a redirect.
@@ -5187,12 +5240,17 @@ fn stored_g11_skips_unsafe_retrieval_and_stops_after_first_family_hit() {
         injection: (vec![], None),
         influence: false,
     };
-    // The four G.11 families follow stored XSS in the registry.
-    let g11 = || checks::STORED_CHECKS.iter().skip(1).take(4);
+    // Stored XSS has its own rule for the retrieval request.
+    let others = || {
+        let checks = checks::STORED_CHECKS.iter();
+        checks.filter(|c| c.id() != "active.xss-stored")
+    };
+    // The four G.11 families are the first of them.
+    let g11 = || others().take(4);
     assert!(g11().all(|c| c.id() != "active.open-redirection-stored"));
     for method in ["POST", "PUT", "DELETE"] {
         let cx = checks::PairCtx::new(shared.clone(), pair(method));
-        for check in checks::STORED_CHECKS.iter().skip(1) {
+        for check in others() {
             check.run(&cx);
         }
         assert_eq!(

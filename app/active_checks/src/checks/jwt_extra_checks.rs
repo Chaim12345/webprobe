@@ -7,7 +7,9 @@
 //! reads, or one whose absence it answers the same way, grants nothing.
 //!
 //! 1. JWT credential insufficiently protected: the credential travels in
-//!    the URL, or in a cookie the response sets without HttpOnly.
+//!    the URL, or in a cookie set without HttpOnly. The answer that set the
+//!    cookie is looked for in the host's traffic when this one does not set
+//!    it: an application sets its session once, at the login (#1459).
 //! 2. JWT signature truncated at null byte: the signature followed by
 //!    `%00` and junk is accepted while the same junk without `%00` is
 //!    refused, so the verifier stops reading at the NUL.
@@ -153,16 +155,33 @@ impl RequestCheck for JwtHandling {
         }
         let place = jwt_place(&cx.req, &tok);
         let mut issues = Vec::new();
+        let mut set_at = None;
         let exposed = match place {
             JwtPlace::Url => Some("in the URL, where browsers, proxies and server logs keep it and the Referer header sends it to other sites".to_string()),
             JwtPlace::Cookie => cookie_name(&cx.req, &tok).and_then(|name| {
-                let sc = set_cookie_for(base, &name)?;
-                let lower = sc.to_ascii_lowercase();
-                (!lower.contains("httponly")).then(|| {
+                let (line, setter) = match set_cookie_for(base, &name) {
+                    Some(line) => (line, "the response"),
+                    None => {
+                        let earlier = token_cookie_set_earlier(cx, &name, &tok)?;
+                        let line = earlier.line.clone();
+                        set_at = Some(earlier);
+                        (line, "an earlier response of this site")
+                    }
+                };
+                let has = |flag: &str| {
+                    let mut attributes = line.split(';').skip(1);
+                    attributes.any(|a| a.trim().eq_ignore_ascii_case(flag))
+                };
+                // Every page takes the cookie of the login: one issue is enough.
+                let first = || {
+                    let mark = format!("jwt-cookie|{}:{}|{name}", cx.host, cx.port);
+                    set_at.is_none() || cx.state().openapi_hosts.lock().insert(mark)
+                };
+                (!has("HttpOnly") && first()).then(|| {
                     format!(
-                        "in the cookie <b>{}</b>, which the response sets without the HttpOnly flag{}, so any script on the site can read it",
+                        "in the cookie <b>{}</b>, which {setter} sets without the HttpOnly flag{}, so any script on the site can read it",
                         util::html_encode(&name),
-                        if lower.contains("secure") { "" } else { " or the Secure flag" }
+                        if has("Secure") { "" } else { " or the Secure flag" }
                     )
                 })
             }),
@@ -178,7 +197,11 @@ impl RequestCheck for JwtHandling {
                 ),
             );
             i.confidence = "Firm".into();
-            issues.push(i.with_evidence(vec![ScanEvidence::new(cx.req.as_bytes(), Some(base))]));
+            let mut evidence = vec![ScanEvidence::new(cx.req.as_bytes(), Some(base))];
+            if let Some(at) = &set_at {
+                evidence.push(ScanEvidence::new(&at.request, Some(&at.response_head)));
+            }
+            issues.push(i.with_evidence(evidence));
         }
         let nul = format!("{tok}%00wpjunk");
         let junk = format!("{tok}wpjunk");
@@ -234,5 +257,85 @@ mod tests {
             assert_eq!(bad.len(), signature.len());
             assert_eq!(differs, [signature.len() / 2], "{changed}");
         }
+    }
+
+    const HTTP_ONLY: &str = "; Path=/; Secure; HttpOnly";
+    const OPEN: &str = "; Path=/; Secure";
+
+    /// The issues for `GET /me` with [`T`] in the cookie `session`, on a site
+    /// whose earlier answers set the cookies `set`. The check runs on `pages`
+    /// pages in turn.
+    fn audit(set: &[String], pages: usize) -> Vec<crate::scan::ScanIssue> {
+        let good = format!("session={T}");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |_, _, raw| {
+            let signed_in = (raw.lines())
+                .filter_map(|l| l.strip_prefix("Cookie: "))
+                .any(|c| c.trim() == good);
+            let (status, body) = match signed_in {
+                true => ("200 OK", "Welcome, alice"),
+                false => ("401 Unauthorized", "sign in first"),
+            };
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        let extra = &shared.scan_cfg.extra_checks;
+        extra.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+        for (i, cookie) in set.iter().enumerate() {
+            let answer = format!("HTTP/1.1 200 OK\r\nSet-Cookie: {cookie}\r\n\r\nsigned in");
+            shared.history.push(crate::net::HistEntry {
+                id: i as u64 + 1,
+                req_raw: b"POST /login HTTP/1.1\r\nHost: t\r\n\r\n".to_vec().into(),
+                resp_raw: Some(answer.into_bytes().into()),
+                ..cx.entry.clone()
+            });
+        }
+        cx.req = format!("GET /me HTTP/1.1\r\nHost: t\r\nCookie: session={T}\r\n\r\n");
+        std::sync::Arc::make_mut(&mut cx.baseline).resp = Some(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\nWelcome, alice"
+                .to_vec()
+                .into(),
+        );
+        for _ in 0..pages {
+            JwtHandling.run(&cx);
+        }
+        let mut found = shared.issues.lock().clone();
+        found.retain(|i| i.name == JWT_EXPOSED_ISSUE);
+        found
+    }
+
+    /// #1459: a site sets its session cookie at the login, and every other
+    /// page only reads it.
+    #[test]
+    fn the_cookie_of_an_earlier_login_is_judged() {
+        let set = |token: &str, flags: &str| format!("session={token}{flags}");
+        let found = audit(&[set(T, OPEN)], 2);
+        assert_eq!(found.len(), 1, "one issue for the cookie, not one a page");
+        assert!(
+            found[0]
+                .detail
+                .contains("an earlier response of this site sets")
+        );
+        assert!(
+            !found[0].detail.contains("Secure flag"),
+            "{}",
+            found[0].detail
+        );
+        assert!(audit(&[set(T, HTTP_ONLY)], 1).is_empty());
+        assert!(audit(&[], 1).is_empty());
+        assert!(audit(&[format!("other={T}{OPEN}")], 1).is_empty());
+        // Another login gave another token: this one's own answer counts.
+        let other = T.replace("dKYq", "eKYq");
+        assert!(audit(&[set(T, HTTP_ONLY), set(&other, OPEN)], 1).is_empty());
+        assert_eq!(audit(&[set(T, OPEN), set(&other, HTTP_ONLY)], 1).len(), 1);
+        // This token's answer was not seen: the newest login speaks for it.
+        assert_eq!(audit(&[set(&other, OPEN)], 1).len(), 1);
+        assert!(audit(&[set(&other, HTTP_ONLY)], 1).is_empty());
+        // A word that only looks like the flag.
+        assert_eq!(audit(&[set(T, "; Path=/httponly")], 1).len(), 1);
     }
 }

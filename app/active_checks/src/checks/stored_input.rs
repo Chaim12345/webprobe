@@ -449,14 +449,17 @@ impl StoredCheck for StaticJsStored {
     }
 }
 
-/// Stage A4 checks, in run order.
+/// Stage A4 checks, in run order. What a check stores stays in the page, so
+/// those whose probes are plain words and addresses come before those that
+/// break out of their place: behind a stored `</style>`, the words of a list
+/// inside one `<style>` are no longer style (#1459).
 pub static STORED_CHECKS: &[&dyn StoredCheck] = &[
-    &StoredXss,
     &LinkManipulationStored,
     &CssInjectionStored,
     &HppStored,
     &FormActionHijackingStored,
     &OpenRedirectionStored,
+    &StoredXss,
     &SqlInjectionSecondOrder,
     &SuspiciousInputTransformationStored,
     &StaticJsStored,
