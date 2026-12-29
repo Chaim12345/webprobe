@@ -1775,6 +1775,9 @@ pub struct Received {
     ann: Option<webprobe_support::ext::Annotations>,
     /// The request as it came, when a handler changed it.
     before: Option<Vec<u8>>,
+    /// Match and replace has run: before interception, so that the user sees
+    /// what it made of the request and has the last word (#2360).
+    ruled: bool,
     /// Where it goes: what the client asked for ([`Origin`]), or the user
     /// with "Edit target". Another Host header does not move it, whoever
     /// writes it (#2358).
@@ -1788,6 +1791,7 @@ impl Received {
         Received {
             ann: None,
             before: None,
+            ruled: false,
             own,
             dropped: false,
         }
@@ -1795,19 +1799,30 @@ impl Received {
 }
 
 /// A client's request up to the user's verdict: Burp's edits of incoming
-/// requests, the extensions' "received" handlers, then interception, which
-/// follows what they decided. None for the request: the user dropped it.
+/// requests, match and replace, the extensions' "received" handlers, then
+/// interception, which follows what they decided. None for the request: the
+/// user dropped it.
 fn receive_request<S: ProxyIo>(
     shared: &Shared,
     stream: &S,
     req: Vec<u8>,
     origin: Origin<'_>,
 ) -> (Option<Vec<u8>>, ReqState, Received) {
-    let mut req = super::incoming_request(shared, req);
-    let own = origin.target(&util::parse_http(&req));
+    let arrived = super::incoming_request(shared, req);
+    let own = origin.target(&util::parse_http(&arrived));
     let service = webprobe_support::ext::HttpService::new(&own.0, own.1, origin.https);
+    let mut req = if is_own_page(shared, stream, &own.0, own.1) {
+        arrived.clone()
+    } else {
+        request_rules_applied(shared, &own.0, own.1, origin.https, &arrived)
+    };
+    let changed = req != arrived;
     let mut received =
         extensions_receive(shared, stream, &service, &mut req).unwrap_or_else(|| Received::to(own));
+    received.ruled = true;
+    if changed {
+        received.before = Some(arrived);
+    }
     if received.dropped {
         return (Some(req), ReqState::default(), received);
     }
@@ -1828,6 +1843,14 @@ fn receive_request<S: ProxyIo>(
     (req, state, received)
 }
 
+/// Whether the proxy answers a request for this host itself.
+fn is_own_page<S: ProxyIo>(shared: &Shared, stream: &S, host: &str, port: u16) -> bool {
+    ["webprobe", "burpsuite"]
+        .iter()
+        .any(|own| host.eq_ignore_ascii_case(own))
+        || leads_here(shared, stream, host, port)
+}
+
 /// Run the "received" proxy handlers. None when no extension is on, and for
 /// what they do not see here: the proxy's own pages, and a WebSocket upgrade,
 /// whose handlers run with the handshake.
@@ -1844,10 +1867,7 @@ fn extensions_receive<S: ProxyIo>(
     let parts = util::parse_http(req);
     let upgrade = util::get_header(&parts.headers, "Upgrade");
     if upgrade.is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
-        || ["webprobe", "burpsuite"]
-            .iter()
-            .any(|own| host.eq_ignore_ascii_case(own))
-        || leads_here(shared, stream, host, port)
+        || is_own_page(shared, stream, host, port)
     {
         return None;
     }
@@ -1859,6 +1879,7 @@ fn extensions_receive<S: ProxyIo>(
     Some(Received {
         ann: Some(ann),
         before: (before != *req).then_some(before),
+        ruled: false,
         own: (host.clone(), port),
         dropped: !passed,
     })
@@ -1908,9 +1929,9 @@ pub(super) fn deliver<S: ProxyIo>(
     received: Option<Received>,
     mut upload: Option<&mut super::large_body::Upload>,
 ) -> bool {
-    let (received_ann, before, own, dropped) = match received {
-        Some(r) => (r.ann, r.before, Some(r.own), r.dropped),
-        None => (None, None, None, false),
+    let (received_ann, before, own, dropped, ruled) = match received {
+        Some(r) => (r.ann, r.before, Some(r.own), r.dropped, r.ruled),
+        None => (None, None, None, false, false),
     };
     // The request as it came, for history's original.
     let arrived: &[u8] = before.as_deref().unwrap_or(&req);
@@ -1988,8 +2009,11 @@ pub(super) fn deliver<S: ProxyIo>(
     let repeated = apply_repeat_session(shared, &req, &host, port, use_tls);
     let parts = repeated.as_deref().map_or(parts, util::parse_http);
     let req_in: &[u8] = repeated.as_deref().unwrap_or(&req);
-    // Session rules run before match-and-replace, matching Burp's handling chain.
-    // Neither sees a request an extension dropped on arrival.
+    // Match and replace ran before interception (`receive_request`, #2360),
+    // except for a stored request that has just taken the browser's place and
+    // one whose body is still on its way. Session rules come after it, and
+    // neither sees a request an extension dropped on arrival.
+    let ruled = ruled && repeated.is_none();
     let session = if dropped {
         Ok(req_in.to_vec())
     } else {
@@ -2007,7 +2031,7 @@ pub(super) fn deliver<S: ProxyIo>(
     // #939: with "Only apply to in-scope items", out-of-scope traffic
     // passes both rule lists untouched.
     let mr_on = !dropped && mr_applies(shared, &host, port, use_tls, &req_session);
-    let mut req_out = if dropped {
+    let mut req_out = if dropped || ruled {
         req_session.clone()
     } else {
         request_rules_applied(shared, &host, port, use_tls, &req_session)

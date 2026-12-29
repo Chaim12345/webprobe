@@ -5587,6 +5587,41 @@ fn a_host_header_edited_in_interception_does_not_move_the_request() {
     );
 }
 
+/// #2360: the user sees what match and replace made of the request, and a
+/// rule does not undo the edit. History keeps the request as it came.
+#[test]
+fn match_and_replace_runs_before_interception() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let mut rule = MrRule::new(MrScope::RequestHeader);
+    rule.enabled = true;
+    (rule.match_, rule.replacement) = ("Host: first.invalid".into(), "Host: ruled.invalid".into());
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    let (port, served) = says_its_host();
+    let request = format!(
+        "GET http://127.0.0.1:{port}/a HTTP/1.1\r\nHost: first.invalid\r\nConnection: close\r\n\r\n"
+    );
+    let answer = one_exchange(&shared, &request, || {
+        when_held(&shared, |item| {
+            assert!(
+                item.edited.contains("Host: ruled.invalid"),
+                "{}",
+                item.edited
+            );
+            let text = item.edited.replace("ruled.invalid", "first.invalid");
+            item.set_text(text);
+        });
+    });
+    assert!(answer.ends_with("saw first.invalid"), "{answer}");
+    served.join().unwrap();
+    let history = shared.history.snapshot();
+    let original = history[0].orig_req.as_ref().map(|b| b.to_vec());
+    // What went out is what came: there is no other original to show.
+    assert!(original.is_none(), "{original:?}");
+    assert!(history[0].edited);
+}
+
 /// "Edit target" moves the request and leaves its bytes alone.
 #[test]
 fn a_held_request_goes_to_the_target_the_user_gives_it() {

@@ -1089,7 +1089,8 @@ pub fn handle_websocket<C: ProxyIo>(
     };
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(&shared, &host, port, false, &req_session);
-    let mut req_out = request_rules_applied(&shared, &host, port, false, &req_session);
+    // They ran on the request before interception (`receive_request`).
+    let mut req_out = req_session;
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
@@ -1468,7 +1469,8 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     };
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(shared, &host, port, true, &req_session);
-    let mut req_out = request_rules_applied(shared, &host, port, true, &req_session);
+    // They ran on the request before interception (`receive_request`).
+    let mut req_out = req_session;
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
