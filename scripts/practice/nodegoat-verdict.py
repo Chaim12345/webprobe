@@ -5,6 +5,7 @@ Prints a Markdown summary. Exit: 0 the required flaws are reported, 1 they are
 not, 2 the run does not count (the target died or there is no report).
 """
 import collections
+import json
 import pathlib
 import re
 import sys
@@ -46,6 +47,22 @@ def issues(report):
     return out
 
 
+def times(directory):
+    """Lines on where the time went, from the scan's own statistics."""
+    try:
+        stats = json.loads((directory / "stats.json").read_text())
+    except (OSError, ValueError):
+        return []
+    parts = ", ".join(f"{p['phase']} {p['millis'] / 1000:.0f} s" for p in stats.get("phases", []))
+    out = [f"- Phases: {parts}"] if parts else []
+    first = [
+        f"{kind} {millis / 1000:.0f} s"
+        for kind in ("passive", "active")
+        if (millis := stats.get(f"first_{kind}_millis")) is not None
+    ]
+    return out + ([f"- First finding after: {', '.join(first)}"] if first else [])
+
+
 def judge(directory):
     directory = pathlib.Path(directory)
     app, scan = read(directory / "app.log"), read(directory / "scan.log")
@@ -85,6 +102,7 @@ def judge(directory):
         f"- Scanner exit {rc} after {seconds} s" + (" (time limit)" if rc == "124" else ""),
         f"- Browser crawl: {'started' if 'crawl.browser.started' in scan else 'did not start'}",
         f"- Scanner memory, highest sample: {max(peak) // 1024 if peak else '?'} MiB",
+        *times(directory),
         "",
         "| Flaw | | Reported |",
         "|---|---|---|",

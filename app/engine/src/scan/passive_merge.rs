@@ -153,6 +153,7 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     crate::scan::audit_log_note_deleted(shared, &folded);
     crate::scan::audit_log_note_evidence(shared, &grown);
     if incoming > 0 {
+        crate::net::check_stats::found(shared, false);
         shared.event(
             webprobe_support::diagnostics::Level::Info,
             "scan.issues.merged",
