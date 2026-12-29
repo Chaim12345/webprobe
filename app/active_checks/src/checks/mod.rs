@@ -143,6 +143,8 @@ mod extra_control_tests;
 #[cfg(test)]
 mod false_alarm_tests;
 #[cfg(test)]
+mod follow_up_tests;
+#[cfg(test)]
 mod from_engine;
 #[cfg(test)]
 mod graphql_tests;

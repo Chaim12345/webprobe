@@ -2535,6 +2535,18 @@ fn audit_items(
     let stopped_item = |id| {
         records.update(id, |r| r.active = Some(super::audit_record::Phase::Stopped));
     };
+    // Until the active audit of an item is over. start_active_scan claims the
+    // scanner before it returns.
+    let wait_at_pace = |e: &HistEntry| {
+        while !shared
+            .scan
+            .wait_idle(Some(super::target_health::LOOK_EVERY))
+        {
+            if !shared.scan.held() {
+                health.keep_pace(shared, e);
+            }
+        }
+    };
     // One item's passive and active audit; false when the run was stopped
     // or is out of time.
     let audit_one = |(e, attacked): (HistEntry, bool)| -> bool {
@@ -2594,15 +2606,7 @@ fn audit_items(
         let known = shared.issues.lock().len();
         let errors = shared.scan.run().errors.load(Ordering::SeqCst);
         start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
-        // start_active_scan claims the scanner before it returns.
-        while !shared
-            .scan
-            .wait_idle(Some(super::target_health::LOOK_EVERY))
-        {
-            if !shared.scan.held() {
-                health.keep_pace(shared, &again);
-            }
-        }
+        wait_at_pace(&again);
         let run = shared.scan.run();
         if run.item_failed.load(Ordering::SeqCst) || run.errors.load(Ordering::SeqCst) > errors {
             match health.check(shared, &again) {
@@ -2650,79 +2654,12 @@ fn audit_items(
         crate::tasks::audit_item_done(shared, task);
         true
     };
-    let workers = parallel_items(shared, queue.lock().len());
-    if workers <= 1 {
-        loop {
-            let Some(e) = queue.lock().take() else {
-                break;
-            };
-            if !audit_one(e) {
-                let left = queue.lock().drain();
-                let left = left.into_iter().chain(stepwise.into_iter().map(|(e, _)| e));
-                report_unaudited(shared, left, collect_gen);
-                return false;
-            }
-        }
-    } else {
-        // Several items at once, each worker in a run of its own (its own
-        // busy flag, progress and failure flag) that shares the batch's
-        // stop token and stored-input store. The scan request pool still
-        // caps the requests in flight across all of them.
-        let parent = shared.scan.run();
-        let context = crate::net::SendContext::capture();
-        let cut_short = std::sync::atomic::AtomicBool::new(false);
-        // The workers' runs count their own item's requests; the batch's run
-        // shows items done out of items, so its task card still moves.
-        let items = queue.lock().len();
-        parent.set_progress(Counting::Items, 0, items);
-        let permits = crate::resource_pool::scan_permits(shared);
-        // One at a time asks for room, so each sees what the last one added.
-        let asking = webprobe_support::sync::Mutex::new(());
-        let over = || {
-            parent.stop.load(Ordering::SeqCst)
-                || cut_short.load(Ordering::SeqCst)
-                || queue.lock().is_empty()
-        };
-        let next = |spare: bool| {
-            let _asking = spare.then(|| asking.lock());
-            if spare && !permits.wait_for_room(shared, over) {
-                return None;
-            }
-            queue.lock().take()
-        };
-        std::thread::scope(|scope| {
-            for worker in 0..MOST_ITEMS.min(items) {
-                let next = &next;
-                let (parent, context, audit_one, cut_short) =
-                    (&parent, &context, &audit_one, &cut_short);
-                scope.spawn(move || {
-                    let _worker = webprobe_support::util::enter_worker("scan-items");
-                    let _context = context.install();
-                    let child = parent.child();
-                    let _run = crate::net::enter_task_run(Arc::clone(&child));
-                    loop {
-                        let Some(e) = next(worker >= workers) else {
-                            break;
-                        };
-                        let ok = audit_one(e);
-                        parent.done.fetch_add(1, Ordering::SeqCst);
-                        parent
-                            .errors
-                            .fetch_add(child.errors.swap(0, Ordering::SeqCst), Ordering::SeqCst);
-                        if !ok {
-                            cut_short.store(true, Ordering::SeqCst);
-                            break;
-                        }
-                    }
-                });
-            }
-        });
-        if cut_short.load(Ordering::SeqCst) {
-            let left = queue.lock().drain();
-            let left = left.into_iter().chain(stepwise.into_iter().map(|(e, _)| e));
-            report_unaudited(shared, left, collect_gen);
-            return false;
-        }
+    let left = || queue.lock().len();
+    if !audit_side_by_side(shared, left, || queue.lock().take(), audit_one) {
+        let left = queue.lock().drain();
+        let left = left.into_iter().chain(stepwise.into_iter().map(|(e, _)| e));
+        report_unaudited(shared, left, collect_gen);
+        return false;
     }
     let path_of = |e: &HistEntry| {
         let steps = steps.get(&e.id).cloned()?;
@@ -2736,11 +2673,40 @@ fn audit_items(
             return false;
         }
     }
-    let mut outcomes = outcomes.into_inner();
+    // One failed item's active audit again; false when the run was stopped or
+    // is out of time.
+    let retry_one = |e: HistEntry| -> bool {
+        if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
+            return false;
+        }
+        if health.is_down(&e) || watch.refuses(shared, &e) {
+            stopped_item(e.id);
+            return true;
+        }
+        let mut e = e;
+        let _path = path_of(&e);
+        let _tokens = crate::form_tokens::learn(shared, &mut e);
+        let again = e.clone();
+        // Several at once can be more than a server that failed before can do.
+        health.keep_pace(shared, &again);
+        crate::tasks::ItemErrors::begin(shared);
+        let oob = pooled_oob(shared, &e.req_raw);
+        let smtp = pooled_smtp(shared, &e.req_raw);
+        let errors = shared.scan.run().errors.load(Ordering::SeqCst);
+        start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
+        wait_at_pace(&again);
+        if shared.scan.run().errors.load(Ordering::SeqCst) > errors {
+            health.check(shared, &again);
+        }
+        watch.check(shared, &again);
+        outcomes.lock().record_retry(shared, &again);
+        true
+    };
     // scanner.error_handling.number_of_follow_up_passes: the failed items'
     // active audit again, once the others are done.
-    for _ in 0..outcomes.follow_up_passes(shared) {
-        let retry = outcomes.take_for_retry(shared);
+    let passes = outcomes.lock().follow_up_passes(shared);
+    for _ in 0..passes {
+        let retry = outcomes.lock().take_for_retry(shared);
         if retry.is_empty() {
             break;
         }
@@ -2750,32 +2716,85 @@ fn audit_items(
             "Scanner: follow-up pass over failed audit items",
             &[Field::Count("items", retry.len() as u64)],
         );
-        for e in retry {
-            if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
-                return false;
-            }
-            if health.is_down(&e) || watch.refuses(shared, &e) {
-                stopped_item(e.id);
-                continue;
-            }
-            let mut e = e;
-            let _path = path_of(&e);
-            let _tokens = crate::form_tokens::learn(shared, &mut e);
-            let again = e.clone();
-            crate::tasks::ItemErrors::begin(shared);
-            let oob = pooled_oob(shared, &e.req_raw);
-            let smtp = pooled_smtp(shared, &e.req_raw);
-            let errors = shared.scan.run().errors.load(Ordering::SeqCst);
-            start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
-            shared.scan.wait_idle(None);
-            if shared.scan.run().errors.load(Ordering::SeqCst) > errors {
-                health.check(shared, &again);
-            }
-            watch.check(shared, &again);
-            outcomes.record_retry(shared, &again);
+        // As above: those with a form before them come last, one at a time.
+        let (stepwise, others): (Vec<_>, Vec<_>) =
+            (retry.into_iter()).partition(|e| steps.contains_key(&e.id));
+        let others = webprobe_support::sync::Mutex::new(others.into_iter());
+        let left = || others.lock().len();
+        if !audit_side_by_side(shared, left, || others.lock().next(), retry_one)
+            || !stepwise.into_iter().all(retry_one)
+        {
+            return false;
         }
     }
     true
+}
+
+/// Give each item that `take` hands out to `audit`, several at once where
+/// [`parallel_items`] allows it. `left` says how many are still to be taken.
+/// False as soon as `audit` says so; what is left then stays with the caller.
+fn audit_side_by_side<T>(
+    shared: &Arc<Shared>,
+    left: impl Fn() -> usize + Sync,
+    take: impl Fn() -> Option<T> + Sync,
+    audit: impl Fn(T) -> bool + Sync,
+) -> bool {
+    let items = left();
+    let workers = parallel_items(shared, items);
+    if workers <= 1 {
+        while let Some(e) = take() {
+            if !audit(e) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Several items at once, each worker in a run of its own (its own
+    // busy flag, progress and failure flag) that shares the batch's
+    // stop token and stored-input store. The scan request pool still
+    // caps the requests in flight across all of them.
+    let parent = shared.scan.run();
+    let context = crate::net::SendContext::capture();
+    let cut_short = std::sync::atomic::AtomicBool::new(false);
+    // The workers' runs count their own item's requests; the batch's run
+    // shows items done out of items, so its task card still moves.
+    parent.set_progress(Counting::Items, 0, items);
+    let permits = crate::resource_pool::scan_permits(shared);
+    // One at a time asks for room, so each sees what the last one added.
+    let asking = webprobe_support::sync::Mutex::new(());
+    let over =
+        || parent.stop.load(Ordering::SeqCst) || cut_short.load(Ordering::SeqCst) || left() == 0;
+    let next = |spare: bool| {
+        let _asking = spare.then(|| asking.lock());
+        if spare && !permits.wait_for_room(shared, over) {
+            return None;
+        }
+        take()
+    };
+    std::thread::scope(|scope| {
+        for worker in 0..MOST_ITEMS.min(items) {
+            let (next, audit) = (&next, &audit);
+            let (parent, context, cut_short) = (&parent, &context, &cut_short);
+            scope.spawn(move || {
+                let _worker = webprobe_support::util::enter_worker("scan-items");
+                let _context = context.install();
+                let child = parent.child();
+                let _run = crate::net::enter_task_run(Arc::clone(&child));
+                while let Some(e) = next(worker >= workers) {
+                    let ok = audit(e);
+                    parent.done.fetch_add(1, Ordering::SeqCst);
+                    parent
+                        .errors
+                        .fetch_add(child.errors.swap(0, Ordering::SeqCst), Ordering::SeqCst);
+                    if !ok {
+                        cut_short.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    !cut_short.load(Ordering::SeqCst)
 }
 
 /// Audit requests given whole ("scan --request FILE"): each is sent once
