@@ -1434,6 +1434,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
         stored_report: false,
         http2_enabled: true,
         collect_gen: 0,
+        binary: Vec::new(),
         point: String::new(),
     };
     let url = format!("http://127.0.0.1:{port}/cached");

@@ -81,7 +81,59 @@ pub enum IpKind {
 
 /// The extension's side of an [`IpKind::Extension`] point.
 #[derive(Clone)]
-pub struct ExtensionPoint(pub std::sync::Arc<dyn BuildsPoint>);
+pub struct ExtensionPoint(
+    pub std::sync::Arc<dyn BuildsPoint>,
+    /// The point's requests that are not text.
+    pub std::sync::Arc<BinaryBuilds>,
+);
+
+impl ExtensionPoint {
+    pub fn new(builder: std::sync::Arc<dyn BuildsPoint>) -> Self {
+        ExtensionPoint(builder, Default::default())
+    }
+
+    /// The request with `payload` at the point as text, which the checks
+    /// work on. The bytes of one that is not text are kept beside it.
+    pub fn build_text(&self, payload: &[u8]) -> Option<String> {
+        match String::from_utf8(self.0.build(payload)?) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                let raw = e.into_bytes();
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                self.1.keep(text.clone(), raw);
+                Some(text)
+            }
+        }
+    }
+}
+
+/// The latest requests of a point whose bytes are not text, by the text the
+/// checks have of them: the scan sends the bytes in the text's place. Of two
+/// with the same text the later one counts.
+#[derive(Default)]
+pub struct BinaryBuilds(crate::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>>);
+
+impl BinaryBuilds {
+    /// More than the requests of one check that are under way together.
+    const KEPT: usize = 64;
+
+    fn keep(&self, text: String, raw: Vec<u8>) {
+        let mut kept = self.0.lock();
+        kept.retain(|(t, _)| *t != text);
+        if kept.len() == Self::KEPT {
+            kept.pop_front();
+        }
+        kept.push_back((text, raw));
+    }
+
+    /// The bytes of the request whose text is `text`.
+    pub fn raw_of(&self, text: &[u8]) -> Option<Vec<u8>> {
+        let kept = self.0.lock();
+        (kept.iter().rev())
+            .find(|(t, _)| t.as_bytes() == text)
+            .map(|(_, raw)| raw.clone())
+    }
+}
 
 /// Builds the request of an extension's insertion point.
 pub trait BuildsPoint: Send + Sync {

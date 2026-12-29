@@ -92,6 +92,8 @@ pub struct ScanCtx {
     /// `mk_point`, the time-based injection checks among them, left it
     /// empty, so a point that raised one of their issues counted as clean).
     pub point: String,
+    /// The bytes of the requests at extensions' points that are not text.
+    pub binary: Vec<Arc<webprobe_support::insertion::BinaryBuilds>>,
 }
 
 /// How often a request that was answered with 429 is sent again.
@@ -149,6 +151,7 @@ impl ScanCtx {
             host_scope,
             collect_gen,
             point: String::new(),
+            binary: Vec::new(),
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
         // slow or dead target used to freeze the window for the full read
@@ -490,6 +493,12 @@ impl ScanCtx {
         format!("{}:{}", self.host, self.port)
     }
 
+    /// The bytes an extension built, when `raw` is the text of a request of
+    /// its own that is not text.
+    fn exact(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        self.binary.iter().find_map(|kept| kept.raw_of(raw))
+    }
+
     /// [`ScanCtx::exchange_with`] without taking the timing gate: the caller
     /// holds it. The time is the target's, without the wait in the pool.
     fn exchange_ungated(
@@ -510,6 +519,8 @@ impl ScanCtx {
             };
             return (up, std::time::Duration::ZERO);
         }
+        let exact = self.exact(raw);
+        let raw = exact.as_deref().unwrap_or(raw);
         // #1467: a gRPC request audited through its JSON view leaves as gRPC.
         let grpc = webprobe_support::grpc_view::unview_request(raw);
         let raw = grpc.as_deref().unwrap_or(raw);
@@ -615,6 +626,16 @@ impl ScanCtx {
         if !self.point.is_empty() {
             for i in issues.iter_mut().filter(|i| i.insertion_point.is_empty()) {
                 i.insertion_point = self.point.clone();
+            }
+        }
+        // An issue shows the bytes that were sent. The highlights are places
+        // in the text, so they go.
+        if !self.binary.is_empty() {
+            for e in issues.iter_mut().flat_map(|i| i.evidence.iter_mut()) {
+                if let Some(exact) = self.exact(&e.request) {
+                    e.request = exact.into();
+                    e.request_marks.clear();
+                }
             }
         }
         if !crate::scan_config::run_extra_checks(&self.shared) {

@@ -224,7 +224,7 @@ pub fn start_active_scan_collecting(
             // refused and the task runner waited forever.
             let _guard = guard;
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let cx = ScanCtx::start(
+                let mut cx = ScanCtx::start(
                     shared.clone(),
                     entry,
                     req,
@@ -238,6 +238,7 @@ pub fn start_active_scan_collecting(
                     host_scope,
                     collect_gen,
                 );
+                cx.binary = super::binary_builds(&points);
                 let on_scanned = || records.update(audit_id, |r| r.scanned += 1);
                 (active_checks_registered().with_beside_checks)(&cx, &mut || {
                     (active_checks_registered().run_stored_seeding)(&cx, &points);
@@ -519,7 +520,7 @@ impl ExperimentalEngine {
                     shared,
                 )),
             };
-            let cx = ScanCtx::start(
+            let mut cx = ScanCtx::start(
                 shared.clone(),
                 entry,
                 req,
@@ -533,6 +534,7 @@ impl ExperimentalEngine {
                 legacy.owner,
                 0,
             );
+            cx.binary = super::binary_builds(&points);
             let baseline_complete = cx.baseline.resp.is_some();
             (active_checks_registered().with_beside_checks)(&cx, &mut || {
                 (active_checks_registered().run_stored_seeding)(&cx, &points);

@@ -33,6 +33,48 @@ fn request(hex: &str, port: u16) -> String {
     format!("GET /hello?h={hex} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
 }
 
+/// Knows where the name is in a binary body: two magic bytes that are not
+/// text, its length and the name.
+struct Serialized {
+    port: u16,
+}
+
+impl ProxyHooks for Serialized {
+    fn extension_name(&self) -> &str {
+        "Serialized"
+    }
+    fn ui(&self) -> Option<ExtUi> {
+        Some(ExtUi {
+            point_providers: 1,
+            ..Default::default()
+        })
+    }
+    fn provide_points(&self, msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+        assert!(msg.request.ends_with(b"\xac\xed\x00\x04name"));
+        Some((1, vec![ScanPoint::new("object", "name", "")]))
+    }
+    fn build_point(&self, _: u64, _: usize, payload: &[u8]) -> Option<Vec<u8>> {
+        Some(serialized(payload, self.port))
+    }
+}
+
+fn serialized(name: &[u8], port: u16) -> Vec<u8> {
+    let len = u16::try_from(name.len()).unwrap().to_be_bytes();
+    let head = format!(
+        "POST /object HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-java-serialized-object\r\nContent-Length: {}\r\n\r\n",
+        name.len() + 4
+    );
+    [head.as_bytes(), b"\xac\xed", &len, name].concat()
+}
+
+/// The name in a request's binary body, when all of it is as it should be.
+fn deserialized(request: &[u8]) -> Option<Vec<u8>> {
+    let at = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let name = request[at..].strip_prefix(b"\xac\xed")?;
+    let (len, name) = name.split_first_chunk::<2>()?;
+    (usize::from(u16::from_be_bytes(*len)) == name.len()).then(|| name.to_vec())
+}
+
 /// Greets the name in `h`, as it decodes it, and keeps it; anything that is
 /// not hexadecimal is an empty name.
 fn greeter() -> (u16, Arc<Mutex<Vec<String>>>) {
@@ -54,6 +96,8 @@ fn greeter() -> (u16, Arc<Mutex<Vec<String>>>) {
             let name: Vec<u8> = (hex.as_bytes().chunks(2))
                 .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
                 .collect::<Option<_>>()
+                .filter(|_| !head.starts_with("POST"))
+                .or_else(|| deserialized(&buf[..n]))
                 .unwrap_or_default();
             heard
                 .lock()
@@ -72,24 +116,34 @@ fn greeter() -> (u16, Arc<Mutex<Vec<String>>>) {
 /// The details of the reflected XSS issues of a scan, with or without the
 /// extension, and the names its requests carried.
 fn scan(with_extension: bool) -> (Vec<String>, Vec<String>) {
-    crate::test_checks();
     let (port, names) = greeter();
+    let hex = || crate::ext_host::LoadedExtension::new(Hex { port });
+    let request = request("6e616d65", port).into_bytes();
+    let issues = scan_of(request, port, with_extension.then(hex));
+    let details = issues.iter().map(|i| i.detail.clone()).collect();
+    (details, names.lock().clone())
+}
+
+fn scan_of(
+    request: Vec<u8>,
+    port: u16,
+    extension: Option<crate::ext_host::LoadedExtension>,
+) -> Vec<webprobe_support::issues::ScanIssue> {
+    crate::test_checks();
     let shared = crate::net::Shared::in_memory();
     let payload = |i: usize| (format!("tok{i}"), format!("tok{i}.oast.test"));
     shared.oob.stock((0..200).map(payload));
-    if with_extension {
-        crate::ext_host::with_host(&shared, |h| {
-            h.extensions
-                .push(crate::ext_host::LoadedExtension::new(Hex { port }));
-        });
+    if let Some(extension) = extension {
+        crate::ext_host::with_host(&shared, |h| h.extensions.push(extension));
     }
+    let parts = webprobe_support::util::parse_http(&request);
     let entry = crate::net::HistEntry {
         id: 1,
-        method: "GET".into(),
+        method: parts.method,
         host: "127.0.0.1".into(),
         port,
-        path: "/hello?h=6e616d65".into(),
-        req_raw: request("6e616d65", port).into_bytes().into(),
+        path: parts.path,
+        req_raw: request.into(),
         ..Default::default()
     };
     crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
@@ -99,11 +153,26 @@ fn scan(with_extension: bool) -> (Vec<String>, Vec<String>) {
     }
     assert!(!shared.scan.is_busy(), "the scan did not finish");
     let issues = shared.issues.lock();
-    let details = (issues.iter())
+    (issues.iter())
         .filter(|i| i.name.starts_with("Cross-site scripting (reflected)"))
-        .map(|i| i.detail.clone())
-        .collect();
-    (details, names.lock().clone())
+        .cloned()
+        .collect()
+}
+
+/// A request that is not text goes out byte for byte, and its issue has
+/// those bytes.
+#[test]
+fn a_scan_attacks_a_value_in_a_binary_body() {
+    let port = greeter().0;
+    let extension = crate::ext_host::LoadedExtension::new(Serialized { port });
+    let issues = scan_of(serialized(b"name", port), port, Some(extension));
+    let details: Vec<_> = issues.iter().map(|i| &i.detail).collect();
+    assert_eq!(details.len(), 1, "{details:?}");
+    assert!(details[0].contains("object"), "{details:?}");
+    assert!(
+        (issues[0].evidence.iter()).any(|e| deserialized(&e.request).is_some()),
+        "{details:?}"
+    );
 }
 
 #[test]

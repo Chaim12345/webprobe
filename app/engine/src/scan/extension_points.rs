@@ -7,7 +7,7 @@
 use std::sync::{Arc, Weak};
 
 use webprobe_support::ext::{HttpService, ProxyHooks, ScanMessage};
-use webprobe_support::insertion::{BuildsPoint, ExtensionPoint};
+use webprobe_support::insertion::{BinaryBuilds, BuildsPoint, ExtensionPoint};
 
 use super::insertion::allowed;
 use super::{InsertionPoint, IpKind};
@@ -49,8 +49,7 @@ impl BuildsPoint for Place {
 /// The points the running extensions provide for the request of `entry`, at most as many as
 /// the configuration allows a request. The same names are left alone as at
 /// WebProbe's own points. A point whose request the extension cannot build
-/// with the point's own value, or builds as something other than text, which
-/// the checks work on, is left out.
+/// with the point's own value is left out.
 pub fn extension_points(
     shared: &Shared,
     entry: &HistEntry,
@@ -59,11 +58,22 @@ pub fn extension_points(
     let (points, left_out) = points_of(&crate::ext_host::active_hooks(shared), entry, config);
     for p in left_out {
         shared.log(&format!(
-            "Scanner: the insertion point {} of an extension is left out: the extension built no request for it, or one that is not text",
+            "Scanner: the insertion point {} of an extension is left out: the extension built no request for it",
             p.name
         ));
     }
     points
+}
+
+/// Where the scan finds the bytes of the requests at `points` that are not
+/// text.
+pub fn binary_builds(points: &[InsertionPoint]) -> Vec<Arc<BinaryBuilds>> {
+    (points.iter())
+        .filter_map(|p| match &p.kind {
+            IpKind::Extension(own) => Some(own.1.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn points_of(
@@ -94,7 +104,7 @@ fn points_of(
                 index,
             };
             InsertionPoint::new(
-                IpKind::Extension(ExtensionPoint(Arc::new(place))),
+                IpKind::Extension(ExtensionPoint::new(Arc::new(place))),
                 p.name,
                 p.base,
             )
@@ -105,8 +115,9 @@ fn points_of(
     out.retain(|p| allowed(p, config));
     out.truncate(config.max_points);
     out.into_iter().partition(|p| match &p.kind {
-        IpKind::Extension(point) => (point.0.build(p.value.as_bytes()))
-            .is_some_and(|built| !built.is_empty() && std::str::from_utf8(&built).is_ok()),
+        IpKind::Extension(point) => {
+            (point.0.build(p.value.as_bytes())).is_some_and(|built| !built.is_empty())
+        }
         _ => true,
     })
 }
@@ -186,8 +197,11 @@ mod tests {
                 .map(|p| (p.name.clone(), p.occurrence))
                 .collect()
         };
-        assert_eq!(names(&points), [("h".into(), 0), ("h".into(), 2)]);
-        assert_eq!(names(&left_out), [("gone".into(), 1), ("raw".into(), 3)]);
+        assert_eq!(
+            names(&points),
+            [("h".into(), 0), ("h".into(), 2), ("raw".into(), 3)]
+        );
+        assert_eq!(names(&left_out), [("gone".into(), 1)]);
         assert_eq!(
             points[0].describe_short(false),
             "h insertion point of an extension"
@@ -217,6 +231,15 @@ mod tests {
         );
         assert_eq!(points[0].kind, points[0].clone().kind);
         assert_ne!(points[0].kind, points[1].kind);
+        // Of a request that is not text the checks have the text, and the
+        // scan finds its bytes; the other points know nothing of it.
+        let text = inject_payload(REQ, &points[2], "'<");
+        assert!(text.ends_with("\u{fffd}\u{fffd}"), "{text:?}");
+        let raw: Vec<_> = (binary_builds(&points).iter())
+            .map(|kept| kept.raw_of(text.as_bytes()))
+            .collect();
+        let sent = [built.as_bytes(), b"\xac\xed"].concat();
+        assert_eq!(raw, [None, None, Some(sent)]);
         let last = points[1].clone();
         drop((points, left_out));
         assert!(hex.dropped.lock().is_empty());
