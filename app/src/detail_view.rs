@@ -16,6 +16,8 @@ pub struct DetailView {
     pub asked: Option<crate::view_menu::Asked>,
     pub issue_pane: msgpane::PaneState,
     pub issue_filter: issue_view::IssueFilter,
+    /// The origins the issue views show.
+    pub issue_origins: std::cell::RefCell<crate::issue_origin::IssueOrigins>,
     pub insp: msgpane::InspectorState,
     /// Right dock: 0 Inspector, 1 Notes, 2 collapsed.
     pub dock_sel: usize,
@@ -172,6 +174,7 @@ impl Default for DetailView {
             issue_tab: 0,
             issue_pane: msgpane::PaneState::default(),
             issue_filter: issue_view::IssueFilter::default(),
+            issue_origins: Default::default(),
             insp: msgpane::InspectorState::default(),
             // 2 is the collapsed panel.
             dock_sel: if crate::ui_prefs::with(|p| p.side_panel.always_collapsed) {

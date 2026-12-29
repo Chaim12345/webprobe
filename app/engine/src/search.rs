@@ -1425,6 +1425,29 @@ pub fn hit_entry(shared: &Shared, hit: &SearchHit) -> Option<HistEntry> {
     }
 }
 
+/// The origin an issue was found on, `http://host:8080`, from its request
+/// and the traffic; `None` when neither knows its host. Not under the issue
+/// list's lock.
+pub fn issue_origin(
+    shared: &Shared,
+    issue: &webprobe_support::issues::ScanIssue,
+) -> Option<String> {
+    let request = issue.evidence.first().map(|ev| &ev.request[..]);
+    let seen = || {
+        [&shared.history, &shared.crawl.items]
+            .into_iter()
+            .any(|rows| {
+                let of_host = |e: &Row| e.host().eq_ignore_ascii_case(&issue.host);
+                !rows.newest(Which::All, 1, of_host).is_empty()
+            })
+    };
+    if issue.base_url.is_none() && request.is_none() && !seen() {
+        return None;
+    }
+    let (port, https) = evidence_service(shared, issue, request.unwrap_or_default());
+    Some(origin_of(https, &issue.host, port))
+}
+
 /// What a running search has found so far.
 #[derive(Default)]
 struct JobState {

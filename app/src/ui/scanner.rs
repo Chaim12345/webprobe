@@ -376,6 +376,10 @@ fn issue_rows(
         filter: app.dash.scan_table.filter.clone(),
         sort: (app.dash.scan_table.sort_col, app.dash.scan_table.sort_asc),
     };
+    let origin_of = |i: &scan::ScanIssue| {
+        let mut origins = app.detail.issue_origins.borrow_mut();
+        origins.of(&app.shared, i)
+    };
     let rows = app.dash.scan_rows.rows_for(key, || {
         let issues: Vec<scan::ScanIssue> = app
             .shared
@@ -387,13 +391,13 @@ fn issue_rows(
             .cloned()
             .collect();
         let mut rows = table::filter_rows(&issues, &app.dash.scan_table, |i| {
-            format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
+            format!("{} {} {} {}", i.sev, i.name, origin_of(i), i.path)
         });
         table::sort_rows(&mut rows, &app.dash.scan_table, |i, col| match col {
             0 => i.sev.clone(),
             1 => i.confidence.clone(),
             2 => i.name.clone(),
-            3 => i.host.clone(),
+            3 => origin_of(i).to_string(),
             _ => i.path.clone(),
         });
         app.dash.scan_issues = std::sync::Arc::new(issues);
@@ -639,6 +643,7 @@ pub(crate) fn scanner_of(
         egui::ScrollArea::vertical().max_height(table_h.max(140.0)).show(ui, |ui| {
         let row_h = theme::appearance().1.row_height();
         let view = app.dash.scan_table.clone();
+        let mut origins = app.detail.issue_origins.borrow_mut();
         table::data_table(ui, "scan_issues", &columns, &rows, &mut app.dash.scan_table, row_h, |iss, ui| {
             if selected == Some(iss.id) {
                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_h));
@@ -653,7 +658,7 @@ pub(crate) fn scanner_of(
                         (0, sev_text.to_string(), Some(sev_colour)),
                         (1, iss.confidence.clone(), dim),
                         (2, iss.name.clone(), dim),
-                        (3, iss.host.clone(), dim),
+                        (3, origins.of(&app.shared, iss).to_string(), dim),
                         (4, iss.path.clone(), Some(theme::ink_faint())),
                     ]);
                 })
