@@ -73,6 +73,39 @@ pub enum IpKind {
         end: usize,
         bare: bool,
     },
+    /// A point an extension provides (Montoya's `AuditInsertionPointProvider`,
+    /// the old API's `IScannerInsertionPointProvider`): the extension builds
+    /// the request, with any encoding of its own. Never nested.
+    Extension(ExtensionPoint),
+}
+
+/// The extension's side of an [`IpKind::Extension`] point.
+#[derive(Clone)]
+pub struct ExtensionPoint(pub std::sync::Arc<dyn BuildsPoint>);
+
+/// Builds the request of an extension's insertion point.
+pub trait BuildsPoint: Send + Sync {
+    /// The extension's request with `payload` at the point; None when it
+    /// fails or is gone.
+    fn build(&self, payload: &[u8]) -> Option<Vec<u8>>;
+    /// Whether the point is one of `extension`'s own.
+    fn is_from(&self, extension: &std::sync::Arc<dyn crate::ext::ProxyHooks>) -> bool;
+}
+
+impl PartialEq for ExtensionPoint {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ExtensionPoint {}
+
+/// The same text for every such point: a point is recognized across items by
+/// its kind's text, name and value.
+impl std::fmt::Debug for ExtensionPoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExtensionPoint")
+    }
 }
 
 /// Where a parameter-name point adds its `1=1` parameter (Zuq.Zp).
@@ -110,6 +143,8 @@ pub enum PointType {
     Base64,
     Base64Url,
     MultipartAttr,
+    /// An extension's own point (EXTENSION_PROVIDED).
+    Extension,
 }
 
 impl PointType {
@@ -134,7 +169,7 @@ impl PointType {
             }
             PointType::Header => "HEADER",
             PointType::EntireBody => "ENTIRE_BODY",
-            PointType::Base64 | PointType::Base64Url => "EXTENSION_PROVIDED",
+            PointType::Base64 | PointType::Base64Url | PointType::Extension => "EXTENSION_PROVIDED",
             PointType::MultipartAttr => "PARAM_MULTIPART_ATTR",
         }
     }
@@ -163,6 +198,7 @@ impl IpKind {
             IpKind::ParamName(NameSite::Multipart) => PointType::ParamNameBodyMultipart,
             IpKind::Base64 { url: false } => PointType::Base64,
             IpKind::Base64 { url: true } => PointType::Base64Url,
+            IpKind::Extension(_) => PointType::Extension,
         }
     }
 }
@@ -318,6 +354,7 @@ pub fn point_label(t: PointType, name: &str, value_form: bool, bold: bool) -> St
         PointType::XmlAttr => named("XML attribute"),
         PointType::Header => named("HTTP header"),
         PointType::JsonParam => named("JSON parameter"),
+        PointType::Extension => named("insertion point of an extension"),
         PointType::ParamNameUrl => "name of an arbitrarily supplied URL parameter".into(),
         PointType::ParamNameBodyUrlEncoded | PointType::ParamNameBodyMultipart => {
             "name of an arbitrarily supplied body parameter".into()
@@ -694,7 +731,7 @@ pub fn insertion_type(kind: &IpKind) -> Option<&'static InsertionType> {
         IpKind::PathFilename(_) => "filename",
         IpKind::EntireBody => "entire_body",
         IpKind::ParamName(_) => "param_name",
-        IpKind::Base64 { .. } | IpKind::GraphqlArg { .. } => return None,
+        IpKind::Base64 { .. } | IpKind::GraphqlArg { .. } | IpKind::Extension(_) => return None,
     };
     INSERTION_TYPES.iter().find(|t| t.key == key)
 }

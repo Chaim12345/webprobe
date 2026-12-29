@@ -215,7 +215,8 @@ impl PointCheck for NoSqlInjection {
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
             | IpKind::ParamName(_)
-            | IpKind::Base64 { .. } => false,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => false,
         }
     }
     fn server_side(&self) -> bool {

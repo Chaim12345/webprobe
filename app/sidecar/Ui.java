@@ -142,6 +142,7 @@ final class Ui {
          .append(",\"wsEditors\":").append(Kind.WEBSOCKET.registered.size())
          .append(",\"madeEditors\":").append(MADE.size())
          .append(",\"activeChecks\":").append(Engine.activeCount())
+         .append(",\"pointProviders\":").append(Engine.POINT_PROVIDERS.size())
          .append(",\"passiveChecks\":").append(Engine.passiveCount())
          .append(",\"wsHandlers\":").append(Engine.wsCount());
         s.append(",\"hotkeys\":[");
