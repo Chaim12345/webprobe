@@ -99,6 +99,7 @@ pub fn register_task_ops() {
             crate::scan::start_active_scan(shared, entry, oob, smtp)
         },
         pooled_oob: |shared, req_raw| crate::scan::pooled_oob(shared, req_raw),
+        refit_oob: |shared, req_raw, prepared| crate::scan::refit_oob(shared, req_raw, prepared),
         pooled_smtp: |shared, req_raw| crate::scan::pooled_smtp(shared, req_raw),
         open_stored_batch: |shared, crawls| {
             Box::new(crate::scan::StoredBatch::open(shared, crawls))

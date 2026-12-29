@@ -494,3 +494,34 @@ fn an_expression_the_server_evaluates_is_reported_without_a_wait() {
     assert_eq!(points_reported(&check, orders(true), TRACK).len(), 1);
     assert!(points_reported(&check, orders(false), TRACK).is_empty());
 }
+
+/// The same condition in the argument of a GraphQL call: tried in a query, and
+/// not in a mutation, where "or true" would write to every record.
+#[test]
+fn an_or_true_condition_is_not_put_into_a_mutation() {
+    for (kind, tried) in [("query", true), ("mutation", false)] {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let port = serve(move |req| {
+            log.lock().unwrap().push(req.to_string());
+            let sent = req.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+            let value = sent.split_once("id:\\\"").map_or("", |(_, v)| v);
+            let value = value.split("\\\"").next().unwrap_or("");
+            let found = match value {
+                "7" | "7'||[0]=='" | "7'||[1]=='2" => 1,
+                "7'||[]=='" | "7'||[1]=='1" => 3,
+                _ => return page("400 Bad Request", "Wrong Param"),
+            };
+            page("200 OK", &format!("{found} orders"))
+        });
+        let body = format!(r#"{{"query":"{kind}{{order(id:\"7\"){{total}}}}"}}"#);
+        let req = format!(
+            "POST /graphql HTTP/1.1\r\nHost: HOST\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let found = points_reported(&time_checks::ServerSideJsInjection, port, &req);
+        assert_eq!(!found.is_empty(), tried, "{kind}: {found:?}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().any(|r| r.contains("||[]==")), tried, "{kind}");
+    }
+}

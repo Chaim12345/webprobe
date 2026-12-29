@@ -731,40 +731,133 @@ fn active_jwt_attacks_a_bearer_token_in_a_query_parameter() {
     );
 }
 
+/// A project whose session rule puts the app's token into each request of the
+/// Scanner, with the JWT check alone, and a request without a token.
+fn with_a_rule_token(app: App) -> (std::sync::Arc<Shared>, HistEntry, Seen) {
+    crate::test_checks();
+    crate::scan::register_task_ops();
+    let (port, seen) = responder(app);
+    let shared = Shared::in_memory();
+    let rule = crate::net::SessionRule {
+        action: "set header".into(),
+        value: format!("Authorization: Bearer {}", app_token()),
+        tools: vec!["Scanner".into()],
+        ..crate::net::SessionRule::new()
+    };
+    shared.session.rules.lock().push(rule);
+    for (id, _, _) in crate::scan::check_catalogue() {
+        if id != "active.jwt" {
+            let config = crate::scan_config::shared_config(&shared);
+            config.lock().disabled_checks.insert(id.to_string());
+        }
+    }
+    let mut e = entry("", OK_RESP);
+    e.host = "127.0.0.1".into();
+    e.port = port;
+    e.path = "/me".into();
+    e.req_raw = format!("GET /me HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: a=1\r\n\r\n")
+        .into_bytes()
+        .into();
+    (shared, e, seen)
+}
+
+type Seen = std::sync::Arc<crate::sync::Mutex<Vec<String>>>;
+
+fn finished(shared: &Shared, id: u64) {
+    let until = Instant::now() + Duration::from_secs(120);
+    while crate::tasks::state_of(shared, id) != Some(crate::tasks::TaskState::Finished) {
+        assert!(Instant::now() < until, "task {id} did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The token that a session rule puts into each request is tried like one
 /// that was there from the start.
 #[test]
 fn active_jwt_attacks_a_token_that_a_session_rule_adds() {
-    crate::test_checks();
     let audit = |app: App| {
-        let (port, _) = responder(app);
-        let shared = Shared::in_memory();
-        let rule = crate::net::SessionRule {
-            action: "set header".into(),
-            value: format!("Authorization: Bearer {}", app_token()),
-            tools: vec!["Scanner".into()],
-            ..crate::net::SessionRule::new()
-        };
-        shared.session.rules.lock().push(rule);
-        for (id, _, _) in crate::scan::check_catalogue() {
-            if id != "active.jwt" {
-                let config = crate::scan_config::shared_config(&shared);
-                config.lock().disabled_checks.insert(id.to_string());
-            }
-        }
-        let mut e = entry("", OK_RESP);
-        e.host = "127.0.0.1".into();
-        e.port = port;
-        e.path = "/me".into();
-        e.req_raw = format!("GET /me HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-            .into_bytes()
-            .into();
+        let (shared, e, _) = with_a_rule_token(app);
         crate::scan::audit_requests(&shared, vec![e]);
         let issues = shared.issues.lock().clone();
         jwt_issue_names(&issues)
     };
     assert_eq!(audit(App::AcceptsNone), ["JWT none algorithm supported"]);
     assert!(audit(App::Proper).is_empty());
+}
+
+/// So it is in a queued audit: "Actively scan this host", live scans and the
+/// scans of an API or an agent.
+#[test]
+fn active_jwt_attacks_a_session_rules_token_in_a_queued_audit() {
+    let (shared, e, _) = with_a_rule_token(App::AcceptsNone);
+    let audit = crate::tasks::TaskKind::Audit(vec![e]);
+    finished(&shared, crate::tasks::enqueue(&shared, "queued", audit));
+    let issues = shared.issues.lock().clone();
+    assert_eq!(jwt_issue_names(&issues), ["JWT none algorithm supported"]);
+}
+
+/// Payloads made for a request before the rule's token was in it are given to
+/// the insertion points it has with the token.
+#[test]
+fn active_jwt_payloads_prepared_before_a_session_rules_token_still_fit() {
+    let payload = |id: &str| (id.to_string(), format!("{id}.oast.test"));
+    let slot = |at: usize, id: &str| {
+        let (token, dns) = payload(id);
+        (format!("#{at}:other"), token, dns)
+    };
+    let (shared, e, seen) = with_a_rule_token(App::Proper);
+    let single = crate::tasks::TaskKind::Single {
+        entry: Box::new(e),
+        oob: vec![slot(0, "one"), slot(1, "two")],
+        smtp: Vec::new(),
+    };
+    finished(&shared, crate::tasks::enqueue(&shared, "single", single));
+    let jku: Vec<String> = (seen.lock().iter())
+        .filter_map(|h| Jwt::parse(&presented(h)?))
+        .filter_map(|j| Some(j.header.get("jku")?.as_str()?.to_string()))
+        .collect();
+    assert!(
+        !jku.is_empty() && jku.iter().all(|u| u.contains(".oast.test")),
+        "{jku:?}"
+    );
+    // What was prepared is too few: the pool gives the rest.
+    let raw = format!(
+        "GET /me HTTP/1.1\r\nAuthorization: Bearer {}\r\nHost: h\r\n\r\n",
+        app_token()
+    );
+    let slots = crate::scan::oob_slots(&shared, raw.as_bytes());
+    assert!(slots.len() > 1, "{slots:?}");
+    let pool = (0..slots.len()).map(|n| payload(&format!("pool{n}")));
+    shared.oob.stock(pool);
+    let fitted = crate::scan::refit_oob(&shared, raw.as_bytes(), vec![slot(0, "one")]);
+    assert_eq!(fitted[0].1, "one");
+    assert!(fitted[1..].iter().all(|(_, id, _)| id.starts_with("pool")));
+    assert!(fitted.iter().map(|(slot, ..)| slot).eq(&slots));
+}
+
+/// The ranges of an extension's audit are offsets into the request it gave:
+/// they mean the same bytes when a rule would add a header before them.
+#[test]
+fn ranges_of_an_audit_stay_in_place_with_a_session_rules_token() {
+    use crate::audit_plan::{AuditPlan, Mode};
+    let (shared, e, seen) = with_a_rule_token(App::AcceptsNone);
+    let raw = e.req_raw.to_vec();
+    let at = webprobe_support::util::find_sub(&raw, b"a=1").unwrap() + 2;
+    let plan = AuditPlan {
+        mode: Mode::Active,
+        ranges: Some(vec![(at, at + 1)]),
+        points: 0,
+        note: String::new(),
+        count: 0,
+    };
+    let id = crate::tasks::enqueue_audit(&shared, "ranges".into(), e, plan);
+    finished(&shared, id);
+    let (points, note) = crate::audit_plan::totals(&shared, &[id]);
+    assert_eq!(points, 1, "{note}");
+    // The header is none of what was marked.
+    let own = app_token();
+    let seen = seen.lock();
+    assert!(seen.iter().all(|h| presented(h).as_ref() == Some(&own)));
 }
 
 #[test]

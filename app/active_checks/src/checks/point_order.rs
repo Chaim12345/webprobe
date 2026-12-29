@@ -21,7 +21,8 @@ pub(super) struct PointChecks<'a> {
     /// By index into `checks`: somebody runs it or has run it.
     taken: Vec<std::sync::atomic::AtomicBool>,
     /// Failed checks in a row on this point. A check failed when more than
-    /// half of its own requests got no response.
+    /// half of its own requests got no response. Once there are `skip_after`
+    /// the point has failed, and the count stays.
     failed_checks: std::sync::atomic::AtomicU64,
     skip_after: u64,
 }
@@ -73,14 +74,20 @@ impl<'a> PointChecks<'a> {
         let after = crate::net::scanner_sends();
         let (sent, bad) = (after.0 - before.0, after.1 - before.1);
         crate::net::check_stats::record(&self.cx.shared, check.id(), sent, started.elapsed());
-        // Once the point has failed it stays so, whatever still ends.
-        if sent > 0 && !self.failed() {
-            if bad * 2 > sent {
-                self.failed_checks.fetch_add(1, Ordering::SeqCst);
-            } else {
-                self.failed_checks.store(0, Ordering::SeqCst);
-            }
+        if sent > 0 {
+            self.count(bad * 2 > sent);
         }
+    }
+
+    /// Count a check that has ended. Once the point has failed it stays so,
+    /// whatever still ends: the look and the change are one step, or a check
+    /// that ends well beside the last failure would undo it.
+    fn count(&self, check_failed: bool) {
+        let next = |n: u64| {
+            let failed = self.skip_after > 0 && n >= self.skip_after;
+            (!failed).then_some(if check_failed { n + 1 } else { 0 })
+        };
+        let _ = (self.failed_checks).fetch_update(Ordering::SeqCst, Ordering::SeqCst, next);
     }
 
     pub(super) fn audit(

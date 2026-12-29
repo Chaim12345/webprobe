@@ -74,6 +74,76 @@ pub const GRAPHQL_PATHS: [&str; 13] = [
     "/graphql/v1",
 ];
 
+/// Take the rest of the string that starts at `at` from `chars`.
+fn skip_string(doc: &str, at: usize, chars: &mut std::iter::Peekable<std::str::CharIndices>) {
+    if doc[at..].starts_with("\"\"\"") {
+        let end = doc[at + 3..]
+            .find("\"\"\"")
+            .map_or(doc.len(), |i| at + i + 6);
+        while chars.next_if(|(i, _)| *i < end).is_some() {}
+        return;
+    }
+    while let Some((_, c)) = chars.next() {
+        match c {
+            '\\' => drop(chars.next()),
+            '"' => break,
+            _ => {}
+        }
+    }
+}
+
+/// Whether one of the operations of a GraphQL document is a mutation.
+fn has_mutation(doc: &str) -> bool {
+    let mut chars = doc.char_indices().peekable();
+    let mut open = 0usize;
+    // Where an operation or a fragment may start.
+    let mut starts = true;
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '#' => while chars.next_if(|(_, c)| *c != '\n').is_some() {},
+            '"' => skip_string(doc, at, &mut chars),
+            '{' | '(' | '[' => open += 1,
+            '}' | ')' | ']' => {
+                open = open.saturating_sub(1);
+                starts = c == '}' && open == 0;
+            }
+            _ if c.is_whitespace() || matches!(c, ',' | '\u{feff}') => {}
+            _ if starts && open == 0 => {
+                if let Some(rest) = doc[at..].strip_prefix("mutation")
+                    && rest.starts_with(|c: char| c.is_whitespace() || "{(@#,".contains(c))
+                    && rest.contains('{')
+                {
+                    return true;
+                }
+                starts = false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a request is a GraphQL call that writes: a mutation, alone or in a
+/// batch, or a persisted query sent in the body, by a name that does not say
+/// what it is.
+pub fn graphql_writes(req: &[u8]) -> bool {
+    fn json_writes(sent: &serde_json::Value) -> bool {
+        if let Some(batch) = sent.as_array() {
+            return batch.iter().any(json_writes);
+        }
+        match sent.get("query").and_then(|q| q.as_str()) {
+            Some(doc) => has_mutation(doc),
+            None => sent.pointer("/extensions/persistedQuery").is_some(),
+        }
+    }
+    let p = util::parse_http(req);
+    let body = &req[p.head_len.min(req.len())..];
+    // A document may be the whole body too (application/graphql).
+    graphql_query_in(&p.path, body).is_some_and(|(doc, _)| has_mutation(&doc))
+        || serde_json::from_slice(body).is_ok_and(|sent| json_writes(&sent))
+        || has_mutation(&String::from_utf8_lossy(body))
+}
+
 /// What a GraphQL document asks for: its kind and the fields at its top,
 /// "mutation createPaste", without aliases, arguments or values. `None` for
 /// text that is no GraphQL operation.
@@ -87,21 +157,7 @@ pub fn graphql_operation(doc: &str) -> Option<String> {
     while let Some((at, c)) = chars.next() {
         match c {
             '#' => while chars.next_if(|(_, c)| *c != '\n').is_some() {},
-            '"' if doc[at..].starts_with("\"\"\"") => {
-                let end = doc[at + 3..]
-                    .find("\"\"\"")
-                    .map_or(doc.len(), |i| at + i + 6);
-                while chars.next_if(|(i, _)| *i < end).is_some() {}
-            }
-            '"' => {
-                while let Some((_, c)) = chars.next() {
-                    match c {
-                        '\\' => drop(chars.next()),
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-            }
+            '"' => skip_string(doc, at, &mut chars),
             '(' | '[' => arguments += 1,
             ')' | ']' => arguments = arguments.saturating_sub(1),
             '{' | '}' if arguments > 0 => {}
@@ -254,6 +310,37 @@ mod tests {
         is("query { a(text: \"\"\"a \" } \"\"\") b }", "query a b");
         for text in ["shoes", "red {shoes}", "", "query", "{}", "query {"] {
             assert_eq!(graphql_operation(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_writes_is_told_from_one_that_reads() {
+        let writes = |target: &str, body: &str| {
+            let req = format!("POST {target} HTTP/1.1\r\nHost: h\r\n\r\n{body}");
+            graphql_writes(req.as_bytes())
+        };
+        for body in [
+            r#"{"query":"mutation{a(x:1){id}}"}"#,
+            r##"{"query":"# note\nmutation Add($x: Int) { a(x: $x) { id } }"}"##,
+            r#"{"query":"query A { a } mutation B { b }","operationName":"B"}"#,
+            r#"[{"query":"{a}"},{"query":"mutation { b }"}]"#,
+            r#"{"operationName":"Add","extensions":{"persistedQuery":{"version":1}}}"#,
+            "query=mutation+%7Ba%7D",
+            "mutation { a }",
+        ] {
+            assert!(writes("/graphql", body), "{body}");
+        }
+        assert!(writes("/graphql?query=mutation%7Ba%7D", ""));
+        for body in [
+            r#"{"query":"{ mutation { id } }"}"#,
+            r#"{"query":"query mutation { a(x: \"} mutation { b }\") }"}"#,
+            r#"{"query":"mutation rate"}"#,
+            r#"[{"query":"{a}"}]"#,
+            r#"{"id":1}"#,
+            "mutation=1&x=%7B",
+            "",
+        ] {
+            assert!(!writes("/graphql", body), "{body}");
         }
     }
 

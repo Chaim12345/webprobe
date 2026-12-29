@@ -99,6 +99,29 @@ fn patience(best: Duration, at_once: usize) -> Duration {
     in_flight.clamp(LATE_AT_LEAST, LATE_AT_MOST)
 }
 
+/// What a look at the gauge says while the scan waits for its server.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pace {
+    Behind,
+    CaughtUp,
+    /// It was never behind with more than the requests in flight. To hold
+    /// them back gained nothing, and would gain nothing the next time.
+    OnlySlow,
+}
+
+/// The gauge took `now`, and `best` when the server had nothing else to do.
+/// `all_answered`: no request was in flight as it was asked for.
+/// `works_afterwards`: it was slow at an earlier look with none in flight.
+fn pace(now: Duration, best: Duration, all_answered: bool, works_afterwards: bool) -> Pace {
+    if now > (best * 3).max(LATE_AT_LEAST / 4) {
+        Pace::Behind
+    } else if all_answered && !works_afterwards {
+        Pace::OnlySlow
+    } else {
+        Pace::CaughtUp
+    }
+}
+
 /// Whether the scan may send its timing requests, which go past the resource
 /// pool. A tester who set a delay between requests, or fewer at once than the
 /// default, said how much the target is to get, and such a scan is no flood.
@@ -256,20 +279,18 @@ impl TargetHealth {
             }
             pool.hold(LOOK_AGAIN * 2);
             let all_answered = pool.unanswered() == 0;
-            match look(shared, &page, LOOK_AGAIN) {
-                Some(now) if now > (best * 3).max(LATE_AT_LEAST / 4) => {
-                    works_afterwards |= all_answered;
-                }
-                Some(_) if !works_afterwards => {
-                    // It was never behind with more than the requests in
-                    // flight. To hold them back gained nothing, and would
-                    // gain nothing the next time.
+            let Some(now) = look(shared, &page, LOOK_AGAIN) else {
+                return;
+            };
+            match pace(now, best, all_answered, works_afterwards) {
+                Pace::Behind => works_afterwards |= all_answered,
+                Pace::OnlySlow => {
                     if let Some(g) = self.gauges.lock().get_mut(&at) {
                         g.allowed = (took * 2).min(ALLOWED_AT_MOST);
                     }
                     return;
                 }
-                _ => return,
+                Pace::CaughtUp => return,
             }
         }
         // The page got slower for good.
@@ -354,5 +375,15 @@ mod tests {
         assert_eq!(patience(ms(20), 100), ms(2_000));
         assert_eq!(patience(ms(200), 100), LATE_AT_MOST);
         assert_eq!(patience(ms(1), 10), LATE_AT_LEAST);
+    }
+
+    #[test]
+    fn a_server_is_only_slow_when_it_is_fast_with_every_request_answered() {
+        let ms = Duration::from_millis;
+        assert_eq!(pace(ms(20), ms(10), true, false), Pace::OnlySlow);
+        // Requests that are still out say nothing of what it does afterwards.
+        assert_eq!(pace(ms(20), ms(10), false, false), Pace::CaughtUp);
+        assert_eq!(pace(ms(20), ms(10), true, true), Pace::CaughtUp);
+        assert_eq!(pace(ms(900), ms(10), true, false), Pace::Behind);
     }
 }

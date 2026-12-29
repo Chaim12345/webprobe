@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use webprobe_support::hist::HistEntry;
-use webprobe_support::insertion::InsertionPoint;
+use webprobe_support::insertion::{InsertionPoint, IpKind};
 use webprobe_support::sync::Mutex;
 
 /// The token prefix: fixed, so one pass over a response finds every token.
@@ -112,6 +112,12 @@ fn point_key(p: &InsertionPoint) -> String {
         p.occurrence,
         p.parent.as_ref().map(|q| format!("{:?}{}", q.kind, q.name))
     )
+}
+
+/// Whether the value of `p` is a part of the path, or lies inside one.
+fn in_path(p: &InsertionPoint) -> bool {
+    matches!(p.kind, IpKind::PathFolder(_) | IpKind::PathFilename(_))
+        || p.parent.as_deref().is_some_and(in_path)
 }
 
 impl StoredInputs {
@@ -240,6 +246,22 @@ impl StoredInputs {
             });
         }
         new
+    }
+
+    /// The items that store a value of their path: asked for as they are,
+    /// they put it where the token is. A token of theirs has come back, or
+    /// the item is `planted`, whose tokens may come back any time now.
+    pub fn storing_from_path(&self, planted: Option<usize>) -> HashSet<usize> {
+        let g = self.inner.lock();
+        let came_back: HashSet<usize> = g.pairs.iter().map(|(point, _)| *point).collect();
+        (g.points.iter().enumerate())
+            .filter(|(idx, (item, point, request, _))| {
+                in_path(point)
+                    && !request.is_empty()
+                    && (came_back.contains(idx) || Some(*item) == planted)
+            })
+            .map(|(_, (item, ..))| *item)
+            .collect()
     }
 
     /// Points whose token was sent but never came back on any page: (point
