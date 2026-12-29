@@ -651,6 +651,12 @@ impl View {
             if send.clicked() {
                 invader::resend(shared, message.key, data, message.kind, origin);
             }
+            let tip = "Put the canary at the end of the text, or of every text value of the JSON, to see which parts of a message reach a sink. Nothing is sent until \"Send again\" is pressed.";
+            let marked = ui.add_enabled(can, egui::Button::new("Add the canary"));
+            if marked.on_hover_text(tip).clicked() {
+                let canary = invader::settings(shared).canary;
+                *data = with_canary(data, message.kind, &canary);
+            }
             let notice = invader::resend_notice(shared);
             if !notice.is_empty() {
                 ui.label(RichText::new(notice).size(12.5).color(theme::warn()));
@@ -728,6 +734,51 @@ impl View {
                 }
             });
     }
+}
+
+/// `data` with the canary at the end of each text in it: of the whole text,
+/// or of every text value of JSON, however deep. Names of JSON members and
+/// values that are not text stay, and so does a text that has the canary
+/// already. JSON that cannot be read is returned as it is.
+fn with_canary(data: &str, kind: DataKind, canary: &str) -> String {
+    match kind {
+        DataKind::Text if data.contains(canary) => data.to_string(),
+        DataKind::Text => format!("{data}{canary}"),
+        DataKind::Json if serde_json::from_str::<serde_json::Value>(data).is_ok() => {
+            json_with_canary(data, canary)
+        }
+        _ => data.to_string(),
+    }
+}
+
+/// [`with_canary`] for JSON that reads: the text is kept as it is written,
+/// with its order and spacing, and only the text values get longer.
+fn json_with_canary(json: &str, canary: &str) -> String {
+    let mut out = String::with_capacity(json.len() + 64);
+    let mut rest = json;
+    while let Some(start) = rest.find('"') {
+        // The end of this text: the next quote that is not escaped.
+        let mut end = start + 1;
+        let bytes = rest.as_bytes();
+        while end < bytes.len() && bytes[end] != b'"' {
+            end += if bytes[end] == b'\\' { 2 } else { 1 };
+        }
+        let end = end.min(rest.len());
+        let after = rest[(end + 1).min(rest.len())..].trim_start();
+        // A text before a colon is the name of a member.
+        let value = !after.starts_with(':');
+        out.push_str(&rest[..end]);
+        if value && !rest[start..end].contains(canary) {
+            out.push_str(canary);
+        }
+        rest = &rest[end..];
+        if let Some(closed) = rest.strip_prefix('"') {
+            out.push('"');
+            rest = closed;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Which parts of `message` the page's handlers read, and the colour that
@@ -1051,6 +1102,7 @@ mod tests {
             "another window",
             "data, and never the origin",
             "Send again",
+            "Add the canary",
             "Data (JSON)",
         ] {
             assert!(messages.contains(text), "{text} is not in:\n{messages}");
@@ -1059,6 +1111,29 @@ mod tests {
             !shown.contains("webprobe-dom-invader.js"),
             "the script's own frames are left out"
         );
+    }
+
+    #[test]
+    fn the_canary_goes_into_every_text_of_a_message() {
+        assert_eq!(with_canary("hello", DataKind::Text, "wp1"), "hellowp1");
+        assert_eq!(with_canary("has wp1", DataKind::Text, "wp1"), "has wp1");
+        let json = r#"{"type":"notice","n":3,"items":[{"text":"a"},"b wp1",null,true]}"#;
+        assert_eq!(
+            with_canary(json, DataKind::Json, "wp1"),
+            r#"{"type":"noticewp1","n":3,"items":[{"text":"awp1"},"b wp1",null,true]}"#
+        );
+        // The text stays as it was written, and an escaped quote ends nothing.
+        let spaced = "{ \"a\" : \"say \\\"hi\\\"\",\n  \"b\": [ \"\" ] }";
+        assert_eq!(
+            with_canary(spaced, DataKind::Json, "wp1"),
+            "{ \"a\" : \"say \\\"hi\\\"wp1\",\n  \"b\": [ \"wp1\" ] }"
+        );
+        assert_eq!(
+            with_canary("\"only\"", DataKind::Json, "wp1"),
+            "\"onlywp1\""
+        );
+        assert_eq!(with_canary("{not json", DataKind::Json, "wp1"), "{not json");
+        assert_eq!(with_canary("x", DataKind::Other, "wp1"), "x");
     }
 
     #[test]
