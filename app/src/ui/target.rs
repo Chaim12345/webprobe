@@ -1231,7 +1231,10 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[&crate::sc
                     egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height((ui.available_height() - 20.0).max(200.0));
-                        opened = top_issues(ui, &v);
+                        opened = top_issues(ui, &v, |i| {
+                            let mut origins = app.detail.issue_origins.borrow_mut();
+                            origins.of(&app.shared, i)
+                        });
                         if v.is_empty() {
                             ui.add_space(60.0);
                             ui.vertical_centered(|ui| {
@@ -1263,12 +1266,16 @@ const TOP_ISSUES: usize = 30;
 
 /// The Summary's issue rows, as wide as their card: a long name is cut, not
 /// the cards beside it. Returns the issue whose row was clicked.
-fn top_issues(ui: &mut Ui, issues: &[&crate::scan::ScanIssue]) -> Option<u64> {
+fn top_issues(
+    ui: &mut Ui,
+    issues: &[&crate::scan::ScanIssue],
+    origin_of: impl Fn(&crate::scan::ScanIssue) -> std::sync::Arc<str>,
+) -> Option<u64> {
     const ROW: f32 = 20.0;
     const TIME: f32 = 64.0;
     ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
     let full = ui.available_width();
-    let host = (full * 0.24).clamp(70.0, 200.0);
+    let host = (full * 0.34).clamp(90.0, 240.0);
     let name = (full - host - TIME - 30.0).max(80.0);
     let cell = |ui: &mut Ui, width: f32, text: RichText| {
         ui.allocate_ui_with_layout(
@@ -1292,6 +1299,7 @@ fn top_issues(ui: &mut Ui, issues: &[&crate::scan::ScanIssue]) -> Option<u64> {
     });
     let mut clicked = None;
     for (n, i) in issues.iter().take(TOP_ISSUES).enumerate() {
+        let origin = origin_of(i);
         let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(full, ROW));
         let row = ui.interact(
             rect,
@@ -1313,18 +1321,18 @@ fn top_issues(ui: &mut Ui, issues: &[&crate::scan::ScanIssue]) -> Option<u64> {
             } else {
                 String::new()
             };
-            for (text, width) in [(&i.name, name), (&i.host, host), (&time, TIME)] {
-                let text = RichText::new(text.as_str()).size(12.5);
+            for (text, width) in [(&*i.name, name), (&*origin, host), (&*time, TIME)] {
+                let text = RichText::new(text).size(12.5);
                 cell(ui, width, text.color(theme::ink_dim()));
             }
         });
         // The same finding on several pages is told apart by its path.
-        let row = row.on_hover_text(format!("{}{}\nClick to open this issue", i.host, i.path));
+        let row = row.on_hover_text(format!("{origin}{}\nClick to open this issue", i.path));
         row.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::Role::Button,
                 true,
-                format!("{} {}{}", i.name, i.host, i.path),
+                format!("{} {origin}{}", i.name, i.path),
             )
         });
         if row.clicked() {
@@ -4863,6 +4871,12 @@ mod summary_tests {
             sev: sev.into(),
             ..Default::default()
         };
+        app.shared.history.push(net::HistEntry {
+            id: 1,
+            host: "x.test".into(),
+            port: 8080,
+            ..Default::default()
+        });
         app.shared.issues.lock().extend([
             mk(1, "low", "Second row"),
             mk(2, "high", &"A finding with a long name ".repeat(8)),
@@ -4902,6 +4916,8 @@ mod summary_tests {
                 .unwrap_or_else(|| panic!("{label} shows"))
         };
         assert!(at("View configuration").right() < 1440.0);
+        // The site, with its protocol and port.
+        assert!(at("http://x.test:8080").right() < 1440.0);
         let pos = at("Second row").center();
         let button = |pressed| egui::Event::PointerButton {
             pos,
