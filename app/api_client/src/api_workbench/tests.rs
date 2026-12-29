@@ -812,3 +812,48 @@ fn scripts_from_each_level_stay_separate_and_run_from_the_outside_in() {
     );
     assert_eq!(v.get("path"), Some("/cwfr"), "{notes:?}");
 }
+
+#[test]
+fn an_operation_that_the_scope_excludes_is_not_sent() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let path = text.split(' ').nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(path);
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let operation = |path: &str| Operation {
+        name: format!("GET {path}"),
+        raw: format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes(),
+        ..Operation::default()
+    };
+    let ops = [operation("/users"), operation("/reset")];
+    let shared = crate::net::Shared::in_memory();
+    // As headless `--scope-exclude-urls` does.
+    {
+        let mut scope = shared.scope.lock();
+        scope.import_url_list(&format!("http://{host}/reset"), false);
+        *scope = crate::net::ScopeRules::with_advanced(
+            scope.rules().to_vec(),
+            scope.advanced_rules().to_vec(),
+            true,
+        );
+    }
+    let mut lines = Vec::new();
+    let ws = ApiWorkspace::default();
+    let run = run_operations(&shared, &ops, &ws, &|| true, &mut |l| lines.push(l));
+    let paths: Vec<&str> = run.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["/users"]);
+    assert_eq!(*seen.lock().unwrap(), ["/users"]);
+    assert_eq!(lines, ["GET /reset: left out, the scope excludes it"]);
+}
