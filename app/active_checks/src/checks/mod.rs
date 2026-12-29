@@ -65,6 +65,7 @@ mod sql_collaborator;
 mod sspp_checks;
 mod ssrf_checks;
 mod stored_input;
+mod stored_template;
 mod tables;
 mod template_collaborator;
 mod time_checks;
