@@ -241,6 +241,76 @@ impl ResponseSink for Taking {
     fn streamed(&self) -> bool {
         self.taken
     }
+    fn take_whole(&mut self) -> Option<Vec<u8>> {
+        self.taken.then(|| WHOLE.to_vec())
+    }
+}
+
+const WHOLE: &[u8] = b"HTTP/1.1 200 OK\r\n\r\nthe whole stream";
+
+/// Repeater reads its responses as they arrive. Its sends take the steps of
+/// every other tool all the same, and what follows gets the whole response.
+#[test]
+fn repeater_takes_the_same_steps_with_a_sink_of_its_own() {
+    both(|lab| {
+        lab.shared.session.rules.lock().push(SessionRule {
+            action: "set header".into(),
+            value: "X-Rule: 1".into(),
+            tools: vec!["Repeater".into()],
+            ..SessionRule::new()
+        });
+        let ctx = {
+            let _tool = tool_scope("Repeater");
+            SendContext::capture()
+        };
+        let mut sink = Taking {
+            stream: true,
+            taken: false,
+        };
+        let up = lab.send(&ctx, "/a", Some(&mut sink));
+        assert_eq!(up.resp.as_deref(), Some(WHOLE), "https {}", lab.https);
+        let shown = lab.marker.0.lock().clone();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].contains("\r\nX-Rule: 1\r\n"), "{}", shown[0]);
+        assert!(lab.got.lock()[0].contains("\r\nX-Ext: 1\r\n"));
+        let rows = tool_rows(&lab.shared);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].response.as_deref(), Some(WHOLE));
+    });
+}
+
+/// Credentials of the settings go out and are logged, but a request made
+/// from this one can leave them out.
+#[test]
+fn credentials_of_the_settings_are_told_apart() {
+    both(|lab| {
+        platform_auth::set(&lab.shared, fixture_credentials());
+        // The first send is challenged, the second has them from the start.
+        for _ in 0..2 {
+            let up = lab.send(&scanner(), "/private", None);
+            let handled = up.handled.expect("the handlers saw it");
+            let sent = text(&handled.request);
+            assert!(sent.contains("\r\nAuthorization: Basic "), "{sent}");
+            let without = text(&handled.without_credentials.expect("some were added"));
+            assert!(!without.contains("Authorization"), "{without}");
+            assert!(without.contains("X-Ext: 1"), "{without}");
+        }
+        assert_eq!(lab.got.lock().len(), 3);
+    });
+}
+
+fn fixture_credentials() -> platform_auth::PlatformAuth {
+    platform_auth::PlatformAuth {
+        do_platform_authentication: true,
+        prompt_on_authentication_failure: false,
+        credentials: vec![platform_auth::Credential {
+            destination_host: "127.0.0.1".into(),
+            auth_type: "basic".into(),
+            username: "fixture".into(),
+            password: FIXTURE_PASSWORD.into(),
+            ..Default::default()
+        }],
+    }
 }
 
 /// A 401 is answered with the credentials, but not once the caller has had
@@ -249,20 +319,7 @@ impl ResponseSink for Taking {
 fn a_streamed_401_is_not_sent_again() {
     both(|lab| {
         for (stream, sends) in [(true, 1), (false, 2)] {
-            platform_auth::set(
-                &lab.shared,
-                platform_auth::PlatformAuth {
-                    do_platform_authentication: true,
-                    prompt_on_authentication_failure: false,
-                    credentials: vec![platform_auth::Credential {
-                        destination_host: "127.0.0.1".into(),
-                        auth_type: "basic".into(),
-                        username: "fixture".into(),
-                        password: FIXTURE_PASSWORD.into(),
-                        ..Default::default()
-                    }],
-                },
-            );
+            platform_auth::set(&lab.shared, fixture_credentials());
             lab.got.lock().clear();
             let mut sink = Taking {
                 stream,

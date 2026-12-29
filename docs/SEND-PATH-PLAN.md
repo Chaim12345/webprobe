@@ -138,7 +138,7 @@ pub fn after_receive(shared: &Shared, ctx: &SendContext, to: SendTarget<'_>,
 Each of these gets a plan of its own when its turn comes, in this order:
 
 1. **The middle of `deliver`** (the proxy's 672-line function): the same named steps, with interception and match and replace between them.
-2. **Single Repeater sends:** Repeater runs the extension handlers itself, before the cookie jar and the session rules, because it reads the response as it arrives. Every other send runs them after. `before_send` should do it for Repeater too.
+2. **Single Repeater sends** (done): they ran the extension handlers themselves, before the cookie jar and the session rules. `before_send` does it now, as for every other tool.
 3. **A macro step's target:** a stored macro names it only in the Host header. The step gets host, port and scheme fields; old projects are read as before.
 4. **`SendCtx` and a scope for each scan task** (ADR 0002, phase 3): task, budget and cancellation travel in the context, and the remaining thread-locals go.
 5. **A crawl that can be replayed** (#2259).

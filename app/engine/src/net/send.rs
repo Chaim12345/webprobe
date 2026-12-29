@@ -132,7 +132,7 @@ pub fn send_to(
     {
         let again = sink_of(&mut sink, &mut tool_sink);
         up = one_exchange(shared, ctx, to, &authed, again);
-        out.request = std::borrow::Cow::Owned(authed);
+        out.add_credentials(authed);
         super::platform_auth::resent(shared, host, port, https, &up);
         out.preempted = true;
     }
@@ -142,7 +142,12 @@ pub fn send_to(
         let again = sink_of(&mut sink, &mut tool_sink);
         up = one_exchange(shared, ctx, to, &authed, again);
         super::api_auth::resent(shared, ctx, host, &authed, &up);
-        out.request = std::borrow::Cow::Owned(authed);
+        out.add_credentials(authed);
+    }
+    // What follows gets a streamed response as a whole, when the sink kept it.
+    if let Some(whole) = sink.as_mut().and_then(|s| s.take_whole()) {
+        up.resp = Some(whole);
+        up.error = None;
     }
     after_receive(shared, ctx, to, &mut out, &mut up);
     up

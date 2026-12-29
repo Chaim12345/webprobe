@@ -482,7 +482,7 @@ fn repeater_shows_a_stream_as_it_arrives() {
         &progress,
     );
     let req = format!("GET /rep HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    crate::net::send_raw_with(
+    let up = crate::net::send_raw_with(
         &shared,
         &crate::net::SendContext::capture(),
         "127.0.0.1",
@@ -492,7 +492,7 @@ fn repeater_shows_a_stream_as_it_arrives() {
     );
     releaser.join().unwrap();
     assert!(sink.complete());
-    let whole = sink.into_response().unwrap();
+    let whole = up.resp.unwrap();
     assert!(String::from_utf8_lossy(&whole).ends_with("data: event 1\n\ndata: event 2\n\n"));
     assert_eq!(*shown.lock(), whole, "the live view saw every byte once");
     assert!(done.recv_timeout(Duration::from_secs(30)).unwrap());
@@ -517,7 +517,7 @@ fn repeater_ends_a_quiet_stream_at_its_timeout() {
     let req = format!("GET /rep HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let t0 = std::time::Instant::now();
     // Event 2 is never released while the send waits.
-    crate::net::send_raw_with(
+    let up = crate::net::send_raw_with(
         &shared,
         &crate::net::SendContext::capture(),
         "127.0.0.1",
@@ -531,7 +531,7 @@ fn repeater_ends_a_quiet_stream_at_its_timeout() {
         "ended at the timeout, not at the 10 minute default: {waited:?}"
     );
     assert!(!sink.complete(), "the stream did not end by itself");
-    let got = sink.into_response().unwrap();
+    let got = up.resp.unwrap();
     let text = String::from_utf8_lossy(&got);
     assert!(
         text.contains("event 1") && !text.contains("event 2"),
