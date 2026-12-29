@@ -1,4 +1,5 @@
-//! Which crawled item is audited next (#2259): one that has parameters, then
+//! Which crawled item is audited next (#2259): one that has parameters (a
+//! number in the path is one), then one that did not answer with an error, then
 //! the one that adds the most parameters not tested yet, then one near a
 //! finding, then one that changes state, then the one closest to a start. It
 //! is asked again after every item, so what one item shows moves others on.
@@ -18,6 +19,9 @@ struct Waiting {
     entry: HistEntry,
     attacked: bool,
     has_parameters: bool,
+    /// It has parameters, or its page is no error page: `/orders` where only
+    /// `/orders/1` exists has little to attack.
+    promising: bool,
     /// What auditing it tests. One name "" for an item without parameters.
     tests: Vec<Tested>,
     folder: String,
@@ -34,6 +38,8 @@ pub(super) struct AuditQueue {
     ranked: bool,
 }
 
+/// The names of what `e` gives values to. A number in the path has the part
+/// before it for a name, with its slash.
 fn parameter_names(e: &HistEntry) -> Vec<String> {
     let pairs = |text: &str| -> Vec<String> {
         (text.split('&'))
@@ -58,9 +64,20 @@ fn parameter_names(e: &HistEntry) -> Vec<String> {
     } else if kind.contains("x-www-form-urlencoded") {
         names.extend(pairs(&String::from_utf8_lossy(body)));
     }
+    let path = e.path.split('?').next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    names.extend(
+        (parts.windows(2))
+            .filter(|pair| is_number(pair[1]))
+            .map(|pair| format!("/{}", pair[0])),
+    );
     names.sort_unstable();
     names.dedup();
     names
+}
+
+fn is_number(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The folder of `e`'s path, and its last part with numbers blanked.
@@ -68,8 +85,7 @@ pub(super) fn folder_and_tail(e: &HistEntry) -> (String, String) {
     let path = e.path.split('?').next().unwrap_or_default();
     let path = path.strip_suffix('/').unwrap_or(path);
     let (folder, tail) = path.rsplit_once('/').unwrap_or(("", path));
-    let number = !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit());
-    let tail = if number { "{n}" } else { tail };
+    let tail = if is_number(tail) { "{n}" } else { tail };
     (format!("{}:{}{folder}/", e.host, e.port), tail.to_string())
 }
 
@@ -93,6 +109,7 @@ impl AuditQueue {
                 Waiting {
                     attacked,
                     has_parameters,
+                    promising: has_parameters || !entry.status.starts_with(['4', '5']),
                     tests: names.into_iter().map(|n| (tail.clone(), n)).collect(),
                     folder,
                     changes_state: !matches!(entry.method.as_str(), "GET" | "HEAD" | "OPTIONS"),
@@ -134,6 +151,7 @@ impl AuditQueue {
                 (
                     w.attacked,
                     w.has_parameters,
+                    w.promising,
                     new,
                     near,
                     w.changes_state,
@@ -219,6 +237,31 @@ mod tests {
             ]
         );
         assert_eq!(order(&mut queue(&paths, false)), paths);
+    }
+
+    #[test]
+    fn a_number_in_the_path_is_a_parameter_and_error_pages_come_last() {
+        let paths = [
+            "/api/orders",
+            "/about",
+            "/api/orders/1",
+            "/api/orders/2",
+            "/api/users/1/cards",
+        ];
+        let mut items: Vec<(HistEntry, bool)> = paths.iter().map(|p| item("GET", p)).collect();
+        items[0].0.status = "500".into();
+        items[1].0.status = "200".into();
+        let mut queue = AuditQueue::new(items, true, |_| 0);
+        assert_eq!(
+            order(&mut queue),
+            [
+                "/api/orders/1",
+                "/api/users/1/cards",
+                "/api/orders/2",
+                "/about",
+                "/api/orders"
+            ]
+        );
     }
 
     #[test]
