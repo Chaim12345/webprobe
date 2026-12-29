@@ -378,6 +378,9 @@ enum Lane {
     Http,
     Active,
     Passive,
+    /// The insertion points an extension provides, and their requests: a
+    /// scan asks for them while a check of another scan may be running.
+    Points,
     /// Context menus and message editors.
     Ui,
     Intruder,
@@ -390,6 +393,7 @@ impl Lane {
         match kind {
             "request" | "response" => Lane::Http,
             "scan-active" => Lane::Active,
+            "points" | "point-build" => Lane::Points,
             "scan-passive" => Lane::Passive,
             "menu" | "menu-invoke" | "hotkey" | "editors" | "editor-get" => Lane::Ui,
             "intruder-generate" | "intruder-process" => Lane::Intruder,
@@ -1285,6 +1289,7 @@ impl JavaSidecar {
                                 ws_editors: n("wsEditors"),
                                 made_editors: n("madeEditors"),
                                 active_checks: n("activeChecks"),
+                                point_providers: n("pointProviders"),
                                 passive_checks: n("passiveChecks"),
                                 generators: names("generators"),
                                 processors: names("processors"),
@@ -2397,6 +2402,41 @@ impl ProxyHooks for JavaSidecar {
             Ok(reply) => issues_of(&reply, &self.name),
             Err(_) => Vec::new(),
         }
+    }
+
+    fn provide_points(&self, msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+        if self.ui.lock().point_providers == 0 {
+            return None;
+        }
+        let mut line = message_json(&MenuMessage {
+            request: msg.request.clone(),
+            response: msg.response.clone(),
+            service: msg.service.clone(),
+            ..Default::default()
+        });
+        line["type"] = "points".into();
+        let set = self.next_id.fetch_add(1, Ordering::Relaxed);
+        line["id"] = set.into();
+        let Ok(reply) = self.exchange(line, self.hook_timeout) else {
+            // An answer that comes too late is not kept.
+            self.drop_points(set);
+            return None;
+        };
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        let points = (reply["points"].as_array()?.iter())
+            .map(|p| ScanPoint::new(text(&p["name"]), text(&p["base"]), ""))
+            .collect();
+        Some((set, points))
+    }
+
+    fn build_point(&self, set: u64, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
+        let payload = webprobe_support::util::b64_encode(payload);
+        let line = serde_json::json!({"type": "point-build", "set": set, "point": point, "payload": payload});
+        b64_field(&self.ask(line)?, "request")
+    }
+
+    fn drop_points(&self, set: u64) {
+        self.tell(serde_json::json!({"type": "points-drop", "id": set}).to_string());
     }
 
     fn scan_passive(&self, msg: &ScanMessage) -> Vec<webprobe_support::issues::ScanIssue> {
@@ -4007,6 +4047,16 @@ mod tests {
         logged("[out] scope changed");
         logged("[out] listeners left: 0");
         sc.issues_added(&[issue("Not heard")]);
+        // WebProbe's own checks use the provider's point too, until they say
+        // that they are done with it.
+        let (set, points) = sc.provide_points(&msg).expect("the provider answers");
+        assert_eq!(points, [ScanPoint::new("own", "base", "")]);
+        assert_eq!(
+            sc.build_point(set, 0, b"\x01'<\xff").as_deref(),
+            Some(&b"GET /own/\x01'<\xff HTTP/1.1\r\n\r\n"[..])
+        );
+        sc.drop_points(set);
+        assert_eq!(sc.build_point(set, 0, b"x"), None);
         sc.unload();
         let log = sc.errors();
         assert!(!log.iter().any(|l| l.contains("Not heard")), "{log:#?}");

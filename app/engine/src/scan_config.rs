@@ -373,7 +373,8 @@ impl FrequentPoints {
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => self.body_params,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => self.body_params,
         }
     }
 }

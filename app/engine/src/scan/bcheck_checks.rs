@@ -424,6 +424,7 @@ fn site_of(ip: &InsertionPoint) -> Option<InsertionPointKind> {
         | IpKind::PathFilename(_)
         | IpKind::ParamName(NameSite::PhpPathInfo)
         | IpKind::Base64 { .. }
+        | IpKind::Extension(_)
         | IpKind::GraphqlArg { .. } => None,
     }
 }
