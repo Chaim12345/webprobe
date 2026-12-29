@@ -914,11 +914,13 @@ fn send_with_opts_timed(
     let mut body = req.to_vec();
     let mut hops = 0;
     loop {
-        let up = if svc_cur.secure {
-            crate::net::send_tls_raw_with(shared, &ctx, &svc_cur.host, svc_cur.port, &body, None)
-        } else {
-            crate::net::send_raw_with(shared, &ctx, &svc_cur.host, svc_cur.port, &body, None)
-        };
+        let up = crate::net::send_to(
+            shared,
+            &ctx,
+            crate::net::SendTarget::new(&svc_cur.host, svc_cur.port, svc_cur.secure),
+            &body,
+            None,
+        );
         let timing = up.timing;
         let handled = up.handled;
         let resp = up.resp.ok_or_else(|| {
@@ -1116,11 +1118,13 @@ fn audit_add(
         });
     // A passive audit sends nothing, not even to fetch a baseline.
     if entry.resp_raw.is_none() && mode == crate::audit_plan::Mode::Active {
-        let up = if entry.https {
-            crate::net::send_tls_raw(shared, &entry.host, entry.port, &entry.req_raw)
-        } else {
-            crate::net::send_raw(shared, &entry.host, entry.port, &entry.req_raw)
-        };
+        let up = crate::net::send_to(
+            shared,
+            &crate::net::SendContext::capture(),
+            crate::net::SendTarget::new(&entry.host, entry.port, entry.https),
+            &entry.req_raw,
+            None,
+        );
         let resp = up.resp.ok_or_else(|| {
             AuditAddError::NoBaseline(up.error.unwrap_or_else(|| "no response".into()))
         })?;

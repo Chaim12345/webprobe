@@ -391,14 +391,77 @@ pub fn run_on(
     stop: &AtomicBool,
 ) -> Result<PortScanRun, PortScanError> {
     let host = host_of(target);
-    let tls = move |port: u16, req: &[u8]| crate::net::send_tls_raw(&shared, &host, port, req).resp;
-    run(target, cfg, stop, &tls)
+    // "Drop all out-of-scope requests" (#831): the connects do not pass
+    // through the send path, so the ports it would refuse are left out here.
+    let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let refused = |port: u16, https: bool| {
+        crate::net::out_of_scope_drop(&shared, https, &host, port, request.as_bytes())
+    };
+    let mut cfg = cfg.clone();
+    let mut why = None;
+    cfg.ports.retain(|&port| {
+        let dropped = refused(port, true).and_then(|_| refused(port, false));
+        let keep = dropped.is_none();
+        why = dropped.or(why.take());
+        keep
+    });
+    if let Some(why) = why {
+        shared.log(&format!("Port scan of {host}: {why}"));
+        if cfg.ports.is_empty() {
+            return Err(PortScanError(why));
+        }
+    }
+    let tls = move |port: u16, req: &[u8]| {
+        let ctx = crate::net::SendContext::capture();
+        let to = crate::net::SendTarget::new(&host, port, true);
+        crate::net::send_to(&shared, &ctx, to, req, None).resp
+    };
+    run(target, &cfg, stop, &tls)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    /// #831: with the drop rule on, only the ports in scope are touched.
+    #[test]
+    fn ports_out_of_scope_are_not_connected_to() {
+        use crate::net::{OutOfScopeRequests, ScopeRule, ScopeRules, set_out_of_scope_requests};
+        let listen = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            (listener, port)
+        };
+        let ((inside, in_port), (outside, out_port)) = (listen(), listen());
+        let shared = crate::net::Shared::in_memory();
+        set_out_of_scope_requests(
+            &shared,
+            OutOfScopeRequests {
+                drop_all: true,
+                ..Default::default()
+            },
+        );
+        let cfg = |ports: &[u16]| PortScanConfig {
+            ports: ports.to_vec(),
+            identify: false,
+            ..Default::default()
+        };
+        let scan = |ports: &[u16]| {
+            let stop = AtomicBool::new(false);
+            run_on(shared.clone(), "127.0.0.1", &cfg(ports), &stop)
+        };
+        let url = format!("http://127.0.0.1:{in_port}/");
+        *shared.scope.lock() = ScopeRules::new(vec![ScopeRule::include(url, false)]);
+        let found = scan(&[in_port, out_port]).unwrap();
+        assert_eq!(found.tried, 1);
+        assert_eq!(found.open[0].port, in_port);
+        assert!(inside.accept().is_ok());
+        assert!(outside.accept().is_err(), "nothing connected");
+        let refused = scan(&[out_port]).unwrap_err();
+        assert!(refused.to_string().contains("out-of-scope"), "{refused}");
+    }
 
     fn no_tls(_: u16, _: &[u8]) -> Option<Vec<u8>> {
         None

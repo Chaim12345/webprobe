@@ -109,6 +109,22 @@ def count(roots, pattern, tests=False):
     return sum(len(rx.findall(read(f, tests))) for r in roots for f in rust_files(r, tests))
 
 
+RAW_CONNECT = re.compile(r"\bconnect(?:_tls)?_target(?:_for)?\s*\(")
+
+
+def raw_connects(roots):
+    """Connections to a target opened past the send path that do not say, in a
+    "// scope:" comment at most three lines above, where the drop rule for
+    out-of-scope requests is asked or why it is not."""
+    total = 0
+    for f in (f for r in roots for f in rust_files(r)):
+        lines = read(f).split("\n")
+        for i, line in enumerate(lines):
+            if RAW_CONNECT.search(line.split("//")[0]):
+                total += not any("// scope:" in above for above in lines[max(0, i - 3):i + 1])
+    return total
+
+
 def struct_fields(path, name):
     """Named fields of `struct <name> { .. }`; 0 when the struct is gone."""
     if not os.path.exists(path):
@@ -278,6 +294,10 @@ def measure(app):
             "history_whole_copies": count(readers, WHOLE_COPY),
             # DL-6: a view keeps the ids of what it lists. Whole items kept in
             # a field are few and bounded (the Dashboard's 2,000 audit items).
+            # docs/SEND-PATH-PLAN.md: a tool names its target and send_to picks
+            # the transport; the four older names are for tests.
+            "sender_by_scheme": count(all_src, r"(?<!fn )\bsend(?:_tls)?_raw(?:_with)?\s*\("),
+            "raw_connects": raw_connects([src for name, src in roots.items() if name != "upstream"]),
             "whole_items_in_views": count([desktop], r"(?m)^\s*(?:pub(?:\([a-z:]+\))?\s+)?\w+:\s*[^;=()\n]*\bHistRow\b"),
         },
     }

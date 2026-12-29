@@ -189,11 +189,13 @@ pub fn prepare(
 /// One exchange of the bytes as they are.
 pub(super) fn wire(shared: &Shared, p: &Prepared) -> Upstream {
     let _tool = crate::net::tool_scope(TOOL);
-    if p.https {
-        crate::net::send_tls_raw(shared, &p.host, p.port, &p.raw)
-    } else {
-        crate::net::send_raw(shared, &p.host, p.port, &p.raw)
-    }
+    crate::net::send_to(
+        shared,
+        &crate::net::SendContext::capture(),
+        crate::net::SendTarget::new(&p.host, p.port, p.https),
+        &p.raw,
+        None,
+    )
 }
 
 fn status_of(up: &Upstream) -> u16 {

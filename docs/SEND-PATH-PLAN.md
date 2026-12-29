@@ -48,13 +48,13 @@ The plain and the TLS sender are about 170 and 150 lines of the same steps in th
 
 **Interfaces:** produces `fn both(f: impl Fn(&Shared, bool, u16))`, which runs `f` against a loopback origin over HTTP and over TLS (certificate setup as in `tls_alpn_h2_roundtrip` in `net/tests.rs`). Later tasks add their cases here.
 
-- [ ] **Step 1:** Write these tests, each through `both`:
+- [x] **Step 1:** Write these tests, each through `both`:
   - `a_send_runs_its_steps_in_order`: an extension handler records the request it sees; a session rule adds `X-Rule: 1`; the jar holds `a=1` for the host. The handler sees both `X-Rule: 1` and `Cookie: a=1`; the origin receives what the handler wrote; the Logger row holds the same bytes.
   - `a_spoofed_answer_is_logged_and_not_sent`: the origin counts 0 connections, the Logger has 1 row, `up.handled` is `Some`.
   - `a_streamed_401_is_not_sent_again`: with a sink whose `streamed()` is true, the origin counts 1 request.
   - `a_session_macros_send_skips_the_handlers`: with `ctx.for_session()` the handler records nothing.
-- [ ] **Step 2:** Run `cargo nextest run -p webprobe-engine-base --all-features -E 'test(send_stages)'`. Expected: all pass on today's code. A test that fails for one scheme only is a difference between the copies: decide which is right, and note it in the PR.
-- [ ] **Step 3:** Commit.
+- [x] **Step 2:** Run `cargo nextest run -p webprobe-engine-base --all-features -E 'test(send_stages)'`. Expected: all pass on today's code. A test that fails for one scheme only is a difference between the copies: decide which is right, and note it in the PR.
+- [x] **Step 3:** Commit.
 
 ### Task 2: One sender
 
@@ -76,12 +76,12 @@ pub fn send_to(
 ) -> Upstream;
 ```
 
-- [ ] **Step 1:** Add `plain_http_refuses_forced_http3` to `send_stages_tests.rs`; it asserts the text in Review focus and 0 connections. It passes today.
-- [ ] **Step 2:** Replace `ntlm_auth::Server` by `SendTarget` (`tls` becomes `https`).
-- [ ] **Step 3:** Move the body of `send_raw_with` into `send_to`. The transport is one private `fn exchange(shared, ctx, to, request, sink) -> Upstream`, which calls `send_tls_inner` or `send_from`. Both keep what differs today: the HTTP/3 refusal for plain HTTP, and in test builds the budgeted transport, which TLS does not support. The `WB_TRACE` slow-exchange line now covers TLS too.
-- [ ] **Step 4:** `send_raw`, `send_raw_with`, `send_tls_raw` and `send_tls_raw_with` become calls of `send_to`. The body in `conn_reuse.rs` goes.
-- [ ] **Step 5:** Run `-E 'package(webprobe-engine-base) & test(net::)'`. Expected: all pass, no test edited.
-- [ ] **Step 6:** Commit.
+- [x] **Step 1:** Add `plain_http_refuses_forced_http3` to `send_stages_tests.rs`; it asserts the text in Review focus and 0 connections. It passes today.
+- [x] **Step 2:** Replace `ntlm_auth::Server` by `SendTarget` (`tls` becomes `https`).
+- [x] **Step 3:** Move the body of `send_raw_with` into `send_to`. The transport is one `fn one_exchange(shared, ctx, to, request, sink) -> Upstream`, which calls `send_tls_inner` or `send_from`. Both keep what differs today: the HTTP/3 refusal for plain HTTP, and in test builds the budgeted transport, which TLS does not support. The `WB_TRACE` slow-exchange line now covers TLS too.
+- [x] **Step 4:** `send_raw`, `send_raw_with`, `send_tls_raw` and `send_tls_raw_with` become calls of `send_to`. The body in `conn_reuse.rs` goes.
+- [x] **Step 5:** Run `-E 'package(webprobe-engine-base) & test(net::)'`. Expected: all pass, no test edited.
+- [x] **Step 6:** Commit.
 
 ### Task 3: Callers name a target, and connections state their scope check
 
@@ -89,11 +89,11 @@ pub fn send_to(
 
 **Interfaces:** consumes `send_to`. Produces two gate counts: `sender_by_scheme` (uses of the four old names outside tests) and `raw_connects` (calls of `connect_target`, `connect_tls_target` and their `_for` forms outside tests and the `upstream` crate, on lines not preceded by a `// scope: ` comment).
 
-- [ ] **Step 1:** Add a fixture case for each count to `scripts/test-arch-gate.py`; run it. Expected: FAIL, unknown count.
-- [ ] **Step 2:** Add the counts and run `arch-gate.py --update`.
-- [ ] **Step 3:** Change the callers to `send_to`; delete the four old functions once only tests use them, and change those tests with them. `sender_by_scheme` reaches 0.
-- [ ] **Step 4:** At each direct connection, write `// scope: ` and where the request was checked, or why no check applies (TLS pass-through sees no request; WebProbe's own services are not targets). A place with neither gets the check. `raw_connects` reaches 0.
-- [ ] **Step 5:** Run `-E 'test(net::) | test(intruder) | test(authz) | test(graphql) | test(crawl)'` and the gate. Expected: pass. Commit.
+- [x] **Step 1:** Add a fixture case for each count to `scripts/test-arch-gate.py`; run it. Expected: FAIL, unknown count.
+- [x] **Step 2:** Add the counts and run `arch-gate.py --update`.
+- [x] **Step 3:** Change the callers to `send_to`; the four old functions stay as short forms for tests. `sender_by_scheme` reaches 0.
+- [x] **Step 4:** At each direct connection, write `// scope: ` and where the request was checked, or why no check applies (TLS pass-through sees no request; WebProbe's own services are not targets). A place with neither gets the check. `raw_connects` reaches 0.
+- [x] **Step 5:** Run `-E 'test(net::) | test(intruder) | test(authz) | test(graphql) | test(crawl)'` and the gate. Expected: pass. Commit.
 
 ### Task 4: Groups take the shared steps
 

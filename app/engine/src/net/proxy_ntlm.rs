@@ -118,6 +118,7 @@ pub(super) fn send(
     }
 
     shared.conn.opened.fetch_add(1, Ordering::SeqCst);
+    // scope: asked in `send_to`
     let tcp =
         webprobe_upstream::upstream::connect_target_for(config, host, port, ctx.task_timeouts)?;
     let mut stream = UpstreamConn::Plain(tcp);

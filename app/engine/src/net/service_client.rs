@@ -54,10 +54,12 @@ pub fn ask_service(
         let mut config = (*verified_client_config_with_roots(roots)).clone();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let client = rustls::ClientConnection::new(Arc::new(config), name)?;
+        // scope: a service WebProbe itself uses, not a target
         let tcp = upstream::connect_tls_target(&route, host, port)?;
         tcp.set_read_timeout(timeout)?;
         UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(client, tcp)))
     } else {
+        // scope: a service WebProbe itself uses, not a target
         let tcp = upstream::connect_target(&route, host, port)?;
         tcp.set_read_timeout(timeout)?;
         UpstreamConn::Plain(tcp)

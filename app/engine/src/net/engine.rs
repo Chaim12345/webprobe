@@ -1061,6 +1061,7 @@ pub(super) fn serve_tunnel(
             return;
         }
         let config = shared.upstream_for(&to);
+        // scope: TLS pass-through, no request can be seen
         let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &to, to_port)
         {
             Ok(s) => s,
@@ -2265,25 +2266,13 @@ pub(super) fn deliver<S: ProxyIo>(
         shared.log(&format!("An extension sent {host}:{port} to {to}"));
     }
     let secure = service.secure || (!moved && redirect_forces_tls(shared, came_in_on));
-    let up = if secure {
-        send_tls_raw_with(
-            shared,
-            &context,
-            &up_host,
-            up_port,
-            &wire_req,
-            Some(&mut sink),
-        )
-    } else {
-        send_raw_with(
-            shared,
-            &context,
-            &up_host,
-            up_port,
-            &wire_req,
-            Some(&mut sink),
-        )
-    };
+    let up = send_to(
+        shared,
+        &context,
+        SendTarget::new(&up_host, up_port, secure),
+        &wire_req,
+        Some(&mut sink),
+    );
     // The outer exchange's own outcome, returned with it: hooks,
     // interception and nested sends cannot change it.
     let exchange_reusable = up.reusable;

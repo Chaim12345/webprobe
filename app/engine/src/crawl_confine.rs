@@ -273,6 +273,7 @@ impl Confine {
     fn dial(&self, authority: &str) -> Option<TcpStream> {
         let (host, port) = host_and_port(authority)?;
         let config = self.shared.upstream_for(host);
+        // scope: only to the crawl target, see `admits`
         match upstream::connect_tls_target_for(&config, host, port, self.ctx.task_timeouts) {
             Ok(conn) => {
                 self.reached.store(true, Ordering::SeqCst);
@@ -411,12 +412,8 @@ impl Confine {
             stop: &self.stop,
             streams: false,
         };
-        let send = if https {
-            crate::net::send_tls_raw_with
-        } else {
-            crate::net::send_raw_with
-        };
-        let up = send(&self.shared, &self.ctx, &host, port, req, Some(&mut answer));
+        let to = crate::net::SendTarget::new(&host, port, https);
+        let up = crate::net::send_to(&self.shared, &self.ctx, to, req, Some(&mut answer));
         let streamed = answer.streams;
         drop(answer);
         let Some(resp) = up.resp else {

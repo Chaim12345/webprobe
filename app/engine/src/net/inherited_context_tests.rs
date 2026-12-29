@@ -105,9 +105,15 @@ fn inherited_net_old_cancel_new_owner_reset_blocks_plain_tls_helpers_and_macro()
             assert!(send_raw(&sh, "127.0.0.1", port, raw).resp.is_none());
             let ctx = SendContext::capture();
             assert!(
-                send_from(&sh, &ctx, "127.0.0.1", port, raw, None)
-                    .resp
-                    .is_none()
+                one_exchange(
+                    &sh,
+                    &ctx,
+                    SendTarget::new("127.0.0.1", port, false),
+                    raw,
+                    None
+                )
+                .resp
+                .is_none()
             );
             assert!(send_inner(&sh, &ctx, "127.0.0.1", port, raw, None).is_err());
             assert!(send_tls_raw(&sh, "127.0.0.1", port, raw).resp.is_none());

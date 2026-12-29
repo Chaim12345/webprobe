@@ -2,7 +2,7 @@
 
 use super::scripts::{Answer, GuardedPort, Outgoing, ScriptErr, ScriptHosts, ScriptPort};
 use super::{ApiWorkspace, Operation, Vars, enabled, resolve};
-use crate::net::{Shared, send_raw, send_tls_raw, tool_scope};
+use crate::net::{SendContext, SendTarget, Shared, send_to, tool_scope};
 use webprobe_support::util;
 
 /// The hosts of the operations left in, and those the workspace allows.
@@ -35,11 +35,13 @@ pub(super) fn with_port<T>(
     let wire = |o: &Outgoing| {
         let _tool = tool_scope(tool);
         let started = std::time::Instant::now();
-        let up = if o.https {
-            send_tls_raw(shared, &o.host, o.port, &o.raw)
-        } else {
-            send_raw(shared, &o.host, o.port, &o.raw)
-        };
+        let up = send_to(
+            shared,
+            &SendContext::capture(),
+            SendTarget::new(&o.host, o.port, o.https),
+            &o.raw,
+            None,
+        );
         match up.resp.filter(|r| !r.is_empty()) {
             Some(raw) => Ok(Answer {
                 raw: raw.into(),

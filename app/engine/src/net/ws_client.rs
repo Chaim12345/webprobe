@@ -77,6 +77,7 @@ fn ask(
     let config = shared.upstream_for(host);
     let read_timeout = webprobe_support::dns::socket_timeout(read_timeout_ms_for(timeouts));
     let mut conn = if tls {
+        // scope: asked at the top of `ask`
         let tcp =
             webprobe_upstream::upstream::connect_tls_target_for(&config, host, port, timeouts)?;
         tcp.set_read_timeout(read_timeout).ok();
@@ -93,6 +94,7 @@ fn ask(
             UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(c, tcp)))
         }
     } else {
+        // scope: asked at the top of `ask`
         let tcp = webprobe_upstream::upstream::connect_target_for(&config, host, port, timeouts)?;
         tcp.set_read_timeout(read_timeout).ok();
         UpstreamConn::Plain(tcp)

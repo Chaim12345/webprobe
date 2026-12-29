@@ -580,11 +580,13 @@ pub fn sender(
 ) -> impl Fn(&Recorded, &[u8]) -> Result<Vec<u8>, NoAnswer> + Sync {
     move |item: &Recorded, request: &[u8]| {
         let _tool = crate::net::tool_scope(TOOL);
-        let up = if item.https {
-            crate::net::send_tls_raw(&shared, &item.host, item.port, request)
-        } else {
-            crate::net::send_raw(&shared, &item.host, item.port, request)
-        };
+        let up = crate::net::send_to(
+            &shared,
+            &crate::net::SendContext::capture(),
+            crate::net::SendTarget::new(&item.host, item.port, item.https),
+            request,
+            None,
+        );
         up.resp
             .ok_or_else(|| NoAnswer(up.error.unwrap_or_else(|| "no answer".into())))
     }

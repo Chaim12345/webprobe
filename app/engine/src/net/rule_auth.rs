@@ -52,11 +52,13 @@ pub fn send_token_request(
 ) -> Result<TokenAnswer, OAuthError> {
     let ctx = SendContext::capture().for_session();
     let (host, port, raw) = (&request.host, request.port, &request.raw);
-    let up = if request.https {
-        send_tls_raw_with(shared, &ctx, host, port, raw, None)
-    } else {
-        send_raw_with(shared, &ctx, host, port, raw, None)
-    };
+    let up = send_to(
+        shared,
+        &ctx,
+        SendTarget::new(host, port, request.https),
+        raw,
+        None,
+    );
     let Some(resp) = up.resp.filter(|r| !r.is_empty()) else {
         return Err(OAuthError::NoResponse(up.error.unwrap_or_default()));
     };

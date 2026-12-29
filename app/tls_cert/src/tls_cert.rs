@@ -235,6 +235,7 @@ pub fn capture(
     let mut conn = ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
     // The transport follows the effective route; fail closed, never fall
     // back to a direct connection.
+    // scope: asked by the certificate check that calls this
     let mut tcp = webprobe_upstream::upstream::connect_tls_target(route, host, port)?;
     tcp.set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;

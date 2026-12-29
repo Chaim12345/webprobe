@@ -20,14 +20,6 @@ use super::egress_state::IdleKey;
 use super::platform_auth::{challenge_at, with_authorization};
 use super::*;
 
-/// The host, port and scheme a request goes to.
-#[derive(Clone, Copy)]
-pub(crate) struct Server<'a> {
-    pub host: &'a str,
-    pub port: u16,
-    pub tls: bool,
-}
-
 /// The status and the `WWW-Authenticate` values of a response.
 fn asked(resp: &[u8]) -> (String, Vec<String>) {
     let end = util::find_head_end(resp).unwrap_or(resp.len());
@@ -84,13 +76,14 @@ fn connect(
     ctx: &SendContext,
     policy: Option<&EffectiveTlsPolicy>,
     config: &webprobe_upstream::upstream::UpstreamConfig,
-    to: Server<'_>,
+    to: SendTarget<'_>,
 ) -> Result<UpstreamConn, NtlmSendError> {
     shared.conn.opened.fetch_add(1, Ordering::SeqCst);
     let timeout = webprobe_support::dns::socket_timeout(
         webprobe_support::dns::read_timeout_ms_for(ctx.task_timeouts),
     );
     let Some(policy) = policy else {
+        // scope: asked in `send_to`
         let tcp = webprobe_upstream::upstream::connect_target_for(
             config,
             to.host,
@@ -101,6 +94,7 @@ fn connect(
         return Ok(UpstreamConn::Plain(tcp));
     };
     if super::legacy_tls::wanted(shared, to.host) {
+        // scope: asked in `send_to`
         let tcp = webprobe_upstream::upstream::connect_tls_target_for(
             config,
             to.host,
@@ -135,7 +129,7 @@ pub(crate) fn possible(ctx: &SendContext) -> bool {
 pub(crate) fn send(
     shared: &Shared,
     ctx: &SendContext,
-    to: Server<'_>,
+    to: SendTarget<'_>,
     login: &Login,
     request: &[u8],
     mut sink: Option<&mut (dyn ResponseSink + '_)>,
@@ -143,7 +137,7 @@ pub(crate) fn send(
     const PROTOCOL: &str = "HTTP/1.1";
     let config = shared.upstream_for(to.host);
     let request = as_http1(&util::origin_form(request)).into_owned();
-    let request = if to.tls {
+    let request = if to.https {
         request
     } else {
         webprobe_upstream::upstream::absolute_form_request(&config, &request, to.host, to.port)
@@ -152,7 +146,7 @@ pub(crate) fn send(
     // request would log in again, at three messages each. Only a sender
     // that asked for a connection of its own gets one.
     let keep = ctx_choice(ctx).and_then(|c| c.reuse.h1).unwrap_or(true);
-    let policy = if to.tls {
+    let policy = if to.https {
         let policy = EffectiveTlsPolicy::capture_for(shared, to.host, ctx);
         Some(policy.map_err(|e| e.to_string())?)
     } else {

@@ -183,6 +183,15 @@ check("a file moved without the helper is counted, a test's is not",
       "WORSE   direct_file_moves: 0 -> 1" in gate(app).stdout)
 
 with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\npub fn send_raw() {}\nfn f() { net::send_tls_raw_with(a); send_to(a); }\n#[cfg(test)]\nmod tests { fn g() { send_raw(a); } }\n")
+check("a sender picked by scheme is counted, a definition and a test's are not",
+      "WORSE   sender_by_scheme: 0 -> 1" in gate(app).stdout)
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\nfn f() {\n    // scope: asked by the caller\n    let a = connect_target(b);\n    let c = 1;\n    let d = 2;\n    let e = connect_tls_target_for(b);\n}\n")
+check("a connection that does not state its scope check is counted",
+      "WORSE   raw_connects: 0 -> 1" in gate(app).stdout)
+
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("use crate::{a::A};\npub struct B;\n")
 r = gate(app)
 check("a new cycle fails", r.returncode == 1 and "module cycle grew or is new: core:a, core:b" in r.stdout)
