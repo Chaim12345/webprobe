@@ -289,7 +289,11 @@ impl ApiSession {
             let raw = with_port(&shared, &self.script_hosts, "Session", |port| {
                 prepare_within(op, &self.ws, &mut vars, &rules, port, &mut notes)
             });
-            if let Ok(entry) = crate::crawl::fetch_request(&shared, op.https, &raw)
+            if super::excluded(&shared, op.https, &raw) {
+                // As when the scan began: a login that the scope excludes is
+                // not sent during the audit either.
+                notes.push(super::left_out(op));
+            } else if let Ok(entry) = crate::crawl::fetch_request(&shared, op.https, &raw)
                 && let Some(resp) = entry.resp_raw.as_deref()
             {
                 let sent = entry.req_raw.to_vec();

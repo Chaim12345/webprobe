@@ -977,6 +977,8 @@ pub struct ApiRun {
     pub tests: Vec<TestResult>,
     /// The variables as the last operation left them.
     pub vars: Vars,
+    /// Operations not sent because the scope excludes them.
+    pub left_out: usize,
 }
 
 impl ApiRun {
@@ -1000,6 +1002,11 @@ pub fn enabled<'a>(
     ws: &'a ApiWorkspace,
 ) -> impl Iterator<Item = &'a Operation> + 'a {
     ops.iter().filter(|o| !ws.disabled.contains(&o.name))
+}
+
+/// The log's line for an operation that is not sent.
+fn left_out(op: &Operation) -> String {
+    format!("{}: left out, the scope excludes it", op.name)
 }
 
 /// Whether an exclude rule names what `raw` asks for.
@@ -1047,7 +1054,10 @@ pub fn run_operations(
             ));
         }
         if excluded(shared, op.https, &raw) {
-            log(format!("{}: left out, the scope excludes it", op.name));
+            out.left_out += 1;
+            // What its scripts said is told as for the others.
+            notes.push(left_out(op));
+            notes.into_iter().for_each(&mut *log);
             continue;
         }
         match crate::crawl::fetch_request(shared, op.https, &raw) {

@@ -60,6 +60,15 @@ pub fn exchange_one_gated_with(
     exchange_one_inner(shared, ctx, https, host, port, raw, false)
 }
 
+/// What sending "nothing" gives: an extension built no request for its
+/// insertion point (`inject_payload` is empty then), so there is none.
+pub fn no_request() -> net::Upstream {
+    net::Upstream {
+        error: Some("the extension built no request".into()),
+        ..Default::default()
+    }
+}
+
 fn exchange_one_inner(
     shared: &Arc<Shared>,
     ctx: &net::SendContext,
@@ -69,6 +78,10 @@ fn exchange_one_inner(
     raw: &[u8],
     wait_for_pause: bool,
 ) -> (net::Upstream, std::time::Duration) {
+    // Whoever sends: an empty request would still open a connection.
+    if raw.is_empty() {
+        return (no_request(), std::time::Duration::ZERO);
+    }
     #[cfg(test)]
     if let Some(context) = crate::scan_lifecycle::captured() {
         // Check the inherited owner before entering legacy pause machinery.
@@ -339,6 +352,18 @@ mod pool_tests {
             }
         });
         (port, seen)
+    }
+
+    /// A request that was not built opens no connection, whoever sends it.
+    #[test]
+    fn an_empty_request_is_not_sent() {
+        let (port, seen) = timed_server("200 OK");
+        let shared = net::Shared::in_memory();
+        let up = exchange_one(&shared, false, "127.0.0.1", port, b"");
+        assert!(up.resp.is_none());
+        assert_eq!(up.error.as_deref(), Some("the extension built no request"));
+        send_n(&shared, port, 1);
+        assert_eq!(seen.lock().unwrap().len(), 1, "only the real one");
     }
 
     fn send_n(shared: &Arc<Shared>, port: u16, n: usize) {

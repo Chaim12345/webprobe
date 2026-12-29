@@ -77,3 +77,45 @@ fn a_missing_url_list_ends_the_run() {
     assert!(err.contains("--scope-urls"), "{err}");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// A definition whose operations are all excluded is no failure of the
+/// target: the other things to scan are scanned.
+#[test]
+fn a_definition_that_the_scope_excludes_does_not_end_the_scan() {
+    let data = fresh("data-definition");
+    let definition = data.join("api.json");
+    let exc = data.join("out.txt");
+    std::fs::write(
+        &definition,
+        r#"{"openapi": "3.0.0", "info": {"title": "t", "version": "1"},
+            "servers": [{"url": "http://127.0.0.1:9/api"}],
+            "paths": {"/reset": {"get": {"responses": {"200": {"description": "ok"}}}}}}"#,
+    )
+    .unwrap();
+    std::fs::write(&exc, "http://127.0.0.1:9/api\n").unwrap();
+    let (definition, exc) = (definition.display().to_string(), exc.display().to_string());
+    let scan = [
+        "scan",
+        "--api-definition",
+        &definition,
+        "--scope-exclude-urls",
+        &exc,
+    ];
+    let alone = headless(&scan, &data);
+    let err = String::from_utf8_lossy(&alone.stderr);
+    assert_eq!(alone.status.code(), Some(1), "{err}");
+    assert!(err.contains("left out, the scope excludes it"), "{err}");
+    assert!(err.contains("nothing is left to scan"), "{err}");
+
+    let with_url = headless(&[&scan[..], &["http://127.0.0.1:9/"]].concat(), &data);
+    let err = String::from_utf8_lossy(&with_url.stderr);
+    assert!(
+        err.contains("the scope excludes all of its operations"),
+        "{err}"
+    );
+    assert!(
+        err.contains("nothing was tested at http://127.0.0.1:9/"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&data);
+}

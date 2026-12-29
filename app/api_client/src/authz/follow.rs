@@ -25,7 +25,11 @@ pub type Only = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct Status {
     pub enabled: bool,
     pub paused: bool,
+    /// Whether live replay sends state-changing methods.
     pub include_state_changing: bool,
+    /// Whether the user's own runs do too: not when an agent's call allowed
+    /// it, which was for that call's origins.
+    pub runs_include_state_changing: bool,
     pub queued: usize,
     pub dropped: usize,
     /// Requests the filter left out.
@@ -39,6 +43,7 @@ pub fn status(shared: &Shared) -> Status {
         enabled: follow.enabled,
         paused: follow.paused,
         include_state_changing: follow.include_state_changing,
+        runs_include_state_changing: follow.include_state_changing && !follow.include_within_only,
         queued: follow.queue.len(),
         dropped: follow.dropped,
         filtered: follow.filtered,
@@ -50,13 +55,23 @@ pub fn set_paused(shared: &Shared, paused: bool) {
     slot(shared).follow.lock().paused = paused;
 }
 
+/// The user's own switch: it holds for live replay and for their runs.
 pub fn set_include_state_changing(shared: &Shared, on: bool) {
-    slot(shared).follow.lock().include_state_changing = on;
+    let state = slot(shared);
+    let mut follow = state.follow.lock();
+    follow.include_state_changing = on;
+    follow.include_within_only = false;
+}
+
+/// Following for the URLs `only` is true of, as an agent's call asks for it.
+struct Within {
+    only: Only,
+    include_state_changing: bool,
 }
 
 /// Note where the history ends, so that only what comes after is taken.
 /// False when nothing changes.
-fn arm(shared: &Shared, on: bool, only: Option<Only>) -> Option<u64> {
+fn arm(shared: &Shared, on: bool, within: Option<Within>) -> Option<u64> {
     let state = slot(shared);
     let mut follow = state.follow.lock();
     if follow.enabled == on {
@@ -69,7 +84,16 @@ fn arm(shared: &Shared, on: bool, only: Option<Only>) -> Option<u64> {
     follow.dropped = 0;
     follow.filtered = 0;
     follow.sessions = Default::default();
-    follow.only = only;
+    if follow.only.is_some() {
+        // What that call allowed ends with it, whoever switches it off.
+        follow.include_state_changing = false;
+        follow.include_within_only = false;
+    }
+    if let Some(within) = &within {
+        follow.include_state_changing = within.include_state_changing;
+        follow.include_within_only = within.include_state_changing;
+    }
+    follow.only = within.map(|w| w.only);
     if on {
         follow.cursor = Default::default();
         let _ = shared.history.read_new(&mut follow.cursor, |_| None::<()>);
@@ -83,13 +107,22 @@ pub fn set_enabled(shared: &Arc<Shared>, on: bool) -> Result<(), AuthzError> {
     switch(shared, on, None)
 }
 
-/// Switch following on for the URLs `only` is true of.
-pub fn enable_within(shared: &Arc<Shared>, only: Only) -> Result<(), AuthzError> {
-    switch(shared, true, Some(only))
+/// Switch following on for the URLs `only` is true of, with or without the
+/// state-changing methods. Neither outlasts it.
+pub fn enable_within(
+    shared: &Arc<Shared>,
+    only: Only,
+    include_state_changing: bool,
+) -> Result<(), AuthzError> {
+    let within = Within {
+        only,
+        include_state_changing,
+    };
+    switch(shared, true, Some(within))
 }
 
-fn switch(shared: &Arc<Shared>, on: bool, only: Option<Only>) -> Result<(), AuthzError> {
-    let Some(generation) = arm(shared, on, only) else {
+fn switch(shared: &Arc<Shared>, on: bool, within: Option<Within>) -> Result<(), AuthzError> {
+    let Some(generation) = arm(shared, on, within) else {
         return Ok(());
     };
     if !on {
@@ -370,23 +403,25 @@ pub(super) mod tests {
     fn only_what_the_caller_named_is_followed() {
         let site = Site::start();
         let shared = shared_for(&site);
-        assert!(
-            arm(
-                &shared,
-                true,
-                Some(Arc::new(|url: &str| url.ends_with("/me")))
-            )
-            .is_some()
-        );
+        let within = Within {
+            only: Arc::new(|url: &str| url.ends_with("/me")),
+            include_state_changing: true,
+        };
+        assert!(arm(&shared, true, Some(within)).is_some());
+        let now = status(&shared);
+        assert!(now.include_state_changing && !now.runs_include_state_changing);
         proxied(&shared, &site, "GET", "/public", 1);
         proxied(&shared, &site, "GET", "/me", 2);
         drain(&shared);
         let rows = current(&shared).rows.clone();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].history_id, 2);
-        // Switched off, the next one who follows is not bound by it.
+        // Switched off, the next one who follows is not bound by it, and
+        // does not send what only that call allowed.
         arm(&shared, false, None);
         armed(&shared);
+        let now = status(&shared);
+        assert!(!now.include_state_changing && !now.runs_include_state_changing);
         proxied(&shared, &site, "GET", "/public", 3);
         drain(&shared);
         assert_eq!(current(&shared).rows.len(), 2);

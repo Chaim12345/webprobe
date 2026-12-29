@@ -4,8 +4,10 @@
 // value inside an encoding of the application's own. WebProbe's checks attack
 // them after the points it finds itself.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
+use webprobe_support::cancel::CancelToken;
 use webprobe_support::ext::{HttpService, ProxyHooks, ScanMessage};
 use webprobe_support::insertion::{BuildsPoint, ExtensionPoint};
 
@@ -20,7 +22,13 @@ use crate::scan_config::ScanConfig;
 struct PointSet {
     extension: Weak<dyn ProxyHooks>,
     set: u64,
+    /// The stop flag of the scan that asked for them.
+    stop: Arc<CancelToken>,
 }
+
+/// So many requests in a row that an extension did not build, or not in time,
+/// end the payloads at that point: each may take the whole wait for a handler.
+const MAX_FAILED_BUILDS: u32 = 5;
 
 impl Drop for PointSet {
     fn drop(&mut self) {
@@ -33,12 +41,28 @@ impl Drop for PointSet {
 struct Place {
     set: Arc<PointSet>,
     index: usize,
+    name: String,
+    /// Builds that failed since the last that did not.
+    failed: AtomicU32,
 }
 
 impl BuildsPoint for Place {
     fn build(&self, payload: &[u8]) -> Option<Vec<u8>> {
+        let stopped = || self.set.stop.is_cancelled();
+        if stopped() || self.failed.load(Ordering::SeqCst) >= MAX_FAILED_BUILDS {
+            return None;
+        }
         let extension = self.set.extension.upgrade()?;
-        extension.build_point(self.set.set, self.index, payload)
+        let built = extension
+            .build_point(self.set.set, self.index, payload, &stopped)
+            .filter(|request| !request.is_empty());
+        if built.is_some() {
+            self.failed.store(0, Ordering::SeqCst);
+        } else if !stopped() && self.failed.fetch_add(1, Ordering::SeqCst) + 1 == MAX_FAILED_BUILDS
+        {
+            extension.point_given_up(&self.name, MAX_FAILED_BUILDS);
+        }
+        built
     }
 
     fn is_from(&self, extension: &Arc<dyn ProxyHooks>) -> bool {
@@ -56,7 +80,13 @@ pub fn extension_points(
     entry: &HistEntry,
     config: &ScanConfig,
 ) -> Vec<InsertionPoint> {
-    let (points, left_out) = points_of(&crate::ext_host::active_hooks(shared), entry, config);
+    let stop = shared.scan.run().stop.clone();
+    let hooks = crate::ext_host::active_hooks(shared);
+    let (points, left_out) = points_of(&hooks, entry, config, &stop);
+    if stop.is_cancelled() {
+        // Those left out were not asked for.
+        return points;
+    }
     for p in left_out {
         shared.log(&format!(
             "Scanner: the insertion point {} of an extension is left out: the extension built no request for it, or one that is not text",
@@ -70,28 +100,37 @@ fn points_of(
     extensions: &[Arc<dyn ProxyHooks>],
     entry: &HistEntry,
     config: &ScanConfig,
+    stop: &Arc<CancelToken>,
 ) -> (Vec<InsertionPoint>, Vec<InsertionPoint>) {
     let mut out = Vec::new();
     for extension in extensions {
+        if stop.is_cancelled() {
+            break;
+        }
         if extension.ui().is_none_or(|u| u.point_providers == 0) {
             continue;
         }
-        let Some((set, points)) = extension.provide_points(&ScanMessage {
+        let message = ScanMessage {
             request: entry.req_raw.to_vec(),
             response: entry.resp_raw.as_ref().map(|r| r.to_vec()),
             service: HttpService::new(&entry.host, entry.port, entry.https),
             points: Vec::new(),
-        }) else {
+        };
+        let Some((set, points)) = extension.provide_points(&message, &|| stop.is_cancelled())
+        else {
             continue;
         };
         let set = Arc::new(PointSet {
             extension: Arc::downgrade(extension),
             set,
+            stop: Arc::clone(stop),
         });
         out.extend(points.into_iter().enumerate().map(|(index, p)| {
             let place = Place {
                 set: set.clone(),
                 index,
+                name: p.name.clone(),
+                failed: AtomicU32::new(0),
             };
             InsertionPoint::new(
                 IpKind::Extension(ExtensionPoint(Arc::new(place))),
@@ -123,6 +162,9 @@ mod tests {
     struct Hex {
         providers: usize,
         dropped: Mutex<Vec<u64>>,
+        /// The payloads it was asked for, and the points no longer asked for.
+        asked: AtomicU32,
+        given_up: Mutex<Vec<(String, u32)>>,
     }
 
     impl ProxyHooks for Hex {
@@ -135,7 +177,11 @@ mod tests {
                 ..Default::default()
             })
         }
-        fn provide_points(&self, msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+        fn provide_points(
+            &self,
+            msg: &ScanMessage,
+            _: &dyn Fn() -> bool,
+        ) -> Option<(u64, Vec<ScanPoint>)> {
             assert_eq!(msg.request, REQ.as_bytes());
             assert_eq!(
                 msg.response.as_deref(),
@@ -144,7 +190,14 @@ mod tests {
             let point = |name: &str| ScanPoint::new(name, "1", "");
             Some((7, vec![point("h"), point("gone"), point("h"), point("raw")]))
         }
-        fn build_point(&self, set: u64, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
+        fn build_point(
+            &self,
+            set: u64,
+            point: usize,
+            payload: &[u8],
+            _: &dyn Fn() -> bool,
+        ) -> Option<Vec<u8>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
             let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
             let request = format!("GET /?h={hex} HTTP/1.1\r\nHost: h.test\r\n\r\n").into_bytes();
             match point {
@@ -155,6 +208,9 @@ mod tests {
         }
         fn drop_points(&self, set: u64) {
             self.dropped.lock().push(set);
+        }
+        fn point_given_up(&self, name: &str, failures: u32) {
+            self.given_up.lock().push((name.into(), failures));
         }
     }
 
@@ -180,7 +236,12 @@ mod tests {
         });
         let config = ScanConfig::default();
         let shown: Arc<dyn ProxyHooks> = hex.clone();
-        let (points, left_out) = points_of(std::slice::from_ref(&shown), &entry(), &config);
+        let (points, left_out) = points_of(
+            std::slice::from_ref(&shown),
+            &entry(),
+            &config,
+            &Arc::default(),
+        );
         let names = |of: &[InsertionPoint]| -> Vec<(String, usize)> {
             (of.iter())
                 .map(|p| (p.name.clone(), p.occurrence))
@@ -223,11 +284,98 @@ mod tests {
         drop(last);
         assert_eq!(*hex.dropped.lock(), [7]);
         // A point that is still held does not keep the extension.
-        let held = points_of(std::slice::from_ref(&shown), &entry(), &config).0;
+        let held = points_of(
+            std::slice::from_ref(&shown),
+            &entry(),
+            &config,
+            &Arc::default(),
+        )
+        .0;
         let gone = Arc::downgrade(&hex);
         drop((hex, shown));
         assert!(gone.upgrade().is_none());
         assert_eq!(inject_payload(REQ, &held[0], "x"), "");
+    }
+
+    /// A point whose extension keeps failing is not asked for ever, one that
+    /// builds again in between is, and a stopped scan asks for nothing.
+    #[test]
+    fn a_point_that_keeps_failing_is_given_up_and_a_stop_ends_the_asking() {
+        let hex = Arc::new(Hex {
+            providers: 1,
+            ..Default::default()
+        });
+        let shown: Arc<dyn ProxyHooks> = hex.clone();
+        let stop: Arc<CancelToken> = Arc::default();
+        let config = ScanConfig::default();
+        let extensions = std::slice::from_ref(&shown);
+        let (points, _) = points_of(extensions, &entry(), &config, &stop);
+        let asked = || hex.asked.swap(0, Ordering::SeqCst);
+        asked();
+        let build = |point: usize, payload: &str| inject_payload(REQ, &points[point], payload);
+        for _ in 0..3 {
+            for _ in 1..MAX_FAILED_BUILDS {
+                assert_eq!(build(0, "no"), "");
+            }
+            assert_ne!(build(0, "yes"), "");
+        }
+        assert_eq!(asked(), 3 * MAX_FAILED_BUILDS);
+        assert!(hex.given_up.lock().is_empty());
+        for _ in 0..20 {
+            assert_eq!(build(0, "no"), "");
+        }
+        assert_eq!(asked(), MAX_FAILED_BUILDS);
+        assert_eq!(build(0, "yes"), "", "given up");
+        assert_eq!(*hex.given_up.lock(), [("h".into(), MAX_FAILED_BUILDS)]);
+        assert_ne!(build(1, "yes"), "", "the other point goes on");
+        asked();
+        stop.cancel();
+        assert_eq!(build(1, "yes"), "");
+        assert!(points_of(extensions, &entry(), &config, &stop).0.is_empty());
+        assert_eq!(asked(), 0);
+    }
+
+    /// What a check sends when the extension built no request: nothing, on
+    /// the paths beside the scan's own `exchange` too.
+    #[test]
+    fn a_request_that_was_not_built_is_not_sent_for_a_stored_pair_or_a_bcheck() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hex: Arc<dyn ProxyHooks> = Arc::new(Hex {
+            providers: 1,
+            ..Default::default()
+        });
+        let (points, _) = points_of(
+            std::slice::from_ref(&hex),
+            &entry(),
+            &ScanConfig::default(),
+            &Arc::default(),
+        );
+        let item = webprobe_stored::stored::Item {
+            entry: entry(),
+            req: REQ.into(),
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+        };
+        let pair = webprobe_stored::stored::Pair {
+            item: item.clone(),
+            point: points[0].clone(),
+            retrieval: item,
+            injection: (Vec::new(), None),
+            influence: false,
+        };
+        let cx = crate::scan::PairCtx::new(Shared::in_memory(), pair);
+        let request = inject_payload(REQ, &points[0], "no");
+        assert!(cx.send_following(&cx.pair.item, &request).is_empty());
+        assert!(listener.accept().is_err(), "no connection was opened");
+        let place = crate::scan::bcheck_checks::to_bcheck_ip(&points[0], REQ, false, "h.test")
+            .place
+            .expect("the extension places it");
+        assert!((place.0)("no").is_none());
+        let built = (place.0)("yes").expect("a request");
+        assert!(built.url.ends_with("/?h=796573"), "{}", built.url);
     }
 
     /// The configuration's limit holds, and an extension without a provider
@@ -243,7 +391,9 @@ mod tests {
                 providers,
                 ..Default::default()
             });
-            points_of(&[hex], &entry(), &config).0.len()
+            points_of(&[hex], &entry(), &config, &Arc::default())
+                .0
+                .len()
         };
         assert_eq!((with(1), with(0)), (1, 0));
     }

@@ -601,7 +601,29 @@ fn an_expired_token_is_refreshed_for_the_scanner() {
         "a request without the credential stays without"
     );
     assert_eq!(logins.load(Ordering::SeqCst), 3);
+    // Excluded while the audit runs: a stale token no longer signs in.
+    crate::crawl::fetch_request(&shared, false, &ops[0].raw).expect("login");
+    exclude(&shared, &format!("http://{host}/login"));
+    std::thread::sleep(session::MIN_GAP);
+    let stale = old.replace("Bearer t1", "Bearer t3");
+    let up = crate::net::send_raw(&shared, "127.0.0.1", port, stale.as_bytes());
+    assert_eq!(status(&up), "401");
+    assert_eq!(logins.load(Ordering::SeqCst), 4, "the one made here only");
+    let told = "signing in again: POST login: left out, the scope excludes it";
+    let events = crate::net::event_log_rows(&shared);
+    assert!(events.iter().any(|e| e.message.contains(told)));
     crate::net::clear_api_sessions(&shared);
+}
+
+/// Exclude `url`, as headless `--scope-exclude-urls` does.
+fn exclude(shared: &crate::net::Shared, url: &str) {
+    let mut scope = shared.scope.lock();
+    scope.import_url_list(url, false);
+    *scope = crate::net::ScopeRules::with_advanced(
+        scope.rules().to_vec(),
+        scope.advanced_rules().to_vec(),
+        true,
+    );
 }
 
 #[test]
@@ -837,23 +859,19 @@ fn an_operation_that_the_scope_excludes_is_not_sent() {
         raw: format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes(),
         ..Operation::default()
     };
-    let ops = [operation("/users"), operation("/reset")];
+    let mut ops = [operation("/users"), operation("/reset")];
+    ops[1].pre_request_scripts = vec!["notDefinedAnywhere()".into()];
     let shared = crate::net::Shared::in_memory();
-    // As headless `--scope-exclude-urls` does.
-    {
-        let mut scope = shared.scope.lock();
-        scope.import_url_list(&format!("http://{host}/reset"), false);
-        *scope = crate::net::ScopeRules::with_advanced(
-            scope.rules().to_vec(),
-            scope.advanced_rules().to_vec(),
-            true,
-        );
-    }
+    exclude(&shared, &format!("http://{host}/reset"));
     let mut lines = Vec::new();
     let ws = ApiWorkspace::default();
     let run = run_operations(&shared, &ops, &ws, &|| true, &mut |l| lines.push(l));
     let paths: Vec<&str> = run.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["/users"]);
     assert_eq!(*seen.lock().unwrap(), ["/users"]);
-    assert_eq!(lines, ["GET /reset: left out, the scope excludes it"]);
+    assert_eq!(run.left_out, 1);
+    // What went wrong in its script is told too.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("notDefinedAnywhere"), "{lines:?}");
+    assert_eq!(lines[1], "GET /reset: left out, the scope excludes it");
 }

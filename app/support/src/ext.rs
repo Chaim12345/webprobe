@@ -266,14 +266,29 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// The insertion points the extension provides for one request
     /// (name and base value), and the number the extension keeps them under
-    /// until [`ProxyHooks::drop_points`].
-    fn provide_points(&self, _msg: &ScanMessage) -> Option<(u64, Vec<ScanPoint>)> {
+    /// until [`ProxyHooks::drop_points`]. The wait for it ends when the scan
+    /// is `stopped`.
+    fn provide_points(
+        &self,
+        _msg: &ScanMessage,
+        _stopped: &dyn Fn() -> bool,
+    ) -> Option<(u64, Vec<ScanPoint>)> {
         None
     }
-    /// The request with `payload` at point `point` of set `set`.
-    fn build_point(&self, _set: u64, _point: usize, _payload: &[u8]) -> Option<Vec<u8>> {
+    /// The request with `payload` at point `point` of set `set`. The wait for
+    /// it ends when the scan is `stopped`.
+    fn build_point(
+        &self,
+        _set: u64,
+        _point: usize,
+        _payload: &[u8],
+        _stopped: &dyn Fn() -> bool,
+    ) -> Option<Vec<u8>> {
         None
     }
+    /// The scan asks for no more requests at the point called `name`, after
+    /// `failures` in a row were not built: say so in the extension's log.
+    fn point_given_up(&self, _name: &str, _failures: u32) {}
     /// The scan is done with the points of `set`.
     fn drop_points(&self, _set: u64) {}
     /// Run the extension's passive scan checks on one exchange.

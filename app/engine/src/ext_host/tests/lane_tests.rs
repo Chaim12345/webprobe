@@ -212,3 +212,47 @@ pub(super) fn a_stopped_extension_is_reported_once_and_an_unloaded_one_is_not() 
     assert_eq!(events(&shared, "failed and has stopped"), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A Stop ends the wait for a request that an extension is still building,
+/// and points that are gone are no fault of the extension.
+pub(super) fn a_stopped_scan_does_not_wait_for_an_insertion_point() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let shared = crate::net::Shared::in_memory();
+    let Some((sc, dir)) = load(&shared) else {
+        return;
+    };
+    let msg = ScanMessage {
+        request: b"GET /a HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
+        response: None,
+        service: HttpService::new("qa.test", 80, false),
+        points: Vec::new(),
+    };
+    let (set, points) = sc.provide_points(&msg, &|| false).expect("its point");
+    assert_eq!(points, [ScanPoint::new("delay", "0", "")]);
+    let build = |payload: &[u8], stopped: &dyn Fn() -> bool| {
+        let built = sc.build_point(set, 0, payload, stopped)?;
+        Some(String::from_utf8_lossy(&built).into_owned())
+    };
+    let built = build(b"1", &|| false).expect("a request");
+    assert!(built.starts_with("GET /1 HTTP/1.1"), "{built}");
+    let stop = AtomicBool::new(false);
+    let took = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(SECOND / 2);
+            stop.store(true, Ordering::SeqCst);
+        });
+        let asked = Instant::now();
+        assert_eq!(build(b"2500", &|| stop.load(Ordering::SeqCst)), None);
+        asked.elapsed()
+    });
+    assert!(took < 2 * SECOND, "{took:?}");
+    assert_eq!(events(&shared, "no reply within"), 0);
+    // The one that was stopped is still finished first.
+    sc.drop_points(set);
+    assert_eq!(build(b"1", &|| false), None);
+    assert!(sc.healthy(), "{:#?}", sc.errors());
+    let log = sc.errors().join("\n");
+    assert!(!log.contains("Exception"), "{log}");
+    sc.unload();
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -180,16 +180,12 @@ fn live(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     }
     match enabled {
         Some(true) => {
-            follow::set_include_state_changing(ctx.shared, include.unwrap_or(false));
             let scope = ctx.scope.clone();
             let only = Arc::new(move |url: &str| scope.in_scope_or_unscoped(url));
-            follow::enable_within(ctx.shared, only).map_err(failed)?;
+            follow::enable_within(ctx.shared, only, include.unwrap_or(false)).map_err(failed)?;
         }
-        Some(false) => {
-            follow::set_enabled(ctx.shared, false).map_err(failed)?;
-            // What the call that switched it on allowed ends with it.
-            follow::set_include_state_changing(ctx.shared, false);
-        }
+        // What the call that switched it on allowed ends with it.
+        Some(false) => follow::set_enabled(ctx.shared, false).map_err(failed)?,
         None => {}
     }
     if let Some(paused) = paused {

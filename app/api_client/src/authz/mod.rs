@@ -466,6 +466,9 @@ struct Follow {
     enabled: bool,
     paused: bool,
     include_state_changing: bool,
+    /// The flag came with `only`: it ends with it, and holds for what `only`
+    /// is true of, not for the runs the user starts.
+    include_within_only: bool,
     /// A narrower scope than the project's (an agent call's origins).
     only: Option<follow::Only>,
     /// The generation whose worker is testing an item now.
@@ -517,6 +520,8 @@ pub fn replace(shared: &Shared, section: ProjectAuthz) {
         follow.enabled = false;
         follow.paused = false;
         follow.include_state_changing = false;
+        follow.include_within_only = false;
+        follow.only = None;
         follow.generation += 1;
         follow.queue.clear();
         follow.sessions = Sessions::default();
@@ -1019,9 +1024,15 @@ impl<'a> Job<'a> {
                 values::shaped(identity, base)
             }
             None => {
-                let names = self.identities.iter().flat_map(|i| &i.remove_params);
+                // What an identity removes, or sets to a credential of its
+                // own, is the original user's here, as with the headers.
+                let secret = |r: &&ValueRule| r.is_secret() && r.into == Place::Parameter;
+                let names = self.identities.iter().flat_map(|i| {
+                    let set = i.rules.iter().filter(secret).map(ValueRule::field);
+                    i.remove_params.iter().map(String::as_str).chain(set)
+                });
                 let nobody = Identity {
-                    remove_params: names.cloned().collect(),
+                    remove_params: names.map(String::from).collect(),
                     ..Identity::default()
                 };
                 values::shaped(&nobody, base)

@@ -1408,10 +1408,10 @@ final class Engine {
     }
 
     /** The extension's points that WebProbe's own checks are using, by the
-     *  id of the message that asked for them. A long crawl and audit holds on
-     *  to its points, so only the latest are kept. Used on the lane "points". */
-    static final Map<Integer, List<AuditInsertionPoint>> SCAN_POINTS = new java.util.LinkedHashMap<>() {
-        @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<AuditInsertionPoint>> e) { return size() > 256; }
+     *  id of the message that asked for them, until "points-drop". The limit is
+     *  for the heap; the longest unused go first. Used on the lane "points". */
+    static final Map<Integer, List<AuditInsertionPoint>> SCAN_POINTS = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<AuditInsertionPoint>> e) { return size() > 4096; }
     };
 
     static String points(int id, Map<String, Object> m) {
@@ -1429,9 +1429,9 @@ final class Engine {
     }
 
     static String buildPoint(int id, Map<String, Object> m) {
-        AuditInsertionPoint p = SCAN_POINTS.get((int) Wire.num(m.get("set"))).get((int) Wire.num(m.get("point")));
-        byte[] built = Messages.rawOf(p.buildHttpRequestWithPayload(ByteArray.byteArray(Wire.unb64(Wire.str(m, "payload", "")))));
-        return "{\"id\":" + id + ",\"request\":" + Wire.Json.esc(Wire.b64(built)) + "}";
+        List<AuditInsertionPoint> set = SCAN_POINTS.get((int) Wire.num(m.get("set"))); // null: dropped, so no request
+        byte[] built = set == null ? null : Messages.rawOf(set.get((int) Wire.num(m.get("point"))).buildHttpRequestWithPayload(ByteArray.byteArray(Wire.unb64(Wire.str(m, "payload", "")))));
+        return "{\"id\":" + id + (built == null ? "" : ",\"request\":" + Wire.Json.esc(Wire.b64(built))) + "}";
     }
 
     /** WebProbe's active scan reached the extension checks for one request. */
