@@ -635,8 +635,9 @@ fn retrievable(item: &webprobe_stored::stored::Item) -> bool {
     method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
 }
 
-/// A page whose URL has no query string. It is given no value it could store,
-/// so reading it leaves what another request has just planted in place.
+/// A page whose URL has no query string: it brings no parameter that could
+/// take the place of what another request has just planted. Its cookies and
+/// headers are the original ones, as they were when the pages were read in turn.
 fn plain(item: &webprobe_stored::stored::Item) -> bool {
     !(item.req.split_whitespace().nth(1).unwrap_or("")).contains('?')
 }
