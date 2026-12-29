@@ -52,12 +52,16 @@
 //   -> {"type":"editors","id":N,request,response,host,port,secure,tool,show?}
 //                                                      <= {"id":N,"editors":[{"caption","title","enabled","request"}]}
 //   -> {"type":"editor-get","id":N}                    <= {"id":N,"request"?}
+//   -> {"type":"points","id":N,request,response?,host,port,secure}
+//                                                      <= {"id":N,"points":[{"name","base"}]}
+//       (the extension's own insertion points; kept as N until "points-drop")
+//   -> {"type":"point-build","id":M,"set":N,"point":I,"payload":b64} <= {"id":M,"request"}
 //   <= {"type":"call","sid":K,"op":"scan-send"|"scan-build","scan":N,"args":{..}}
 //       (a scan check's request; N is the id of the "scan-active" message
 //       it runs for, which WebProbe routes it by)
 //
 // Lanes: messages of one kind (HTTP and Proxy handlers; active checks;
-// passive checks; menus and editors; Intruder; WebSockets; session actions)
+// passive checks; insertion points; menus and editors; Intruder; WebSockets; session actions)
 // run one at a time in arrival order on that kind's thread; kinds run side
 // by side, so a scan check waiting for its requests does not hold up
 // proxied messages. Replies carry the request's id and may come in any
@@ -276,6 +280,7 @@ public class MontoyaBridge {
             // A scan's receipt runs on the scan's lane, after its handler.
             case "scan-active": case "scan-active-received": return "active";
             case "scan-passive": case "scan-passive-received": return "passive";
+            case "points": case "point-build": case "points-drop": return "points";
             case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": return "ui";
             // Its own lane: a slow scope change handler must not hold up menus and hotkeys.
             case "scope-change": return "scope";
@@ -325,6 +330,9 @@ public class MontoyaBridge {
                 case "editor-get" -> Ui.edited(mid, Boolean.TRUE.equals(msg.get("now")));
                 case "scan-active" -> Engine.scanActive(mid, msg);
                 case "scan-passive" -> Engine.scanPassive(mid, msg);
+                case "points" -> Engine.points(mid, msg);
+                case "point-build" -> Engine.buildPoint(mid, msg);
+                case "points-drop" -> { Engine.SCAN_POINTS.remove(mid); yield null; }
                 case "scan-active-received", "scan-passive-received" -> {
                     Legacy.received(mid, Boolean.TRUE.equals(msg.get("ok")));
                     yield null;

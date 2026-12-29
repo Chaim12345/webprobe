@@ -40,6 +40,8 @@ pub use issue_types::mk_point;
 pub use issue_types::*;
 
 mod audit_queue;
+mod extension_points;
+pub use extension_points::extension_points;
 mod folder_copies;
 mod merged_locations;
 pub use merged_locations::MULTIPLE_LOCATIONS;

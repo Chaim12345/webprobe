@@ -114,12 +114,14 @@ pub fn start_active_scan_collecting(
     }
     let (host, port) = net::split_h_p(&host_header, entry.port);
     let config = crate::scan_config::run_config(&shared).lock().clone();
+    let mut all = audit_points(&req, &config);
+    all.extend(super::extension_points(&shared, &entry, &config));
     let points: Vec<InsertionPoint> = crate::scan::audit_ranges::restrict_running(
         &shared,
         &entry.req_raw,
         plain.as_ref(),
         &req,
-        audit_points(&req, &config),
+        all,
     );
     if points.is_empty() {
         // Burp still runs its per-request and per-host checks (CORS,
@@ -174,6 +176,8 @@ pub fn start_active_scan_collecting(
             port,
             https: entry.https,
         });
+    let mut oob = oob.to_vec();
+    oob.extend(oob_for_extension_points(&shared, &points, &config));
     let planned = planned_progress(&entry, points.len(), oob.len());
     (shared.scan.run()).set_progress(Counting::Requests, 0, planned);
     // A parallel item worker's run shares its batch's stop token: clearing
@@ -196,7 +200,7 @@ pub fn start_active_scan_collecting(
         speed: ScanSpeed::from_u8(crate::scan_config::run_speed(&shared)),
         accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(&shared)),
     };
-    let (oob, smtp) = (oob.to_vec(), smtp.to_vec());
+    let smtp = smtp.to_vec();
     // Async Phase 1 (issue #42): the scan body is one engine task on the
     // runtime; the blocking checks (extension hooks included) run in
     // `spawn_blocking`. Abort cannot interrupt a started blocking body;
@@ -507,7 +511,8 @@ impl ExperimentalEngine {
         let _timeouts = crate::scan_config::enter_run(shared);
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let config = crate::scan_config::run_config(shared).lock().clone();
-            let points = audit_points(&req, &config);
+            let mut points = audit_points(&req, &config);
+            points.extend(super::extension_points(shared, &entry, &config));
             let settings = Settings {
                 speed: ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
                 accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(
@@ -605,12 +610,37 @@ pub fn audit_entries(shared: Arc<Shared>, entries: Vec<HistEntry>) {
     crate::tasks::enqueue(&shared, name, crate::tasks::TaskKind::Audit(entries));
 }
 
+/// Pooled payloads for the points that extensions provide. `oob` came with
+/// the scan, from the request alone, and has none for them.
+fn oob_for_extension_points(
+    shared: &Shared,
+    points: &[InsertionPoint],
+    config: &crate::scan_config::ScanConfig,
+) -> Vec<(String, String, String)> {
+    let Some(first) = (points.iter()).position(|p| matches!(p.kind, IpKind::Extension(_))) else {
+        return Vec::new();
+    };
+    let speed = ScanSpeed::from_u8(crate::scan_config::run_speed(shared));
+    let mut slots = (active_checks_registered().slots_for)(points, config, speed);
+    // They are the last points (see `extension_points`).
+    slots.retain(|slot| {
+        let point = slot.strip_prefix('#').and_then(|s| s.split_once(':'));
+        point.is_some_and(|(at, _)| at.parse().is_ok_and(|at: usize| at >= first))
+    });
+    let _wanted = shared.oob.want();
+    pooled_for(shared, slots)
+}
+
 /// One pre-minted Collaborator payload per out-of-band slot of this request,
 /// taken from the pool (a front end with a Collaborator stocks it; a headless
 /// run has none). When the pool runs short the remaining slots get none and
 /// the scan log says so: those out-of-band checks are skipped, not silently.
 pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, String)> {
-    let slots = oob_slots(shared, req_raw);
+    pooled_for(shared, oob_slots(shared, req_raw))
+}
+
+/// One pooled payload for each of `slots`, as far as the pool goes.
+fn pooled_for(shared: &Shared, slots: Vec<String>) -> Vec<(String, String, String)> {
     if slots.is_empty() {
         return Vec::new();
     }

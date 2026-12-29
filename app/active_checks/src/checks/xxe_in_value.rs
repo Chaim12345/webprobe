@@ -55,7 +55,8 @@ impl PointCheck for XxeInValue {
             | IpKind::PathFilename(_)
             | IpKind::XmlParam { .. }
             | IpKind::XmlAttr { .. }
-            | IpKind::Base64 { .. } => true,
+            | IpKind::Base64 { .. }
+            | IpKind::Extension(_) => true,
         }
     }
     fn server_side(&self) -> bool {

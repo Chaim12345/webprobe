@@ -74,7 +74,8 @@ fn frequent_after(ip: &InsertionPoint) -> u32 {
         | IpKind::XmlParam { .. }
         | IpKind::XmlTag { .. }
         | IpKind::XmlAttr { .. }
-        | IpKind::Base64 { .. } => FREQUENT_PARAM_AFTER,
+        | IpKind::Base64 { .. }
+        | IpKind::Extension(_) => FREQUENT_PARAM_AFTER,
     }
 }
 

@@ -106,9 +106,10 @@ pub struct StoredInputs {
 
 fn point_key(p: &InsertionPoint) -> String {
     format!(
-        "{:?}|{}|{:?}",
+        "{:?}|{}|{}|{:?}",
         p.kind,
         p.name,
+        p.occurrence,
         p.parent.as_ref().map(|q| format!("{:?}{}", q.kind, q.name))
     )
 }
