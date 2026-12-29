@@ -38,8 +38,8 @@ pub struct GroupResult {
     pub error: Option<String>,
     /// For parallel sends: (arrival position, group size) once all are in.
     pub arrival: Option<(usize, usize)>,
-    /// The request as it went out (after jar/session rewriting): what the
-    /// tab's history and the tool log show.
+    /// The request as it went out (after the cookie jar, the session rules and
+    /// the extensions): what the tab's history and the tool log show.
     pub sent: Vec<u8>,
     /// "HTTP/2" or "HTTP/1.1", for the result line.
     pub protocol: &'static str,
@@ -108,10 +108,10 @@ pub(crate) fn open_conn(
     let config = shared.upstream_for(host);
     shared.conn.opened.fetch_add(1, Ordering::SeqCst);
     let tcp = if https {
-        // scope: asked in `hooked`
+        // scope: asked in `prepare`
         crate::upstream::connect_tls_target(&config, host, port)?
     } else {
-        // scope: asked in `hooked`
+        // scope: asked in `prepare`
         crate::upstream::connect_target(&config, host, port)?
     };
     tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
@@ -158,68 +158,6 @@ pub(crate) fn open_conn(
     Ok(UpstreamConn::Tls(Box::new(tls)))
 }
 
-/// Finish one exchange: jar + session handling, tool log. The calling
-/// thread must hold a `net::tool_scope("Repeater")` guard for the jar,
-/// session rules and log to engage (run_sequence/run_parallel set one).
-pub(crate) fn finish_item(
-    shared: &Shared,
-    item: &GroupItem,
-    request: &[u8],
-    outcome: ItemOutcome,
-    hooked: Option<Vec<u8>>,
-) -> GroupResult {
-    let shown = hooked.unwrap_or_else(|| request.to_vec());
-    let tagged = expanded_of(shared, item).is_ok_and(|made| made.is_some());
-    let ctx = net::SendContext::capture().with_expanded_tags(tagged);
-    let protocol = if item.http2 && item.https {
-        "HTTP/2"
-    } else {
-        "HTTP/1.1"
-    };
-    match outcome {
-        Ok((resp, arrival)) => {
-            let up = Upstream {
-                resp: Some(resp.clone()),
-                error: None,
-                protocol,
-                timing: None,
-                handled: None,
-                reusable: false,
-                interim: Vec::new(),
-            };
-            net::jar_response(shared, &ctx, &item.host, request, &up);
-            net::session_after(shared, &ctx, (&item.host, item.port, item.https), request);
-            net::log_tool_exchange(shared, &ctx, &item.host, item.port, item.https, &shown, &up);
-            GroupResult {
-                response: Some(resp),
-                error: None,
-                arrival,
-                sent: shown,
-                protocol,
-                elapsed: std::time::Duration::ZERO,
-            }
-        }
-        Err(e) => {
-            let up = Upstream {
-                resp: None,
-                error: Some(e.clone()),
-                ..Upstream::default()
-            };
-            net::jar_response(shared, &ctx, &item.host, request, &up);
-            net::session_after(shared, &ctx, (&item.host, item.port, item.https), request);
-            net::log_tool_exchange(shared, &ctx, &item.host, item.port, item.https, &shown, &up);
-            GroupResult {
-                response: None,
-                error: Some(e),
-                arrival: None,
-                sent: shown,
-                protocol,
-                elapsed: std::time::Duration::ZERO,
-            }
-        }
-    }
-}
-
 /// The item's request with its conversion tags expanded; None when it goes as
 /// it is.
 fn expanded_of(
@@ -234,35 +172,94 @@ fn expanded_of(
     )
 }
 
-/// Why "Drop all out-of-scope requests" (#831) keeps `request` of this item
-/// from being sent, or None to send it.
-pub(crate) fn out_of_scope(shared: &Shared, item: &GroupItem, request: &[u8]) -> Option<String> {
-    net::out_of_scope_drop(shared, item.https, &item.host, item.port, request)
+/// A group item whose request is ready to go out.
+pub(crate) struct Ready<'a> {
+    ctx: net::SendContext,
+    out: net::Outgoing<'a>,
 }
 
-/// Session rules + cookie jar rewrite a request before it goes out;
-/// returns what should be shown in the log when it differs.
-pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
-    let ctx = net::SendContext::capture();
+impl Ready<'_> {
+    pub(crate) fn request(&self) -> &[u8] {
+        &self.out.request
+    }
+}
+
+impl GroupItem {
+    fn target(&self) -> net::SendTarget<'_> {
+        net::SendTarget::new(&self.host, self.port, self.https)
+    }
+
+    fn protocol(&self) -> &'static str {
+        if self.http2 && self.https {
+            "HTTP/2"
+        } else {
+            "HTTP/1.1"
+        }
+    }
+
+    fn result(&self, up: Upstream, sent: Vec<u8>) -> GroupResult {
+        GroupResult {
+            response: up.resp,
+            error: up.error,
+            arrival: None,
+            sent,
+            protocol: self.protocol(),
+            elapsed: std::time::Duration::ZERO,
+        }
+    }
+}
+
+/// Make an item's request ready: conversion tags, then the steps every tool's
+/// send takes before its exchange. Err: the item is not sent, and this is its
+/// result. The calling thread must hold a `net::tool_scope("Repeater")` guard
+/// for the steps to know the tool (run_sequence/run_parallel set one).
+pub(crate) fn prepare(shared: &Shared, item: &GroupItem) -> Result<Ready<'static>, GroupResult> {
     // Conversion tags first: the cookie jar and the session rules work on
     // the request that is sent.
-    let expanded = expanded_of(shared, item).map_err(|e| e.to_string())?;
-    let expanded = expanded.as_deref().unwrap_or(&item.request);
-    // Before a session rule or a macro sends anything for this request.
-    if let Some(why) = out_of_scope(shared, item, expanded) {
-        shared.log(&why);
-        return Err(why);
+    let expanded = expanded_of(shared, item).map_err(|e| {
+        let up = Upstream {
+            error: Some(e.to_string()),
+            ..Upstream::default()
+        };
+        item.result(up, item.request.clone())
+    })?;
+    let ctx = net::SendContext::capture().with_expanded_tags(expanded.is_some());
+    let built = expanded.as_deref().unwrap_or(&item.request);
+    match net::before_send(shared, &ctx, item.target(), built, false) {
+        Ok(out) => Ok(Ready {
+            out: out.into_owned(),
+            ctx,
+        }),
+        Err(mut up) => {
+            let handled = up.handled.take().map(|h| h.request);
+            Err(item.result(*up, handled.unwrap_or_else(|| built.to_vec())))
+        }
     }
-    let req = net::jar_request(shared, &ctx, &item.host, item.https, expanded);
-    let req = net::session_request(
-        shared,
-        &ctx,
-        expanded,
-        (&item.host, item.port, item.https),
-        req,
-    )?;
-    let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
-    Ok((req.into_owned(), hooked))
+}
+
+/// The steps after an item's exchange, and its result. No second request
+/// answers a 401: it would spoil the order or the timing of the group.
+pub(crate) fn finish_item(
+    shared: &Shared,
+    item: &GroupItem,
+    mut ready: Ready<'_>,
+    outcome: ItemOutcome,
+) -> GroupResult {
+    let (resp, error, arrival) = match outcome {
+        Ok((resp, arrival)) => (Some(resp), None, arrival),
+        Err(error) => (None, Some(error), None),
+    };
+    let mut up = Upstream {
+        resp,
+        error,
+        protocol: item.protocol(),
+        ..Upstream::default()
+    };
+    net::after_receive(shared, &ready.ctx, item.target(), &mut ready.out, &mut up);
+    GroupResult {
+        arrival,
+        ..item.result(up, ready.out.request.into_owned())
+    }
 }
 
 #[cfg(all(test, feature = "legacy-tls"))]

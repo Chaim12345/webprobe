@@ -30,66 +30,25 @@ pub fn run_single_connection(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
-    // A group with nothing to send opens no connection.
-    let dropped: Option<Vec<String>> = items
-        .iter()
-        .map(|item| group_exchange::out_of_scope(shared, item, &item.request))
-        .collect();
-    if let Some(dropped) = dropped {
-        for (n, (item, why)) in items.iter().zip(dropped).enumerate() {
-            shared.log(&why);
-            on_result(
-                n,
-                group_exchange::finish_item(shared, item, &item.request, Err(why), None),
-            );
-        }
-        return SequenceEnd::Completed;
-    }
-    let conn = group_exchange::open_conn(
-        shared,
-        &first.host,
-        first.port,
-        first.https,
-        true,
-        first.sni.as_deref(),
-    )
-    .map_err(|e| e.to_string())
-    .and_then(|conn| match conn {
-        UpstreamConn::Tls(_) => Ok(conn),
-        // h2 without TLS (h2c) is not a Repeater group case.
-        _ => Err("h2 group over cleartext is not supported".to_string()),
-    });
-    let conn = match conn {
-        Ok(conn) => conn,
-        Err(e) => {
-            // No tab was sent, and each of them says why. An unknown host
-            // stops the sequence at its first tab, as over HTTP/1.
-            let unknown = group_exchange::unknown_host(&e);
-            for (n, item) in items.iter().enumerate() {
-                let failed = Err(e.clone());
-                on_result(
-                    n,
-                    group_exchange::finish_item(shared, item, &item.request, failed, None),
-                );
-                if unknown {
-                    return SequenceEnd::UnknownHost(n);
-                }
-            }
-            return SequenceEnd::Completed;
-        }
-    };
-    let mut conn = Conn::new(conn);
+    // Opened for the first request that is sent: a group with nothing to
+    // send makes no connection.
+    let mut conn: Option<Result<Conn<UpstreamConn>, String>> = None;
     for (n, item) in items.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return SequenceEnd::Cancelled(n);
         }
         let t0 = std::time::Instant::now();
-        let (req, hook, prepared) = match group_exchange::hooked(shared, item) {
-            Ok((r, h)) => (r, h, Ok(())),
-            Err(e) => (item.request.clone(), None, Err(e)),
+        let ready = match group_exchange::prepare(shared, item) {
+            Ok(ready) => ready,
+            Err(mut not_sent) => {
+                not_sent.elapsed = t0.elapsed();
+                on_result(n, not_sent);
+                continue;
+            }
         };
-        let outcome = prepared.and_then(|()| {
-            crate::h2::request_from_raw(&req, "https")
+        let conn = conn.get_or_insert_with(|| open(shared, first));
+        let outcome = conn.as_mut().map_err(|e| e.clone()).and_then(|conn| {
+            h2::request_from_raw(ready.request(), "https")
                 .ok_or_else(|| "h2: request without Host header".to_string())
                 .and_then(|h2req| conn.exchange(&h2req, None).map_err(|e| e.message()))
         });
@@ -97,8 +56,7 @@ pub fn run_single_connection(
             .as_ref()
             .err()
             .is_some_and(|e| group_exchange::unknown_host(e));
-        let mut r =
-            group_exchange::finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
+        let mut r = group_exchange::finish_item(shared, item, ready, outcome.map(|r| (r, None)));
         r.elapsed = t0.elapsed();
         on_result(n, r);
         if unknown {
@@ -106,6 +64,16 @@ pub fn run_single_connection(
         }
     }
     SequenceEnd::Completed
+}
+
+/// The group's connection, to the target of its first item.
+fn open(shared: &Shared, first: &GroupItem) -> Result<Conn<UpstreamConn>, String> {
+    let sni = first.sni.as_deref();
+    match group_exchange::open_conn(shared, &first.host, first.port, first.https, true, sni)? {
+        conn @ UpstreamConn::Tls(_) => Ok(Conn::new(conn)),
+        // h2 without TLS (h2c) is not a Repeater group case.
+        _ => Err("h2 group over cleartext is not supported".to_string()),
+    }
 }
 
 /// R-12 "Send group in parallel" over HTTP/2 — Burp's single-packet
@@ -120,7 +88,6 @@ pub fn run_parallel_single_packet(
     cancel: &AtomicBool,
     mut on_result: impl FnMut(usize, GroupResult),
 ) -> SequenceEnd {
-    use std::io::Write as _;
     let Some(first) = items.first() else {
         return SequenceEnd::Completed;
     };
@@ -128,115 +95,91 @@ pub fn run_parallel_single_packet(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
-    let total = items.len();
-    // Transform every request first (cookie jar, session rules — the same
-    // two steps group_exchange::hooked applies) so the whole burst is ready
-    // before anything goes out.
-    let mut requests = Vec::with_capacity(total);
-    let mut hooks = Vec::with_capacity(total);
-    let mut preparation_error = None;
-    for item in items {
-        match group_exchange::hooked(shared, item) {
-            Ok((req, hook)) => {
-                requests.push(req);
-                hooks.push(hook);
+    // Make every request ready first, so that the whole burst is there before
+    // anything goes out. A tab that is not sent leaves the burst.
+    let mut results: Vec<Option<GroupResult>> = Vec::with_capacity(items.len());
+    let mut burst = Vec::with_capacity(items.len());
+    for (n, item) in items.iter().enumerate() {
+        match group_exchange::prepare(shared, item) {
+            Ok(ready) => {
+                burst.push((n, ready));
+                results.push(None);
             }
-            Err(e) => {
-                preparation_error.get_or_insert(e);
-                requests.push(item.request.clone());
-                hooks.push(None);
-            }
+            Err(not_sent) => results.push(Some(not_sent)),
         }
     }
-    // Validate the whole group before connecting: the burst precedes any
-    // WINDOW_UPDATE, so it must fit in the peer's initial connection
-    // window, and every request must parse.
-    let prepared = (|| -> Result<Vec<h2::H2Request>, String> {
-        if let Some(e) = preparation_error {
-            return Err(e);
-        }
-        let mut reqs = Vec::with_capacity(total);
-        for req in &requests {
-            reqs.push(
-                h2::request_from_raw(req, "https")
-                    .ok_or_else(|| "h2: request without Host header".to_string())?,
-            );
-        }
-        h2::check_burst_window(reqs.iter().map(|r| r.body.len()))?;
-        Ok(reqs)
-    })();
-    let reqs = match prepared {
-        Ok(r) => r,
-        Err(e) => {
-            for (n, item) in items.iter().enumerate() {
-                let req = std::mem::take(&mut requests[n]);
-                let hook = hooks[n].take();
-                on_result(
-                    n,
-                    group_exchange::finish_item(shared, item, &req, Err(e.clone()), hook),
-                );
-            }
-            return SequenceEnd::Completed;
-        }
+    let total = burst.len();
+    let run = if burst.is_empty() {
+        Ok((Vec::new(), Vec::new()))
+    } else {
+        // Validate the whole burst before connecting: it precedes any
+        // WINDOW_UPDATE, so it must fit in the peer's initial connection
+        // window, and every request must parse.
+        (burst.iter())
+            .map(|(_, ready)| {
+                h2::request_from_raw(ready.request(), "https")
+                    .ok_or_else(|| "h2: request without Host header".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|reqs| {
+                h2::check_burst_window(reqs.iter().map(|r| r.body.len()))?;
+                single_packet(shared, first, &reqs)
+            })
     };
-    let run = group_exchange::open_conn(
-        shared,
-        &first.host,
-        first.port,
-        first.https,
-        true,
-        first.sni.as_deref(),
-    )
-    .map_err(String::from)
-    .and_then(|conn| {
-        let mut conn = Conn::new(conn);
-        let burst = conn.gated_frames(&reqs).map_err(|e| e.message())?;
-        let mut write = |frames: &[u8]| {
-            let io = conn.get_mut();
-            io.write_all(frames)
-                .and_then(|()| io.flush())
-                .map_err(|e| format!("write: {e}"))
-        };
-        write(&burst.held)?;
-        std::thread::park_timeout(SETTLE);
-        // The single packet: what completes every request, in one write.
-        write(&burst.release)?;
-        let arrival = conn.pump_all().map_err(|e| e.message())?;
-        let mut responses = Vec::with_capacity(total);
-        for sid in burst.ids {
-            responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
-        }
-        Ok((arrival, responses))
-    });
-    let (arrival, responses) = match run {
-        Ok(ok) => ok,
-        Err(e) => {
-            for (n, item) in items.iter().enumerate() {
-                let req = std::mem::take(&mut requests[n]);
-                let hook = hooks[n].take();
-                on_result(
-                    n,
-                    group_exchange::finish_item(shared, item, &req, Err(e.clone()), hook),
-                );
-            }
-            return SequenceEnd::Completed;
-        }
+    let (arrival, mut responses) = match run {
+        Ok((arrival, responses)) => (arrival, responses.into_iter().map(Some).collect()),
+        Err(e) => (Vec::new(), vec![Some(Err(e)); total]),
     };
-    for (n, item) in items.iter().enumerate() {
-        let sid = 2 * n as u32 + 1;
-        let at = arrival
+    for (at, (n, ready)) in burst.into_iter().enumerate() {
+        let sid = 2 * at as u32 + 1;
+        let place = arrival
             .iter()
             .position(|s| *s == sid)
             .map(|p| (p + 1, total));
-        let req = std::mem::take(&mut requests[n]);
-        let hook = hooks[n].take();
-        let outcome = responses[n].clone().map(|r| (r, at));
-        on_result(
-            n,
-            group_exchange::finish_item(shared, item, &req, outcome, hook),
-        );
+        let response = responses.get_mut(at).and_then(Option::take);
+        let response = response.unwrap_or_else(|| Err("h2: no response".to_string()));
+        let outcome = response.map(|r| (r, place));
+        results[n] = Some(group_exchange::finish_item(
+            shared, &items[n], ready, outcome,
+        ));
+    }
+    for (n, result) in results.into_iter().enumerate() {
+        if let Some(result) = result {
+            on_result(n, result);
+        }
     }
     SequenceEnd::Completed
+}
+
+/// The order the streams were first answered in, and each request's response.
+type Burst = (Vec<u32>, Vec<Result<Vec<u8>, String>>);
+
+/// Everything of `reqs` but their ends, then the ends in one write.
+fn single_packet(
+    shared: &Shared,
+    first: &GroupItem,
+    reqs: &[h2::H2Request],
+) -> Result<Burst, String> {
+    use std::io::Write as _;
+    let sni = first.sni.as_deref();
+    let conn = group_exchange::open_conn(shared, &first.host, first.port, first.https, true, sni)?;
+    let mut conn = Conn::new(conn);
+    let burst = conn.gated_frames(reqs).map_err(|e| e.message())?;
+    let mut write = |frames: &[u8]| {
+        let io = conn.get_mut();
+        io.write_all(frames)
+            .and_then(|()| io.flush())
+            .map_err(|e| format!("write: {e}"))
+    };
+    write(&burst.held)?;
+    std::thread::park_timeout(SETTLE);
+    // The single packet: what completes every request, in one write.
+    write(&burst.release)?;
+    let arrival = conn.pump_all().map_err(|e| e.message())?;
+    let responses = (burst.ids.into_iter())
+        .map(|sid| conn.finish_stream(sid).map_err(|e| e.message()))
+        .collect();
+    Ok((arrival, responses))
 }
 
 #[cfg(test)]

@@ -57,19 +57,12 @@ pub fn send_tls_raw_with(
     send_to(shared, ctx, to, request, sink)
 }
 
-fn not_sent(why: String) -> Upstream {
-    Upstream {
-        resp: None,
-        error: Some(why),
-        ..Upstream::default()
-    }
-}
-
 /// Sends a raw HTTP/1.1 request through the configured upstream route and reads
-/// the whole response: the one way out for every tool, over HTTP and TLS. Each
-/// step of a send is here once, in its order. Framing decides where the
-/// response ends, and the connection is pooled per host when keep-alive is
-/// enabled (ProjectDefaults.json http.http1.enable_keep_alive, default false).
+/// the whole response: the one way out for every tool, over HTTP and TLS. What
+/// comes before and after the exchange is in `send_stages`. Framing decides
+/// where the response ends, and the connection is pooled per host when
+/// keep-alive is enabled (ProjectDefaults.json http.http1.enable_keep_alive,
+/// default false).
 ///
 /// `sink` takes a streaming response (R-06); without one, the tool on this
 /// thread gets Burp's "other tools" handling: a streaming response is cut
@@ -82,124 +75,76 @@ pub fn send_to(
     mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Upstream {
     let SendTarget { host, port, https } = to;
-    // #831: Drop all out-of-scope requests, before anything leaves.
-    if let Some(dropped) =
-        super::out_of_scope::refuse_out_of_scope(shared, https, host, port, request)
-    {
-        return dropped;
-    }
-    // #1318: HTTP/3 runs over QUIC with TLS; a plain-HTTP target has none.
-    if !https && ctx.http2.is_some_and(|c| c.force_h3) {
-        return not_sent("HTTP/3 needs HTTPS: the target is plain HTTP".into());
-    }
-    #[cfg(test)]
-    if let Err(error) = scanner_send_admission(shared) {
-        return not_sent(error.to_string());
-    }
-    #[cfg(test)]
-    if let Some(permit) = scanner_io::permit(shared) {
-        return budgeted(shared, ctx, &permit, to, request, sink.is_some());
-    }
-    let built = request;
-    let request = jar_request(shared, ctx, host, https, built);
-    let mut request = match session_request(shared, ctx, built, (host, port, https), request) {
-        Ok(request) => request,
-        Err(error) => return not_sent(error),
+    let mut out = match before_send(shared, ctx, to, request, sink.is_some()) {
+        Ok(out) => out,
+        Err(outcome) => return *outcome,
     };
-    // Extension HTTP handlers on tool traffic, after session handling
-    // (see `tool_hooks`).
-    let mut hook_ann = webprobe_support::ext::Annotations::default();
-    let hook_tool = super::tool_hooks::tool_for(ctx, sink.is_some());
-    let hook_svc = webprobe_support::ext::HttpService::new(host, port, https);
-    if let Some(tool) = hook_tool {
-        let mut owned = request.into_owned();
-        if let Some(up) =
-            super::tool_hooks::before_send(shared, tool, &hook_svc, &mut owned, &mut hook_ann)
-        {
-            log_tool_exchange(shared, ctx, host, port, https, &owned, &up);
-            return Upstream {
-                handled: Some(webprobe_support::ext::HandledExchange {
-                    request: owned,
-                    annotations: hook_ann,
-                }),
-                ..up
-            };
-        }
-        request = std::borrow::Cow::Owned(owned);
-    }
-    // Platform authentication: a server that asked for Basic before gets
-    // the credential from the start.
-    if let Some(fresh) = super::api_auth::preemptive(shared, ctx, host, &request) {
-        request = std::borrow::Cow::Owned(fresh);
-    }
-    let mut preempted = false;
-    if !ctx.as_written
-        && let Some(authed) = super::platform_auth::preemptive(shared, host, port, https, &request)
-    {
-        request = std::borrow::Cow::Owned(authed);
-        preempted = true;
-    }
-    let mut tool_sink = tool_sink(shared, ctx, host, port, https, &request);
+    let mut tool_sink = tool_sink(shared, ctx, host, port, https, &out.request);
     // NTLM logs a connection in, so its requests are sent on connections of
     // their own: at once to a server that asked for it before, and after
     // the 401 of one that asks now.
     let ntlm = super::ntlm_auth::possible(ctx)
-        .then(|| super::platform_auth::ntlm_login(shared, to, &request, None))
+        .then(|| super::platform_auth::ntlm_login(shared, to, &out.request, None))
         .flatten();
     let first = sink_of(&mut sink, &mut tool_sink);
     let mut up = match &ntlm {
         Some(login) => upstream_of(super::ntlm_auth::send(
-            shared, ctx, to, login, &request, first,
+            shared,
+            ctx,
+            to,
+            login,
+            &out.request,
+            first,
         )),
-        None => one_exchange(shared, ctx, to, &request, first),
+        None => one_exchange(shared, ctx, to, &out.request, first),
     };
     // A response a sink already passed on as a streaming one stays as it is:
     // no second request is made for it. The server is remembered for the
     // next send either way.
     if ntlm.is_none()
         && super::ntlm_auth::possible(ctx)
-        && let Some(login) = super::platform_auth::ntlm_login(shared, to, &request, Some(&up))
+        && let Some(login) = super::platform_auth::ntlm_login(shared, to, &out.request, Some(&up))
         && !passed_on(&sink)
     {
         // The request is recorded as it was, without the login's messages.
         let again = sink_of(&mut sink, &mut tool_sink);
         up = upstream_of(super::ntlm_auth::send(
-            shared, ctx, to, &login, &request, again,
+            shared,
+            ctx,
+            to,
+            &login,
+            &out.request,
+            again,
         ));
     }
     // And one that asks now is answered, once.
     if !ctx.as_written
-        && let Some(authed) =
-            super::platform_auth::answer(shared, host, port, https, &request, preempted, &up)
+        && let Some(authed) = super::platform_auth::answer(
+            shared,
+            host,
+            port,
+            https,
+            &out.request,
+            out.preempted,
+            &up,
+        )
         && !passed_on(&sink)
     {
         let again = sink_of(&mut sink, &mut tool_sink);
         up = one_exchange(shared, ctx, to, &authed, again);
-        request = std::borrow::Cow::Owned(authed);
+        out.request = std::borrow::Cow::Owned(authed);
         super::platform_auth::resent(shared, host, port, https, &up);
-        preempted = true;
+        out.preempted = true;
     }
-    if let Some(authed) = super::api_auth::answer(shared, ctx, host, &request, &up)
+    if let Some(authed) = super::api_auth::answer(shared, ctx, host, &out.request, &up)
         && !passed_on(&sink)
     {
         let again = sink_of(&mut sink, &mut tool_sink);
         up = one_exchange(shared, ctx, to, &authed, again);
         super::api_auth::resent(shared, ctx, host, &authed, &up);
-        request = std::borrow::Cow::Owned(authed);
+        out.request = std::borrow::Cow::Owned(authed);
     }
-    if !ctx.as_written {
-        super::platform_auth::finished(shared, to, &request, preempted, &up);
-    }
-    if let Some(tool) = hook_tool {
-        super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
-        up.handled = Some(webprobe_support::ext::HandledExchange {
-            request: request.to_vec(),
-            annotations: hook_ann,
-        });
-    }
-    jar_response(shared, ctx, host, &request, &up);
-    session_after(shared, ctx, (host, port, https), &request);
-    log_tool_exchange(shared, ctx, host, port, https, &request, &up);
+    after_receive(shared, ctx, to, &mut out, &mut up);
     up
 }
 
@@ -218,33 +163,6 @@ fn sink_of<'s>(
 /// Whether the caller has had the response, or part of it, already.
 fn passed_on(sink: &Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>) -> bool {
     sink.as_ref().is_some_and(|s| s.streamed())
-}
-
-/// A send within a test's scanner budget, which knows plain HTTP only.
-#[cfg(test)]
-fn budgeted(
-    shared: &Shared,
-    ctx: &SendContext,
-    permit: &crate::scan_lifecycle::BudgetedExecution,
-    to: SendTarget<'_>,
-    request: &[u8],
-    sink: bool,
-) -> Upstream {
-    if to.https {
-        permit.mark_incomplete();
-        return not_sent("budgeted transport incomplete: TLS unsupported".into());
-    }
-    if let Err(error) = scanner_io::supported(shared, ctx, to.host, sink) {
-        permit.mark_incomplete();
-        return not_sent(error.to_string());
-    }
-    let outcome =
-        scanner_io::send_budgeted_with(shared, ctx, permit, false, to.host, to.port, request);
-    Upstream {
-        resp: (outcome.status == scanner_io::ExchangeStatus::Complete).then_some(outcome.response),
-        error: outcome.diagnostic,
-        ..Upstream::default()
-    }
 }
 
 /// The full URL of a request sent to host:port (for the streaming rule).
