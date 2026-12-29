@@ -2272,7 +2272,8 @@ pub struct ProjectProxy {
     pub ws_intercept_client: bool,
     #[serde(default = "yes")]
     pub ws_intercept_server: bool,
-    /// Listener redirects: (listener port, target host, target port).
+    /// Listener redirects: (listener port, target host, target port). An empty
+    /// host or a port of 0 is as the client asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<(u16, String, u16)>,
     /// The listener ports of those redirects that force TLS to the server.

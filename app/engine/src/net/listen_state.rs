@@ -5,11 +5,11 @@
 use super::*;
 
 /// Where a listener sends every request that arrives on it (Burp's "Redirect
-/// to host / port").
+/// to host" and "Redirect to port"). What is not set is as the client asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Redirect {
-    pub host: String,
-    pub port: u16,
+    pub host: Option<String>,
+    pub port: Option<u16>,
     /// "Force use of TLS": TLS to that server, whatever the client used.
     pub force_tls: bool,
 }
@@ -18,10 +18,25 @@ impl From<(String, u16)> for Redirect {
     /// With the scheme the client used.
     fn from((host, port): (String, u16)) -> Self {
         Redirect {
-            host,
-            port,
+            host: Some(host),
+            port: Some(port),
             force_tls: false,
         }
+    }
+}
+
+impl Redirect {
+    /// Where a request for `host` and `port` goes.
+    pub fn applied(&self, host: &str, port: u16) -> (String, u16) {
+        let host = self.host.as_deref().unwrap_or(host);
+        (host.to_string(), self.port.unwrap_or(port))
+    }
+
+    /// The target as it is typed: `host:port`, `host` or `:port`.
+    pub fn typed(&self) -> String {
+        let host = self.host.as_deref().unwrap_or_default();
+        let port = self.port.map(|port| format!(":{port}"));
+        format!("{host}{}", port.unwrap_or_default())
     }
 }
 
@@ -29,7 +44,14 @@ impl std::fmt::Display for Redirect {
     /// `host:port`, with `https://` before it when TLS is forced.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let scheme = if self.force_tls { "https://" } else { "" };
-        write!(f, "{scheme}{}:{}", self.host, self.port)
+        match (&self.host, self.port) {
+            (None, Some(port)) => {
+                let tls = if self.force_tls { ", over TLS" } else { "" };
+                write!(f, "port {port} of the host asked for{tls}")
+            }
+            (Some(_), None) => write!(f, "{scheme}{}, on the port asked for", self.typed()),
+            _ => write!(f, "{scheme}{}", self.typed()),
+        }
     }
 }
 

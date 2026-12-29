@@ -416,12 +416,15 @@ pub fn tab_target(tab: usize) -> Option<(usize, bool)> {
     Some((t / 2, t % 2 == 1))
 }
 
-/// Plain text of a knowledge-base HTML fragment.
+/// Plain text of a knowledge-base HTML fragment, without control characters:
+/// a fragment can come from a file that is not to be trusted.
 pub fn advisory_text(html: &str) -> String {
-    html2text::from_read(html.as_bytes(), 110)
-        .unwrap_or_else(|_| html.to_string())
-        .trim_end()
-        .to_string()
+    let text = html2text::from_read(html.as_bytes(), 110)
+        .unwrap_or_else(|e| format!("This text cannot be shown: {e}"));
+    text.trim_end()
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
 }
 
 /// The issue detail as plain text. Scanner details follow Burp and carry
@@ -1120,6 +1123,19 @@ mod tests {
         assert!(text.contains("user-controllable"), "{text}");
         assert!(text.contains("First") && text.contains("Second"), "{text}");
         assert!(!text.contains("<p>") && !text.contains("<li>"), "{text}");
+    }
+
+    /// #2377: also from a link, whose address html2text writes out.
+    #[test]
+    fn advisory_text_has_no_control_characters() {
+        let text = advisory_text(
+            "<p>a\u{1b}[31mb</p><pre>one\ntwo&#27;[2J</pre><a href=\"http://x/\u{1b}]0;t\u{7}\">c</a>",
+        );
+        assert!(text.contains("one\ntwo") && text.contains('c'), "{text:?}");
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{text:?}"
+        );
     }
 
     #[test]

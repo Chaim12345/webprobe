@@ -23,7 +23,7 @@ pub(super) fn serve(shared: Arc<Shared>, mut stream: TcpStream) {
     // everything, else the address the client reached.
     let host = name.unwrap_or_else(|| {
         let redirects = shared.listen.redirects.lock();
-        let to = redirects.get(&local.port()).map(|to| to.host.clone());
+        let to = redirects.get(&local.port()).and_then(|to| to.host.clone());
         to.unwrap_or_else(|| local.ip().to_canonical().to_string())
     });
     serve_tunnel(shared, stream, host, 443, read, Opened::Directly);

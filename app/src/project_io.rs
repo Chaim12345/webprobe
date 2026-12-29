@@ -498,7 +498,10 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                 .redirects
                 .lock()
                 .iter()
-                .map(|(lp, to)| (*lp, to.host.clone(), to.port))
+                .map(|(lp, to)| {
+                    let host = to.host.clone().unwrap_or_default();
+                    (*lp, host, to.port.unwrap_or_default())
+                })
                 .collect();
             v.sort();
             v
@@ -1634,8 +1637,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .iter()
         .map(|(lp, h, p)| {
             let to = net::Redirect {
-                host: h.clone(),
-                port: *p,
+                host: Some(h.clone()).filter(|host| !host.is_empty()),
+                port: Some(*p).filter(|port| *port != 0),
                 force_tls: data.proxy.redirects_over_tls.contains(lp),
             };
             (*lp, to)
