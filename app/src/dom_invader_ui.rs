@@ -128,6 +128,22 @@ fn family(sink: &str) -> &'static str {
         .map_or("", |(_, name)| name)
 }
 
+/// The newest item of the history for the address of `plain`: the request
+/// the browser itself sent for the document, with its cookies and headers,
+/// and the response it got. None when the history has no such item (it was
+/// cleared, or the document came from the browser's cache).
+fn browsers_request(shared: &Shared, plain: &HistEntry) -> Option<HistEntry> {
+    let newest = (shared.history.shot().rows())
+        .filter(|row| {
+            (row.port, row.https) == (plain.port, plain.https)
+                && row.host().eq_ignore_ascii_case(&plain.host)
+                && row.path() == plain.path
+        })
+        .map(|row| row.id)
+        .last()?;
+    shared.history.get(newest)
+}
+
 /// A GET request for `url`, as a history item the "send to" commands take.
 /// None for an address that is not http or https.
 fn request_for(url: &str) -> Option<HistEntry> {
@@ -775,7 +791,7 @@ fn detail(finding: &Finding, canary: &str, ui: &mut Ui) -> Option<Click> {
         ui.label(dim(clock(finding.at_ms)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.menu_button("Send to", |ui| {
-                let tip = "A GET request for the document's address, without the browser's cookies";
+                let tip = "The request the browser sent for this document, from the history; a plain GET for its address when the history has none";
                 for (label, command) in [
                     ("Repeater", "repeater"),
                     ("Intruder", "intruder"),
@@ -880,7 +896,9 @@ pub(crate) fn show(shared: &Arc<Shared>, ui: &mut Ui) -> Option<Action> {
     match click? {
         Click::OpenBrowser => Some(Action::OpenBrowser),
         Click::Send(command, url) => {
-            let request = request_for(&url).map(|entry| Action::Send(command, Box::new(entry)));
+            let request = request_for(&url)
+                .map(|plain| browsers_request(shared, &plain).unwrap_or(plain))
+                .map(|entry| Action::Send(command, Box::new(entry)));
             if request.is_none() {
                 let warn = crate::feedback::Level::Warn;
                 crate::feedback::toast(warn, "This address cannot be made into a request");
@@ -1074,6 +1092,44 @@ mod tests {
             pollution_address("http://a.test/p", "wp1", true),
             "http://a.test/p?__proto__[wp1]=wp1"
         );
+    }
+
+    /// "Send to" takes the browser's own request for the document when the
+    /// history has it, the newest one, and a plain GET when it has not.
+    #[test]
+    fn send_to_takes_the_browsers_own_request_from_the_history() {
+        let shared = Shared::in_memory();
+        let item = |id: u64, path: &str, cookie: &str| {
+            let request =
+                format!("POST {path} HTTP/1.1\r\nHost: shop.test\r\nCookie: {cookie}\r\n\r\n");
+            HistEntry {
+                id,
+                method: "POST".into(),
+                host: "shop.test".into(),
+                port: 443,
+                https: true,
+                path: path.into(),
+                req_raw: request.into(),
+                ..HistEntry::default()
+            }
+        };
+        for entry in [
+            item(1, "/search?q=x", "sid=old"),
+            item(2, "/other", "sid=other"),
+            item(3, "/search?q=x", "sid=new"),
+            item(4, "/search?q=y", "sid=y"),
+        ] {
+            shared.history.push(entry);
+        }
+        let plain = request_for("https://SHOP.test/search?q=x#frag").unwrap();
+        let found = browsers_request(&shared, &plain).unwrap();
+        assert_eq!(found.id, 3);
+        assert!(String::from_utf8_lossy(&found.req_raw).contains("sid=new"));
+        // Another port or scheme is another document.
+        let other = request_for("http://shop.test/search?q=x").unwrap();
+        assert!(browsers_request(&shared, &other).is_none());
+        let none = request_for("https://shop.test/never").unwrap();
+        assert!(browsers_request(&shared, &none).is_none());
     }
 
     #[test]
