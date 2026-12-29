@@ -9,8 +9,9 @@
 //!
 //! - a made-up id is answered otherwise (no object is generated from any
 //!   number),
-//! - the same request without its cookies and Authorization header is not
-//!   answered with the object (it is not public data),
+//! - the same request without its cookies and Authorization header is
+//!   answered, and not with the object (it is not public data), whatever
+//!   other fields it has there,
 //!
 //! When the neighbour is refused, a client-held role cookie
 //! (`role`, `is_admin`, ...) raised to admin is tried as well: an
@@ -242,6 +243,13 @@ pub fn another_object(own: &Value, other: &(bool, Value), ids: &[u64]) -> bool {
         && without_ids(own, ids) != without_ids(&other.1, ids)
 }
 
+/// `answer` has every field an object of the kind of `own` has. It may have
+/// more: an application can tell a visitor what it leaves out for a user, as
+/// Juice Shop does with "liked" in its reviews.
+fn served(own: &Value, answer: &(bool, Value)) -> bool {
+    answer.0 && key_shape(own).is_subset(&key_shape(&answer.1))
+}
+
 const ROLE_COOKIES: &[&str] = &[
     "role",
     "user_role",
@@ -325,8 +333,12 @@ impl RequestCheck for InsecureDirectObjectReference {
                 if get(&fake).is_some_and(|(_, jf)| another_object(&own.1, &jf, &[n, m, made_up])) {
                     break;
                 }
-                let anon = anonymous(&req);
-                if get(&anon).is_some_and(|(_, ja)| ja.0 && key_shape(&ja.1) == key_shape(&own.1)) {
+                // No answer at all says nothing about that.
+                let open = cx.send(anonymous(&req).as_bytes());
+                let Some(open) = open.filter(|answer| !answer.is_empty()) else {
+                    break;
+                };
+                if json_of(&open).is_some_and(|open| served(&own.1, &open)) {
                     break;
                 }
                 let place = match &spot {
@@ -409,5 +421,72 @@ mod tests {
         assert!(!another_object(&own, &(false, bob), &[1, 2]));
         assert!(!another_object(&own, &(true, echo_own), &[1, 2]));
         assert!(!another_object(&own, &(true, refused), &[1, 2]));
+    }
+
+    /// Whether the reviews of another product are reported, by what a visitor
+    /// without a session gets for them.
+    fn reported(signed_out: fn(u64) -> Option<(&'static str, String)>) -> bool {
+        let shared = crate::net::Shared::in_memory();
+        shared
+            .scan_cfg
+            .extra_checks
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let answer = |(status, body): (&str, String)| {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let signed_in = |id: u64| match id {
+            1 | 2 => ("200 OK", review(id, "")),
+            _ => ("200 OK", r#"{"data":[]}"#.to_string()),
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |_, path, raw| {
+            let id = path.split('/').nth(2).and_then(|id| id.parse().ok());
+            let id = id.unwrap_or(0);
+            if raw.contains("Cookie: s=me") {
+                return answer(signed_in(id));
+            }
+            signed_out(id).map_or_else(String::new, answer)
+        });
+        let own = answer(signed_in(1));
+        let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+        cx.entry.path = "/products/1/reviews".into();
+        cx.req = format!(
+            "GET /products/1/reviews HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: s=me\r\n\r\n"
+        );
+        cx.baseline = Arc::new(Baseline {
+            resp: Some(own.clone().into_bytes()),
+            raw: own.into_bytes(),
+            body: String::new(),
+            elapsed_ms: 0,
+        });
+        let _tool = crate::net::tool_scope("Scanner");
+        InsecureDirectObjectReference.run(&cx);
+        !shared.issues.lock().is_empty()
+    }
+
+    fn review(id: u64, more: &str) -> String {
+        let author = if id == 1 { "ann" } else { "bob" };
+        format!(r#"{{"data":[{{"product":{id},"author":"{author}"{more}}}]}}"#)
+    }
+
+    #[test]
+    fn an_object_a_visitor_gets_with_more_fields_is_public() {
+        assert!(!reported(|id| Some(("200 OK", review(id, "")))));
+        assert!(!reported(|id| Some((
+            "200 OK",
+            review(id, r#","liked":true"#)
+        ))));
+    }
+
+    #[test]
+    fn an_object_a_visitor_is_refused_is_reported_but_no_answer_is_no_refusal() {
+        assert!(reported(|_| Some((
+            "401 Unauthorized",
+            r#"{"error":"sign in"}"#.to_string()
+        ))));
+        assert!(!reported(|_| None));
     }
 }
