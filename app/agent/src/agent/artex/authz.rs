@@ -79,6 +79,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "offset": {"type": "integer"},
                     "limit": {"type": "integer", "description": "default 100"},
                     "evidence": {"type": "integer", "description": "evidence id"},
+                    "export": {"type": "string", "enum": ["csv", "html"], "description": "return all rows (of the verdict given) as one table for a report instead"},
                 }),
                 &[],
             ),
@@ -343,16 +344,19 @@ fn results(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
                 .ok_or_else(|| ToolError(format!("unknown verdict {key}")))?,
         ),
     };
+    let listed = |r: &authz::Row| wanted.is_none_or(|v| r.cells.iter().any(|c| c.verdict == v));
+    if let Some(name) = args.get("export") {
+        let format = (name.as_str().and_then(authz::Format::of))
+            .ok_or_else(|| ToolError("export is csv or html".into()))?;
+        let text = authz::export(&section, format, &listed);
+        return Ok(crate::agent::tools::redact_for_model(&text));
+    }
     let number = |key: &str, default: usize| {
         args.get(key)
             .and_then(Value::as_u64)
             .map_or(default, |n| n as usize)
     };
-    let matching: Vec<_> = section
-        .rows
-        .iter()
-        .filter(|r| wanted.is_none_or(|v| r.cells.iter().any(|c| c.verdict == v)))
-        .collect();
+    let matching: Vec<_> = section.rows.iter().filter(|r| listed(r)).collect();
     let rows: Vec<Value> = matching
         .iter()
         .skip(number("offset", 0))
@@ -436,6 +440,13 @@ mod tests {
         );
         let (_, text) = call(&shared, &origins, "authz_results", json!({}));
         assert!(text.contains("refused_if"), "{text}");
+        let table = |args| call(&shared, &origins, "authz_results", args);
+        let (ok, text) = table(json!({"export": "csv", "verdict": "enforced"}));
+        assert!(ok && text.starts_with("History item,") && text.lines().count() == 2);
+        let (_, text) = table(json!({"export": "csv", "verdict": "error"}));
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(table(json!({"export": "html"})).1.contains("<table>"));
+        assert!(!table(json!({"export": "pdf"})).0);
     }
 
     #[test]
