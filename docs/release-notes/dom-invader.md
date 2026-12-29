@@ -48,7 +48,7 @@ Off by default; the "DOM clobbering" box switches it on for pages loaded after t
 
 - Linux and macOS. On Windows the switch is greyed out.
 - A frame without an address of its own (`about:blank`, `srcdoc`) is watched with the document that holds it, and its results are on that page's row with the frame named. An empty window that is not a frame (a pop-up opened on nothing) is not watched, and neither is an empty frame that another site filled.
-- Not watched: `blob:` and `data:` documents, a page that was open before DOM Invader was switched on (load it again), and a page that comes back with the Back button.
+- Not watched: `blob:` and `data:` documents, a page that was open before DOM Invader was switched on (it is listed with "not watched: reload it"), and a page that comes back with the Back button.
 - While a page is watched, `eval` called through its usual name runs in the global scope. A page that relies on `eval` seeing the local names of the function it is called in can behave differently.
 - Direct changes of `location` are seen through the browser's Navigation API, so only where the browser has it. Sinks of jQuery are seen as the browser calls they end in; the call stack shows the jQuery frames.
 - The results are kept until WebProbe closes or "Clear" is pressed. They are not saved in the project file.
