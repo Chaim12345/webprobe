@@ -1091,10 +1091,13 @@ pub fn add_ws_intercept_options(
 /// Burp's `match_type` and `match_relationship` keys for an interception
 /// rule (names as in a Burp 2026 project options export,
 /// `qa/burp-comparison-2026-12-07/mcp/project-options.json`; the kinds that
-/// export has no row for follow the same pattern).
+/// export has no row for follow the same pattern). A header or body rule says
+/// which message it looks at: the one of its own table, a response's in
+/// `of_responses`.
 fn intercept_rule_keys(
     kind: webprobe_support::intercept_rules::Kind,
     negate: bool,
+    of_responses: bool,
 ) -> (&'static str, &'static str) {
     use webprobe_support::intercept_rules::Kind;
     let match_type = match kind {
@@ -1117,6 +1120,14 @@ fn intercept_rule_keys(
         (Kind::WasModified, true) => "was_not_modified",
         (Kind::WasIntercepted, false) => "was_intercepted",
         (Kind::WasIntercepted, true) => "was_not_intercepted",
+        (Kind::AnyHeader, false) if of_responses => "in_response_matches",
+        (Kind::AnyHeader, true) if of_responses => "in_response_does_not_match",
+        (Kind::AnyHeader, false) => "in_request_matches",
+        (Kind::AnyHeader, true) => "in_request_does_not_match",
+        (Kind::Body, false) if of_responses => "of_response_matches",
+        (Kind::Body, true) if of_responses => "of_response_does_not_match",
+        (Kind::Body, false) => "of_request_matches",
+        (Kind::Body, true) => "of_request_does_not_match",
         (_, false) => "matches",
         (_, true) => "does_not_match",
     };
@@ -1232,12 +1243,15 @@ pub fn add_intercept_edit_switches(options: &mut Value, edits: &crate::net::Inco
 }
 
 /// An interception rule table, as Burp writes it.
-fn intercept_rules_json(rules: &[webprobe_support::intercept_rules::InterceptRule]) -> Vec<Value> {
+fn intercept_rules_json(
+    rules: &[webprobe_support::intercept_rules::InterceptRule],
+    of_responses: bool,
+) -> Vec<Value> {
     use webprobe_support::intercept_rules::Operator;
     rules
         .iter()
         .map(|r| {
-            let (match_type, relationship) = intercept_rule_keys(r.kind, r.negate);
+            let (match_type, relationship) = intercept_rule_keys(r.kind, r.negate, of_responses);
             let mut m = Map::new();
             m.insert(
                 "boolean_operator".into(),
@@ -1279,7 +1293,7 @@ pub fn add_request_intercept_rules(
     if let Some(p) = proxy.as_object_mut() {
         p.insert(
             "intercept_client_requests".into(),
-            json!({ "rules": intercept_rules_json(rules) }),
+            json!({ "rules": intercept_rules_json(rules, false) }),
         );
     }
 }
@@ -1292,7 +1306,7 @@ fn intercept_rules_from(
     kinds: &[webprobe_support::intercept_rules::Kind],
     notes: &mut Vec<String>,
 ) -> Vec<webprobe_support::intercept_rules::InterceptRule> {
-    use webprobe_support::intercept_rules::{InterceptRule, Operator};
+    use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator};
     let mut out = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let text = |k: &str| item.get(k).and_then(Value::as_str);
@@ -1320,10 +1334,19 @@ fn intercept_rules_from(
             ));
             continue;
         };
+        let of_responses = kinds.contains(&Kind::StatusCode);
         let found = kinds.iter().find_map(|&kind| {
+            // Files WebProbe wrote before have "matches" for every kind with a
+            // condition.
+            let is = |negate: bool| {
+                intercept_rule_keys(kind, negate, of_responses) == (match_type, relationship)
+                    || matches!(kind, Kind::AnyHeader | Kind::Body)
+                        && intercept_rule_keys(kind, negate, of_responses).0 == match_type
+                        && relationship == if negate { "does_not_match" } else { "matches" }
+            };
             [false, true]
                 .into_iter()
-                .find(|&negate| intercept_rule_keys(kind, negate) == (match_type, relationship))
+                .find(|&negate| is(negate))
                 .map(|negate| (kind, negate))
         });
         let Some((kind, negate)) = found else {
@@ -1410,7 +1433,7 @@ pub fn add_response_intercept_options(
     if let Some(p) = proxy.as_object_mut() {
         p.insert(
             "intercept_server_responses".into(),
-            json!({ "do_intercept": rules.enabled, "rules": intercept_rules_json(&rules.rules) }),
+            json!({ "do_intercept": rules.enabled, "rules": intercept_rules_json(&rules.rules, true) }),
         );
     }
 }
@@ -5978,6 +6001,45 @@ mod tests {
         let (r2, s2) = match_replace_from_options(&tree, &mut notes).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!((r2, s2), (req, resp));
+    }
+
+    /// Burp's words for a header or body rule say which message is meant.
+    #[test]
+    fn interception_rules_of_headers_and_bodies_are_read_and_written_as_burp_does() {
+        use webprobe_support::intercept_rules::Kind;
+        let rule = |kind: &str, relationship: &str| {
+            json!({"boolean_operator": "and", "enabled": true, "match_condition": "x",
+                "match_relationship": relationship, "match_type": kind})
+        };
+        for (section, kinds, message, other) in [
+            ("a", &Kind::REQUEST[..], "request", "response"),
+            ("b", &Kind::RESPONSE[..], "response", "request"),
+        ] {
+            let burps = [
+                rule("any_header", &format!("in_{message}_matches")),
+                rule("body", &format!("of_{message}_does_not_match")),
+            ];
+            let older = [
+                rule("any_header", "matches"),
+                rule("body", "does_not_match"),
+            ];
+            for items in [&burps, &older] {
+                let mut notes = Vec::new();
+                let rules = intercept_rules_from(section, items, kinds, &mut notes);
+                assert!(notes.is_empty(), "{notes:?}");
+                assert_eq!(
+                    [rules[0].kind, rules[1].kind],
+                    [Kind::AnyHeader, Kind::Body]
+                );
+                assert!(!rules[0].negate && rules[1].negate);
+                assert_eq!(intercept_rules_json(&rules, message == "response"), burps);
+            }
+            // Of the other message: not the same rule.
+            let mut notes = Vec::new();
+            let items = [rule("body", &format!("of_{other}_matches"))];
+            assert!(intercept_rules_from(section, &items, kinds, &mut notes).is_empty());
+            assert_eq!(notes.len(), 1);
+        }
     }
 
     #[test]

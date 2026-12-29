@@ -48,7 +48,8 @@ static INPUT_TAG: LazyLock<Regex> = LazyLock::new(|| tag("input"));
 static FIELD_TAG: LazyLock<Regex> =
     LazyLock::new(|| tag("input|select|textarea|button|option|optgroup|fieldset"));
 static LIMITED_TAG: LazyLock<Regex> = LazyLock::new(|| tag("input|textarea"));
-static FORM_TAG: LazyLock<Regex> = LazyLock::new(|| tag("form"));
+/// Where a page's scripts check what was typed.
+static CHECKED_TAG: LazyLock<Regex> = LazyLock::new(|| tag("form|input"));
 static ANY_TAG: LazyLock<Regex> = LazyLock::new(|| tag("[a-z][a-z0-9-]*"));
 static SCRIPT: LazyLock<Regex> =
     LazyLock::new(|| re(r"<script\b[^>]*>.*?</script\s*>|<script\b[^>]*/>"));
@@ -205,6 +206,11 @@ fn strip(drop: impl Fn(&[u8]) -> bool) -> impl Fn(&[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// An event handler, such as `onblur`.
+fn is_handler(name: &[u8]) -> bool {
+    name.len() > 2 && name.starts_with(b"on")
+}
+
 /// A Set-Cookie line that a browser also takes over plain HTTP.
 fn without_secure(line: &[u8]) -> Vec<u8> {
     let mut out = line.to_vec();
@@ -268,7 +274,7 @@ impl ResponseModification {
     }
 
     /// The response as the browser should get it. The body rewrites apply
-    /// to HTML responses only; the cookie and Location rewrites to any.
+    /// to HTML responses only; the cookie, Location and Refresh rewrites to any.
     /// Content-Length follows an edited body.
     pub fn apply(&self, response: &[u8]) -> Vec<u8> {
         if !self.any() {
@@ -301,7 +307,7 @@ impl ResponseModification {
                     None => continue,
                 }
             } else if self.convert_https_links_to_http
-                && lower.starts_with(b"location:")
+                && (lower.starts_with(b"location:") || lower.starts_with(b"refresh:"))
                 && let Some(i) = lower.windows(8).position(|w| w == b"https://")
             {
                 out.drain(i + 4..i + 5);
@@ -317,9 +323,9 @@ impl ResponseModification {
         let mut b = body.to_vec();
         if self.remove_all_javascript {
             b = SCRIPT.replace_all(&b, &b""[..]).into_owned();
-            b = in_tags(&b, &ANY_TAG, strip(|n| n.len() > 2 && n.starts_with(b"on")));
+            b = in_tags(&b, &ANY_TAG, strip(is_handler));
         } else if self.remove_javascript_form_validation {
-            b = in_tags(&b, &FORM_TAG, strip(|n| n == b"onsubmit"));
+            b = in_tags(&b, &CHECKED_TAG, strip(is_handler));
         }
         if self.remove_object_tags {
             b = OBJECT.replace_all(&b, &b""[..]).into_owned();
@@ -450,6 +456,17 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("onclick") && out.contains("<script>"));
+        // Forms and inputs, not the button beside them, as Burp 2026.11.3.
+        let page = html(r#"<form onreset=a()><input onblur="b()" name=q><button onclick="c()">"#);
+        let checks = ResponseModification {
+            remove_javascript_form_validation: true,
+            ..d()
+        };
+        let out = text(&checks.apply(&page));
+        assert!(
+            out.ends_with(r#"<form><input name=q><button onclick="c()">"#),
+            "{out}"
+        );
 
         let out = with(ResponseModification {
             remove_all_javascript: true,
@@ -599,7 +616,7 @@ mod tests {
         let body = out.split_once("\r\n\r\n").unwrap().1;
         assert_eq!(
             body,
-            r#"<input class="btn disabled" title="type=hidden maxlength=3 a>b" data-x='disabled' onclick="x('>')"><input type="text" value="type=hidden"/><form data-onsubmit="keep">"#
+            r#"<input class="btn disabled" title="type=hidden maxlength=3 a>b" data-x='disabled'><input type="text" value="type=hidden"/><form data-onsubmit="keep">"#
         );
         let js = ResponseModification {
             remove_all_javascript: true,
@@ -628,5 +645,11 @@ mod tests {
         let out = text(&m.apply(&js));
         assert!(out.contains("Location: http://a.example/\r\n"), "{out}");
         assert!(out.ends_with("var u = 'https://a.example';"), "{out}");
+        let refresh = b"HTTP/1.1 200 OK\r\nRefresh: 5; url=https://a.example/https\r\n\r\n";
+        let out = text(&m.apply(refresh));
+        assert!(
+            out.contains("Refresh: 5; url=http://a.example/https\r\n"),
+            "{out}"
+        );
     }
 }
