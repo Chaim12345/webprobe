@@ -336,9 +336,10 @@ fn history_item_numbers_and_ranges_are_read() {
     assert_eq!(parse_ids(" "), None);
 }
 
-/// The box is what live replay and the runs go by, whoever set it.
+/// The box is what the user's live replay and runs go by, and nobody else
+/// sets it: an agent's live replay has a permission of its own.
 #[test]
-fn the_state_changing_box_shows_what_is_in_force() {
+fn the_state_changing_box_is_the_users() {
     use crate::authz_view::STATE_LABEL;
     let mut app = App::new(net::Shared::in_memory());
     app.proj.load_failed = true;
@@ -351,10 +352,16 @@ fn the_state_changing_box_shows_what_is_in_force() {
     assert!(on(&app));
     click(&ctx, &mut app, STATE_LABEL);
     assert!(!on(&app));
-    // Switched on elsewhere (an agent), a click on the box takes it off.
-    follow::set_include_state_changing(&app.shared, true);
-    click(&ctx, &mut app, STATE_LABEL);
-    assert!(!on(&app));
+    let grant = follow::Grant {
+        only: std::sync::Arc::new(|_: &str| true),
+        include_state_changing: true,
+    };
+    follow::enable_within(&app.shared, grant).unwrap();
+    assert!(!on(&app), "an agent's word is not the user's");
+    frame(&ctx, &mut app, Vec::new());
+    assert_eq!(follow::status(&app.shared).granted, Some(true));
+    follow::set_enabled(&app.shared, false).unwrap();
+    assert_eq!(follow::status(&app.shared).granted, None);
     // It is not carried over to another project.
     follow::set_include_state_changing(&app.shared, true);
     authz::replace(&app.shared, Default::default());
