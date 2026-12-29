@@ -3,7 +3,8 @@
 // calls, Proxy history, the site map, scan issues, the cookie jar, markers,
 // project options and HTTP/2 sends; and the hooks beside the listeners and
 // checks of Legacy: scanner and scope listeners, insertion point providers,
-// payload generators, session handling actions, and the Collaborator client.
+// payload generators, session handling actions, message editor tabs, and the
+// Collaborator client.
 // Each goes through the bridge object the Montoya API uses for the same thing.
 
 import burp.api.montoya.collaborator.Interaction;
@@ -11,10 +12,12 @@ import burp.api.montoya.collaborator.PayloadOption;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.core.Range;
+import burp.api.montoya.core.Registration;
 import burp.api.montoya.http.HttpMode;
 import burp.api.montoya.http.message.HttpHeader;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.http.sessions.ActionResult;
 import burp.api.montoya.http.sessions.SessionHandlingAction;
 import burp.api.montoya.http.sessions.SessionHandlingActionData;
@@ -25,6 +28,13 @@ import burp.api.montoya.intruder.PayloadGeneratorProvider;
 import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint;
 import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType;
 import burp.api.montoya.scanner.audit.issues.AuditIssue;
+import burp.api.montoya.ui.Selection;
+import burp.api.montoya.ui.editor.extension.EditorCreationContext;
+import burp.api.montoya.ui.editor.extension.EditorMode;
+import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpRequestEditor;
+import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpResponseEditor;
+import burp.api.montoya.ui.editor.extension.HttpRequestEditorProvider;
+import burp.api.montoya.ui.editor.extension.HttpResponseEditorProvider;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -117,6 +127,12 @@ final class LegacyCalls {
                     return ActionResult.actionResult((HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class));
                 })
                 .as(SessionHandlingAction.class)));
+        // One factory makes the tabs of requests and those of responses.
+        hook(o, "MessageEditorTabFactory", x -> {
+            var q = (Registration) Ui.registerEditors((HttpRequestEditorProvider) c -> (ExtensionProvidedHttpRequestEditor) tab(x, c, true), Ui.Kind.REQUEST);
+            var r = (Registration) Ui.registerEditors((HttpResponseEditorProvider) c -> (ExtensionProvidedHttpResponseEditor) tab(x, c, false), Ui.Kind.RESPONSE);
+            return Api.registration(() -> { q.deregister(); r.deregister(); });
+        });
         o.on("createBurpCollaboratorClientContext", a -> collaborator());
     }
 
@@ -140,6 +156,36 @@ final class LegacyCalls {
                 })
                 .on("type", a -> AuditInsertionPointType.EXTENSION_PROVIDED)
                 .as(AuditInsertionPoint.class);
+    }
+
+    /** An old message editor tab, for requests or for responses, which cannot
+     *  be edited. Its controller answers from the message shown. */
+    private static Object tab(Object factory, EditorCreationContext ctx, boolean request) {
+        String iface = "burp.IMessageEditorTab";
+        HttpRequestResponse[] shown = { null };
+        Object made = of("burp.IMessageEditorTabFactory", factory, "createNewInstance", Legacy.proxy("burp.IMessageEditorController", Api.obj()
+                .on("getHttpService", a -> shown[0] == null ? null : Legacy.service(Messages.svcOf(shown[0].request().httpService())))
+                .on("getRequest", a -> shown[0] == null ? null : Messages.rawOf(shown[0].request()))
+                .on("getResponse", a -> shown[0] == null ? null : Messages.rawOf(shown[0].response()))),
+                request && ctx.editorMode() != EditorMode.READ_ONLY);
+        java.util.function.Supplier<byte[]> side = () -> Messages.rawOf(request ? shown[0].request() : shown[0].response());
+        java.util.function.Supplier<byte[]> now = () -> of(iface, made, "getMessage") instanceof byte[] b ? b : side.get();
+        return Api.obj()
+                .on("caption", a -> of(iface, made, "getTabCaption"))
+                .on("uiComponent", a -> of(iface, made, "getUiComponent"))
+                .on("isEnabledFor", a -> {
+                    shown[0] = (HttpRequestResponse) a[0];
+                    return side.get() != null && Boolean.TRUE.equals(of(iface, made, "isEnabled", side.get(), request));
+                })
+                .on("setRequestResponse", a -> {
+                    shown[0] = (HttpRequestResponse) a[0];
+                    return of(iface, made, "setMessage", side.get(), request);
+                })
+                .on("isModified", a -> of(iface, made, "isModified"))
+                .on("selectedData", a -> of(iface, made, "getSelectedData") instanceof byte[] b ? Selection.selection(Messages.bytes(b)) : null)
+                .on("getRequest", a -> Messages.request(now.get(), Messages.svcOf(shown[0].request().httpService()), null, HttpRequest.class))
+                .on("getResponse", a -> Messages.response(now.get(), null, HttpResponse.class))
+                .as(request ? ExtensionProvidedHttpRequestEditor.class : ExtensionProvidedHttpResponseEditor.class);
     }
 
     /** The generator an old factory makes for one attack. */
