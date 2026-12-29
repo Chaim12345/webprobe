@@ -6,6 +6,11 @@ use crate::wsdl_tests::lab_serve;
 
 /// What the browser asked a page drawn by `script` for.
 fn crawl(script: &'static str) -> Vec<String> {
+    crawl_as(script, false)
+}
+
+/// [`crawl`], `extended` or not: that also fires what the page listens for.
+fn crawl_as(script: &'static str, extended: bool) -> Vec<String> {
     crate::test_checks();
     webprobe_core::register_runtime();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -28,6 +33,8 @@ fn crawl(script: &'static str) -> Vec<String> {
     let mut events = Vec::new();
     for _ in 0..3 {
         let shared = crate::net::Shared::in_memory();
+        let config = crate::scan_config::shared_config(&shared);
+        config.lock().crawl.extended_links = extended;
         let _ = crate::crawl::browser_crawl(&shared, &format!("http://127.0.0.1:{port}/"));
         let asked = asked.lock().unwrap();
         if !asked.is_empty() {
@@ -83,6 +90,38 @@ fn a_button_that_stays_is_pressed_again_while_the_view_changes_against_live_brow
     }
     let asked = crawl(NEXT);
     assert!(asked.iter().any(|p| p == "/api/done"), "{asked:?}");
+}
+
+/// A page with no form, no button and nothing that listens is loaded once.
+#[test]
+fn a_page_with_nothing_to_do_is_loaded_once_against_live_browser() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let asked = crawl_as(
+        "document.getElementById('app').textContent = 'read me';",
+        true,
+    );
+    let loads = asked.iter().filter(|p| *p == "/").count();
+    assert_eq!(loads, 1, "{asked:?}");
+}
+
+/// The form leads to a page without the button.
+const FORM_AND_BUTTON: &str = "document.getElementById('app').innerHTML = \
+    '<form action=/sent><input name=q></form><button id=show>Show</button>';\
+    document.getElementById('show').onclick = () => fetch('/api/show');";
+
+#[test]
+fn a_button_beside_a_form_is_pressed_against_live_browser() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    for extended in [false, true] {
+        let asked = crawl_as(FORM_AND_BUTTON, extended);
+        let was = |path: &str| asked.iter().any(|p| p.starts_with(path));
+        assert!(was("/sent?q="), "extended {extended}: {asked:?}");
+        assert!(was("/api/show"), "extended {extended}: {asked:?}");
+    }
 }
 
 /// Going on from a destructive button would confirm what it asks about.
