@@ -152,8 +152,13 @@ works. Loading them unmodified is still to do.
 | Collaborator Everywhere (11), Bypass Bot Detection (2) | not read: their classes sit under a package the survey skips | not known |
 
 "None known" means none of the calls listed as missing in the table above; a call missing from that
-table would not show here. The most common gap is `websockets().createWebSocket` (4 of 11), then the
+table would not show here. The most common gap was `websockets().createWebSocket` (4 of 11), then the
 options export (2).
+
+Checked again in the code on 2026-12-29: every call the last column names is answered now. That is
+`createWebSocket` and the WebSocket sends, the project options export and import (the sections of the
+burpSuite row), hotkeys, and `ai` through WebProbe's own endpoint. The column is left as the record of
+the day; the BApps were not read or run again for this.
 
 ## R-20 keyword analysis slice (2026-11-22)
 
