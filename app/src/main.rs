@@ -1141,7 +1141,8 @@ fn main() {
         if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
             config_platform_auth = Some(a);
         }
-        if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
+        let current = config_tls_negotiation.clone().unwrap_or_default();
+        if let Some(n) = burp_config::tls_negotiation_from_options(&json, &current, &mut notes) {
             config_tls_negotiation = Some(n);
         }
         let current = config_network.clone().unwrap_or_default();

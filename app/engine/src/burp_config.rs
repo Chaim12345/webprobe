@@ -2753,16 +2753,26 @@ pub fn redirections_from_options(
 }
 
 /// `ssl.negotiation` of a project options file (top level or under
-/// `project_options`): TLS negotiation with destination servers. None
+/// `project_options`): TLS negotiation with destination servers, laid over
+/// `current`: a key the section does not name stays as it is, so a file that
+/// says nothing about certificate checks does not switch them off. None
 /// when the file has no such section. What this build cannot do is noted.
 pub fn tls_negotiation_from_options(
     json: &Value,
+    current: &webprobe_support::tls::TlsNegotiation,
     notes: &mut Vec<String>,
 ) -> Option<webprobe_support::tls::TlsNegotiation> {
     let section = json
         .pointer("/ssl/negotiation")
         .or_else(|| json.pointer("/project_options/ssl/negotiation"))?;
-    match serde_json::from_value::<webprobe_support::tls::TlsNegotiation>(section.clone()) {
+    let mut whole = serde_json::to_value(current).unwrap_or_default();
+    match (whole.as_object_mut(), section.as_object()) {
+        (Some(whole), Some(named)) => {
+            whole.extend(named.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        _ => whole = section.clone(),
+    }
+    match serde_json::from_value::<webprobe_support::tls::TlsNegotiation>(whole) {
         Ok(n) => {
             for line in n.unsupported() {
                 notes.push(format!("ssl.negotiation: {line}"));
@@ -2779,7 +2789,8 @@ pub fn tls_negotiation_from_options(
 /// [`tls_negotiation_from_options`], put in force. Settings that leave
 /// nothing this build can negotiate with are noted and not applied.
 pub fn apply_tls_negotiation_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
-    if let Some(n) = tls_negotiation_from_options(json, notes)
+    let current = crate::net::tls_negotiation(shared);
+    if let Some(n) = tls_negotiation_from_options(json, &current, notes)
         && let Err(e) = crate::net::set_tls_negotiation(shared, n)
     {
         notes.push(format!("ssl.negotiation: {e}; not applied"));
@@ -2838,6 +2849,28 @@ pub fn network_from_options(
         }
     }
     named.then_some(out)
+}
+
+/// For an import that the user did not start (an extension's, the API's):
+/// it adds no CA certificate, since one of its own would pass every server of
+/// its choice through the certificate check. When it names one that is not in
+/// force, the list stays as it is.
+pub fn keep_authorities(
+    imported: &mut crate::net::NetworkOptions,
+    now: &crate::net::NetworkOptions,
+    notes: &mut Vec<String>,
+) {
+    let known = |ca: &webprobe_support::tls::CustomCa| {
+        (now.custom_ca_certificates.iter()).any(|have| have.pem == ca.pem)
+    };
+    if !imported.custom_ca_certificates.iter().all(known) {
+        imported.custom_ca_certificates = now.custom_ca_certificates.clone();
+        notes.push(
+            "ssl.custom_ca_certificates is not applied by this import; add the certificate in \
+             Settings or with a --config-file"
+                .to_string(),
+        );
+    }
 }
 
 /// [`network_from_options`], put in force.
@@ -6781,15 +6814,16 @@ mod tls_negotiation_options_tests {
 
     #[test]
     fn negotiation_round_trips_and_notes_what_this_build_lacks() {
+        let unset = webprobe_support::tls::TlsNegotiation::default();
         let mut notes = Vec::new();
-        assert!(tls_negotiation_from_options(&json!({"ssl": {}}), &mut notes).is_none());
+        assert!(tls_negotiation_from_options(&json!({"ssl": {}}), &unset, &mut notes).is_none());
         let file = json!({"project_options": {"ssl": {"negotiation": {
             "tls_negotiation_behavior": "use_custom",
             "enabled_protocols": [{"enabled": true, "name": "TLSv1.1"},
                                   {"enabled": true, "name": "TLSv1.2"}],
             "enforce_upstream_trust": true
         }}}});
-        let n = tls_negotiation_from_options(&file, &mut notes).unwrap();
+        let n = tls_negotiation_from_options(&file, &unset, &mut notes).unwrap();
         assert!(n.custom() && n.enforce_upstream_trust);
         assert_eq!(
             notes,
@@ -6801,7 +6835,15 @@ mod tls_negotiation_options_tests {
             out["ssl"]["negotiation"]["enabled_protocols"][1]["name"],
             "TLSv1.2"
         );
-        assert_eq!(tls_negotiation_from_options(&out, &mut Vec::new()), Some(n));
+        assert_eq!(
+            tls_negotiation_from_options(&out, &unset, &mut Vec::new()).as_ref(),
+            Some(&n)
+        );
+        // A section that names one key changes that key only.
+        let one = json!({"ssl": {"negotiation": {"disable_ssl_session_resume": true}}});
+        let laid_over = tls_negotiation_from_options(&one, &n, &mut Vec::new()).unwrap();
+        assert!(laid_over.enforce_upstream_trust && laid_over.disable_ssl_session_resume);
+        assert_eq!(laid_over.enabled_protocols, n.enabled_protocols);
         // Burp's own defaults read as the defaults, and nothing is noted.
         let mut quiet = Vec::new();
         let defaults = tls_negotiation_from_options(
@@ -6810,6 +6852,7 @@ mod tls_negotiation_options_tests {
                 "enabled_ciphers": [], "enabled_protocols": [],
                 "tls_negotiation_behavior": "use_all_supported", "enforce_upstream_trust": false
             }}}),
+            &unset,
             &mut quiet,
         )
         .unwrap();

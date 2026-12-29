@@ -358,10 +358,14 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
     let path = "/misc/collaborator_server/polling_location";
     if let Some(value) = find(path) {
         match value.as_str() {
-            Some(v) => {
+            Some(v) if polling_location_is_usable(v) => {
                 settings.collaborator_polling_location = v.trim().to_string();
                 seen = true;
             }
+            Some(_) => notes.push(format!(
+                "{} is not a host or host:port; ignored",
+                dotted(path)
+            )),
             None => notes.push(format!("{} is not text; ignored", dotted(path))),
         }
     }
@@ -418,6 +422,39 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
     seen
 }
 
+/// Blank, or what `Control::address` can ask.
+fn polling_location_is_usable(text: &str) -> bool {
+    let control = webprobe_collab::interactsh::Control {
+        plain: false,
+        location: text.to_string(),
+    };
+    text.trim().is_empty() || control.address("").is_ok()
+}
+
+/// What an import that the user did not start (an extension's, the API's) may
+/// not change, put back to what is `now` in force. The browser keeps its
+/// sandbox, and the Collaborator is not asked in clear or at another place:
+/// each poll carries the session's secret.
+pub fn keep_guarded(imported: &mut ToolSettings, now: &ToolSettings, notes: &mut Vec<String>) {
+    let mut note = |path: &str| {
+        notes.push(format!(
+            "{path} is not applied by this import; set it in Settings or a --config-file"
+        ));
+    };
+    if imported.browser_without_sandbox && !now.browser_without_sandbox {
+        imported.browser_without_sandbox = false;
+        note("misc.embedded_browser.allow_running_without_sandbox");
+    }
+    if imported.collaborator_poll_http && !now.collaborator_poll_http {
+        imported.collaborator_poll_http = false;
+        note("misc.collaborator_server.poll_over_unencrypted_http");
+    }
+    if imported.collaborator_polling_location != now.collaborator_polling_location {
+        imported.collaborator_polling_location = now.collaborator_polling_location.clone();
+        note("misc.collaborator_server.polling_location");
+    }
+}
+
 fn dotted(path: &str) -> String {
     path.trim_start_matches('/').replace('/', ".")
 }
@@ -426,6 +463,26 @@ fn dotted(path: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_polling_location_is_a_host_or_nothing() {
+        for (text, kept) in [
+            (" polls.test:8443 ", "polls.test:8443"),
+            ("", ""),
+            ("polls.test/path", "before.test"),
+            ("polls.test:port", "before.test"),
+        ] {
+            let tree = json!({"misc": {"collaborator_server": {"polling_location": text}}});
+            let mut settings = ToolSettings {
+                collaborator_polling_location: "before.test".into(),
+                ..Default::default()
+            };
+            let mut notes = Vec::new();
+            apply_options(&tree, &mut settings, &mut notes);
+            assert_eq!(settings.collaborator_polling_location, kept);
+            assert_eq!(notes.is_empty(), kept != "before.test", "{notes:?}");
+        }
+    }
 
     #[test]
     fn tool_settings_round_trip_through_project_options_in_burps_key_names() {

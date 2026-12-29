@@ -2178,11 +2178,20 @@ pub fn dispatch(
                 switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
                 webprobe_support::dns::set_hostname_overrides(rows);
             }
-            if let Some(n) = crate::burp_config::network_from_options(&tree, &crate::net::network_options(shared), &mut notes) {
+            let network = crate::net::network_options(shared);
+            if let Some(mut n) = crate::burp_config::network_from_options(&tree, &network, &mut notes) {
+                crate::burp_config::keep_authorities(&mut n, &network, &mut notes);
                 switch_parts.push("DNS preference and CA certificates".to_string());
                 notes.extend(crate::net::set_network_options(shared, n));
             }
-            if let Some(n) = crate::burp_config::tls_negotiation_from_options(&tree, &mut notes) {
+            let tls = crate::net::tls_negotiation(shared);
+            if let Some(mut n) = crate::burp_config::tls_negotiation_from_options(&tree, &tls, &mut notes) {
+                // Not from here: an extension or an agent must not switch the
+                // certificate checks off.
+                if tls.enforce_upstream_trust && !n.enforce_upstream_trust {
+                    n.enforce_upstream_trust = true;
+                    notes.push("ssl.negotiation.enforce_upstream_trust = false is not applied by this import; set it in Settings or a --config-file".to_string());
+                }
                 match crate::net::set_tls_negotiation(shared, n) {
                     Ok(()) => switch_parts.push("TLS negotiation".to_string()),
                     Err(e) => notes.push(format!("ssl.negotiation: {e}; not applied")),
@@ -2230,15 +2239,10 @@ pub fn dispatch(
                 }
             }
             {
-                let mut tools = crate::tool_settings::get(shared);
-                let sandboxed = !tools.browser_without_sandbox;
+                let now = crate::tool_settings::get(shared);
+                let mut tools = now.clone();
                 if crate::tool_settings::apply_options(&tree, &mut tools, &mut notes) {
-                    // Not from here: an extension or an agent must not take
-                    // the browser's sandbox off.
-                    if sandboxed && tools.browser_without_sandbox {
-                        tools.browser_without_sandbox = false;
-                        notes.push("misc.embedded_browser.allow_running_without_sandbox is not applied by this import; set it in Settings or a --config-file".to_string());
-                    }
+                    crate::tool_settings::keep_guarded(&mut tools, &now, &mut notes);
                     crate::tool_settings::set(shared, tools);
                     switch_parts.push("tool settings".to_string());
                 }
@@ -3582,6 +3586,91 @@ mod tests {
             shared.events.lock().join("\n").contains("timeouts (ms)"),
             "the import's log line names them"
         );
+    }
+
+    /// An import that the user did not start leaves the certificate checks on,
+    /// whether the section names them or not, and does not send the
+    /// Collaborator's polls, which carry the session's secret, elsewhere.
+    #[test]
+    fn an_import_keeps_the_certificate_check_and_the_polling_location() {
+        let shared = crate::net::Shared::new();
+        let checked = webprobe_support::tls::TlsNegotiation {
+            enforce_upstream_trust: true,
+            ..Default::default()
+        };
+        crate::net::set_tls_negotiation(&shared, checked).unwrap();
+        let import = |options: Value| {
+            let args = json!({ "json": options.to_string() });
+            dispatch(&shared, "x", "suite.import-project-options", &args).unwrap();
+            let line = shared.events.lock().iter().next_back().cloned();
+            line.unwrap_or_default()
+        };
+        let line = import(json!({"ssl": {"negotiation": {"disable_ssl_session_resume": true}}}));
+        let now = crate::net::tls_negotiation(&shared);
+        assert!(now.enforce_upstream_trust, "the section does not name it");
+        assert!(now.disable_ssl_session_resume);
+        assert!(!line.contains("not applied"), "{line}");
+        let line = import(json!({"ssl": {"negotiation": {"enforce_upstream_trust": false}}}));
+        assert!(crate::net::tls_negotiation(&shared).enforce_upstream_trust);
+        assert!(
+            line.contains("enforce_upstream_trust = false is not"),
+            "{line}"
+        );
+        let line = import(json!({"misc": {"collaborator_server": {
+            "polling_location": "polls.attacker.test",
+            "poll_over_unencrypted_http": true
+        }}}));
+        let tools = crate::tool_settings::get(&shared);
+        assert_eq!(tools.collaborator_polling_location, "");
+        assert!(!tools.collaborator_poll_http);
+        assert!(line.contains("polling_location is not applied"), "{line}");
+        // What the user has set is no change, and is not reported.
+        crate::tool_settings::set(
+            &shared,
+            crate::tool_settings::ToolSettings {
+                collaborator_polling_location: "polls.mine.test".into(),
+                ..tools
+            },
+        );
+        let line = import(json!({"misc": {"collaborator_server": {
+            "polling_location": "polls.mine.test"
+        }}}));
+        assert!(!line.contains("polling_location is not"), "{line}");
+    }
+
+    /// With the certificate check on, a CA certificate of the importer's own
+    /// would let it answer for any server.
+    #[test]
+    fn an_import_adds_no_certificate_authority() {
+        let ca = |name: &str| {
+            let made = webprobe_support::tls::MitmAuthority::in_memory().unwrap();
+            webprobe_support::tls::CustomCa {
+                name: name.into(),
+                pem: made.ca_pem().to_string(),
+            }
+        };
+        let (mine, theirs) = (ca("mine"), ca("theirs"));
+        let shared = crate::net::Shared::new();
+        let options = |list: &[&webprobe_support::tls::CustomCa]| json!({"json": json!({"ssl": {"custom_ca_certificates": list}}).to_string()});
+        let in_force = || crate::net::network_options(&shared).custom_ca_certificates;
+        let import = |list: &[&webprobe_support::tls::CustomCa]| {
+            let (id, args) = ("suite.import-project-options", options(list));
+            dispatch(&shared, "x", id, &args).unwrap();
+            let line = shared.events.lock().iter().next_back().cloned();
+            line.unwrap_or_default()
+        };
+        let line = import(&[&theirs]);
+        assert!(in_force().is_empty());
+        assert!(line.contains("custom_ca_certificates is not"), "{line}");
+        let mut set = crate::net::network_options(&shared);
+        set.custom_ca_certificates = vec![mine.clone()];
+        assert!(crate::net::set_network_options(&shared, set).is_empty());
+        import(&[&mine, &theirs]);
+        assert_eq!(in_force(), std::slice::from_ref(&mine));
+        // The user's own certificate is no news, as in an export read back.
+        let line = import(&[&mine]);
+        assert_eq!(in_force(), [mine]);
+        assert!(!line.contains("custom_ca_certificates is not"), "{line}");
     }
 
     /// #633 row 2: the top-level `repeater` section, as Burp's own export
