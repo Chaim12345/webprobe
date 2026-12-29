@@ -8,6 +8,15 @@ use webprobe_support::sync::Mutex;
 /// Knows that `h` holds text in hexadecimal.
 struct Hex {
     port: u16,
+    /// Builds a request for the point's own value and for nothing else.
+    fails: bool,
+}
+
+/// What the server got: the names, and each request's first line.
+#[derive(Clone, Default)]
+struct Heard {
+    names: Arc<Mutex<Vec<String>>>,
+    lines: Arc<Mutex<Vec<String>>>,
 }
 
 impl ProxyHooks for Hex {
@@ -24,6 +33,9 @@ impl ProxyHooks for Hex {
         Some((1, vec![ScanPoint::new("hidden", "name", "")]))
     }
     fn build_point(&self, _: u64, _: usize, payload: &[u8]) -> Option<Vec<u8>> {
+        if self.fails && payload != b"name" {
+            return None;
+        }
         let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
         Some(request(&hex, self.port).into_bytes())
     }
@@ -35,9 +47,9 @@ fn request(hex: &str, port: u16) -> String {
 
 /// Greets the name in `h`, as it decodes it, and keeps it; anything that is
 /// not hexadecimal is an empty name.
-fn greeter() -> (u16, Arc<Mutex<Vec<String>>>) {
-    let names = Arc::new(Mutex::new(Vec::new()));
-    let heard = names.clone();
+fn greeter() -> (u16, Heard) {
+    let heard = Heard::default();
+    let got = heard.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -55,7 +67,9 @@ fn greeter() -> (u16, Arc<Mutex<Vec<String>>>) {
                 .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
                 .collect::<Option<_>>()
                 .unwrap_or_default();
-            heard
+            let line = head.split("\r\n").next().unwrap_or("").to_string();
+            got.lines.lock().push(line);
+            got.names
                 .lock()
                 .push(String::from_utf8_lossy(&name).into_owned());
             let body = [b"<html><body>Hello ", name.as_slice(), b"</body></html>"].concat();
@@ -66,21 +80,43 @@ fn greeter() -> (u16, Arc<Mutex<Vec<String>>>) {
             let _ = s.write_all(&[head.as_bytes(), &body].concat());
         }
     });
-    (port, names)
+    (port, heard)
 }
 
+/// Runs in every insertion point.
+const CHECK: &str = r#"metadata:
+ language: v2-beta
+ name: "Point"
+ description: "d"
+ author: "a"
+
+given any insertion point then
+ send payload:
+ appending: "zz"
+
+ if "nothing" in {latest.response} then
+ report issue:
+ severity: high
+ confidence: tentative
+ detail: "d"
+ remediation: "r"
+ end if
+"#;
+
 /// The details of the reflected XSS issues of a scan, with or without the
-/// extension, and the names its requests carried.
-fn scan(with_extension: bool) -> (Vec<String>, Vec<String>) {
+/// extension, and what the server heard. `fails`: see [`Hex`].
+fn scan(with_extension: bool, fails: bool) -> (Vec<String>, Heard) {
     crate::test_checks();
-    let (port, names) = greeter();
+    let (port, heard) = greeter();
     let shared = crate::net::Shared::in_memory();
+    let config = crate::scan_config::run_config(&shared);
+    config.lock().bchecks = vec![CHECK.to_string()];
     let payload = |i: usize| (format!("tok{i}"), format!("tok{i}.oast.test"));
     shared.oob.stock((0..200).map(payload));
     if with_extension {
         crate::ext_host::with_host(&shared, |h| {
             h.extensions
-                .push(crate::ext_host::LoadedExtension::new(Hex { port }));
+                .push(crate::ext_host::LoadedExtension::new(Hex { port, fails }));
         });
     }
     let entry = crate::net::HistEntry {
@@ -103,15 +139,44 @@ fn scan(with_extension: bool) -> (Vec<String>, Vec<String>) {
         .filter(|i| i.name.starts_with("Cross-site scripting (reflected)"))
         .map(|i| i.detail.clone())
         .collect();
-    (details, names.lock().clone())
+    (details, heard)
 }
 
 #[test]
 fn a_scan_attacks_the_point_an_extension_provides() {
-    let ((without, _), (with, names)) = (scan(false), scan(true));
+    let ((without, _), (with, heard)) = (scan(false, false), scan(true, false));
     assert!(without.is_empty(), "{without:?}");
     assert_eq!(with.len(), 1, "{with:?}");
     assert!(with[0].contains("hidden"), "{with:?}");
     // The point has Collaborator payloads of its own.
+    let names = heard.names.lock();
     assert!(names.iter().any(|n| n.contains(".oast.test")), "{names:?}");
+    // The BCheck ran there too.
+    assert!(names.iter().any(|n| n == "namezz"), "{names:?}");
+}
+
+/// A payload the extension builds no request for sends none: not the original
+/// request, and not a piece of one.
+#[test]
+fn no_request_goes_out_for_a_payload_the_extension_cannot_build() {
+    let (found, heard) = scan(true, true);
+    assert!(found.is_empty(), "{found:?}");
+    let whole =
+        |line: &String| line.starts_with(|c: char| c.is_ascii_uppercase()) && line.contains(" /");
+    let odd: Vec<_> = heard
+        .lines
+        .lock()
+        .iter()
+        .filter(|l| !whole(l))
+        .cloned()
+        .collect();
+    assert!(odd.is_empty(), "{odd:?}");
+    // The stage that attacks stored input sends this way.
+    let (port, heard) = greeter();
+    let shared = crate::net::Shared::in_memory();
+    assert_eq!(
+        crate::scan::send_one(&shared, false, "127.0.0.1", port, b""),
+        None
+    );
+    assert!(heard.lines.lock().is_empty());
 }
