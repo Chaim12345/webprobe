@@ -51,6 +51,7 @@ active.open-redirection-stored|per insertion point
 active.sql-injection-second-order|per insertion point
 active.suspicious-input-transformation-stored|per insertion point
 active.static-js-stored|per insertion point
+active.server-side-template-injection-stored|per insertion point
 active.dom-xss|per request / host
 active.dom-javascript-injection|per request / host
 active.dom-open-redirection|per request / host
