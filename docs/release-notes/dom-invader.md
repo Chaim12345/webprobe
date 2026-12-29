@@ -15,7 +15,7 @@ The canary can be changed or made anew; pages loaded after the change follow the
 
 The "Messages" tab of a page lists the web messages (`postMessage`) its documents got: the sender's origin, which window sent it, the data, and which parts of the message the page's handlers read. "data, and never the origin" marks a handler that uses what comes without asking who sent it.
 
-A message can be changed and sent again: edit the data and the origin and press "Send again". The document gets it as an event a script made, so `isTrusted` is false; a handler that checks that can tell it from a real message. A message a watched window sends to itself with the canary in it is also a sink, `postMessage`.
+A message can be changed and sent again: edit the data and the origin and press "Send again". "Add the canary" puts the canary at the end of the text, or of every text value of the JSON, so that the next "Send again" shows which parts of a message reach a sink. The document gets it as an event a script made, so `isTrusted` is false; a handler that checks that can tell it from a real message. A message a watched window sends to itself with the canary in it is also a sink, `postMessage`.
 
 At most 100 messages a document and 4000 characters a message are kept. Data that is neither text nor JSON is not shown.
 
