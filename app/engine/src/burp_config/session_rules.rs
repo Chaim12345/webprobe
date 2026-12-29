@@ -172,6 +172,43 @@ fn macro_of<'a>(action: &Value, serials: &'a [(i64, String)]) -> Option<&'a Stri
     (serials.iter().find(|(s, _)| *s == serial)).map(|(_, name)| name)
 }
 
+/// The keys of an action whose value is one of Burp's words, with the words
+/// the captures show. `type` is not among them: see [`action_from`].
+const WORDS: [(&str, &[&str]); 7] = [
+    ("match_cookies", &["all_except", "specified"]),
+    ("match_params", &["all_except", "specified"]),
+    ("match_indicates", &["invalid", "valid"]),
+    ("match_type", &["literal", "regex"]),
+    ("pass_back", &["current_response", "final_response"]),
+    ("validation_action", &["issue_current_request", "run_macro"]),
+    ("add_as", &["url_parameter", "body_parameter", "cookie"]),
+];
+
+/// Name the words of `action` that are not known here. Each is read as one of
+/// the others, so the rule may do something else than in Burp.
+fn note_unknown_words(kind: &str, action: &Value, notes: &mut Vec<String>) {
+    for (key, words) in WORDS {
+        if let Some(value) = action.get(key).filter(|v| !v.is_null() && *v != "")
+            && !value.as_str().is_some_and(|word| words.contains(&word))
+        {
+            notes.push(format!("{kind}: `{key}` {value} is not known"));
+        }
+    }
+}
+
+/// The types of the actions Burp has.
+const TYPES: [&str; 9] = [
+    "invoke_extension",
+    MATCH_REPLACE_TYPE,
+    "prompt_for_browser_recovery",
+    "run_macro",
+    "run_post_request_macro",
+    "set_header",
+    "set_param",
+    "use_cookies",
+    "validate_session",
+];
+
 /// What a macro updates in the request after it.
 fn updates_from(action: &Value, rule: &mut SessionRule) {
     let filter = |what: &str| match flag(action, &format!("update_with_{what}"), true) {
@@ -275,6 +312,18 @@ fn action_from(
         tolerate_url_mismatch: false,
         ..SessionRule::new()
     };
+    note_unknown_words(kind, action, notes);
+    for part in ["prompt_action", "run_macro_action"] {
+        if let Some(part) = action.get(part) {
+            note_unknown_words(kind, part, notes);
+        }
+    }
+    if flag(action, "invoke_extension_action", false) && text(action, "extension_action").is_empty()
+    {
+        notes.push(format!(
+            "{kind}: an extension action is to run after the macro and none is named"
+        ));
+    }
     let is_check = has("look_for") || has("validation_action");
     if kind == "validate_session" {
         check_from(action, serials, &mut rule, notes)?;
@@ -372,6 +421,13 @@ fn action_from(
     } else {
         notes.push(format!("the action `{kind}` is not supported; skipped"));
         return None;
+    }
+    // Read by its other keys. WebProbe's own types have returned or are known.
+    if !TYPES.contains(&kind) && ![SIGN_TYPE, AUTH_TYPE].contains(&kind) {
+        notes.push(format!(
+            "the action `{kind}` is not known; read as \"{}\"",
+            rule.action
+        ));
     }
     Some(rule)
 }
