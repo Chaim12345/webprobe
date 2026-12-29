@@ -62,9 +62,17 @@ struct Session {
     /// A gadget run: its script once DevTools has named it, and whether the
     /// page it was for has loaded, so that the script can go.
     gadgets: Option<(Option<String>, bool)>,
-    /// The script contexts alive in this session, each with its frame. A
-    /// context is forgotten when its frame loads another document.
-    contexts: HashMap<i64, String>,
+    /// The script contexts alive in this session, each with its frame and
+    /// the origin the browser gave it. A context is forgotten when its
+    /// frame loads another document.
+    contexts: HashMap<i64, (String, String)>,
+    /// The frames that got a script context since they last showed a new
+    /// document. One more context for such a frame is ahead of its
+    /// document: the browser makes it before it says which document it is
+    /// (a page that comes back with the Back button).
+    started: HashSet<String>,
+    /// The contexts that are ahead of their document.
+    ahead: HashSet<i64>,
     /// The frames whose document was last reported in this session.
     frames: HashSet<String>,
 }
@@ -73,8 +81,26 @@ struct Session {
 struct Document {
     /// Without the `#fragment`.
     url: String,
-    /// The request for it was held and its address was in scope.
+    /// The request for it was held and its address was in scope. An empty
+    /// frame has no request: it is checked when its holder is.
     checked: bool,
+    /// For an empty frame (`about:blank`, `about:srcdoc`): the address of
+    /// the document that holds it, which is the one its content belongs to.
+    holder: Option<String>,
+    /// The name the browser gave this load of the document.
+    loader: String,
+}
+
+/// The documents remembered after a frame has left them, for when one comes
+/// back with the Back button.
+const MAX_LEFT: usize = 32;
+/// The reports held back at a time while the browser has not yet said which
+/// document they belong to.
+const MAX_HELD: usize = 100;
+
+/// Whether `url` is the address of a frame without a document of its own.
+fn empty(url: &str) -> bool {
+    matches!(url, "about:blank" | "about:srcdoc")
 }
 
 pub(crate) struct Driver {
@@ -87,6 +113,12 @@ pub(crate) struct Driver {
     approved: HashMap<String, String>,
     /// The document each frame shows.
     documents: HashMap<String, Document>,
+    /// Documents frames have left, by the name the browser gave each load,
+    /// oldest first. The browser keeps some alive and shows them again.
+    left: std::collections::VecDeque<(String, Document)>,
+    /// Reports of contexts that are ahead of their document: the session,
+    /// the context and what was sent.
+    held: Vec<(String, i64, String)>,
     /// The web messages that can be sent again: the key, the session, the
     /// script context that got it, and the number the script gave it.
     messages: std::collections::VecDeque<(u64, String, i64, u64)>,
@@ -179,6 +211,8 @@ impl Driver {
             sessions: HashMap::new(),
             approved: HashMap::new(),
             documents: HashMap::new(),
+            left: std::collections::VecDeque::new(),
+            held: Vec::new(),
             messages: std::collections::VecDeque::new(),
             next_message: 0,
             adding: HashMap::new(),
@@ -249,6 +283,8 @@ impl Driver {
             self.sessions.clear();
             self.approved.clear();
             self.documents.clear();
+            self.left.clear();
+            self.held.clear();
             self.adding.clear();
         } else if on && canary_changed {
             // New documents follow the new canary.
@@ -334,7 +370,11 @@ impl Driver {
                     context["auxData"]["isDefault"].as_bool(),
                     self.sessions.get_mut(&session),
                 ) {
-                    state.contexts.insert(id, frame.to_string());
+                    let from = context["origin"].as_str().unwrap_or("").to_string();
+                    if !state.started.insert(frame.to_string()) {
+                        state.ahead.insert(id);
+                    }
+                    state.contexts.insert(id, (frame.to_string(), from));
                 }
             }
             ("Runtime.executionContextDestroyed", Some(session)) => {
@@ -343,11 +383,13 @@ impl Driver {
                     self.sessions.get_mut(&session),
                 ) {
                     state.contexts.remove(&id);
+                    state.ahead.remove(&id);
                 }
             }
             ("Runtime.executionContextsCleared", Some(session)) => {
                 if let Some(state) = self.sessions.get_mut(&session) {
                     state.contexts.clear();
+                    state.ahead.clear();
                 }
             }
             ("Runtime.bindingCalled", Some(session))
@@ -355,7 +397,14 @@ impl Driver {
             {
                 let context = params["executionContextId"].as_i64();
                 let payload = params["payload"].as_str().unwrap_or("");
-                self.reported(&session, context, payload);
+                // Not judged by the document the frame still shows.
+                let ahead = (self.sessions.get(&session).zip(context))
+                    .is_some_and(|(state, context)| state.ahead.contains(&context));
+                if !ahead {
+                    self.reported(&session, context, payload);
+                } else if self.held.len() < MAX_HELD {
+                    (self.held).push((session, context.unwrap_or(0), payload.to_string()));
+                }
             }
             _ => {}
         }
@@ -404,14 +453,13 @@ impl Driver {
             return;
         }
         let url = (params["targetInfo"]["url"].as_str().unwrap_or("")).to_string();
-        // A tab the browser opened on an address ("Open link in new tab")
-        // has asked for its document already, before anything could be set
-        // up. That document is not watched, and it is not asked for a
-        // second time: a link may work only once. The page's row says so.
-        let missed = kind == "page"
-            && params["waitingForDebugger"] == true
-            && url.starts_with("http")
-            && self.in_scope(without_fragment(&url));
+        // A tab that shows a page already has loaded it before anything
+        // could be set up: it was open when DOM Invader was switched on, or
+        // the browser opened it on an address ("Open link in new tab").
+        // That document is not watched, and it is not asked for a second
+        // time: a link may work only once. The page's row says so.
+        let missed =
+            kind == "page" && url.starts_with("http") && self.in_scope(without_fragment(&url));
         // A frame that got a process of its own: its request was held in
         // the page's session, and its document starts here.
         let frame = params["targetInfo"]["targetId"].as_str().unwrap_or("");
@@ -447,7 +495,16 @@ impl Driver {
         self.call(session, "Runtime.runIfWaitingForDebugger", json!({}));
         if missed {
             let slot = self.slot.clone();
-            slot.results.lock().visit(None, &url).missed = true;
+            let row = {
+                let mut results = slot.results.lock();
+                let visit = results.visit(None, &url);
+                visit.missed = true;
+                visit.id
+            };
+            // What this page still sends is counted on the same row.
+            if let Some(state) = session.and_then(|id| self.sessions.get_mut(id)) {
+                state.visit = Some(row);
+            }
             slot.revision.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -527,8 +584,23 @@ impl Driver {
             return;
         };
         let url = frame["url"].as_str().unwrap_or("");
+        let loader = frame["loaderId"].as_str().unwrap_or("").to_string();
+        // A document the frame showed before and the browser kept alive:
+        // the browser names the same load again. Its context was made anew
+        // just before, and is this document's.
+        let back = (self.left.iter()).position(|(known, _)| !loader.is_empty() && *known == loader);
         // The contexts of the document before it are not this document's.
-        state.contexts.retain(|_, of| of != id);
+        let ahead = std::mem::take(&mut state.ahead);
+        state
+            .contexts
+            .retain(|context, (of, _)| of != id || back.is_some() && ahead.contains(context));
+        let returned: Vec<i64> = (ahead.iter().copied())
+            .filter(|context| state.contexts.contains_key(context))
+            .collect();
+        state.started.remove(id);
+        if !returned.is_empty() {
+            state.started.insert(id.to_string());
+        }
         state.frames.insert(id.to_string());
         // A frame inside the page has a parent; the page itself has none.
         let mut over = None;
@@ -549,12 +621,54 @@ impl Driver {
         if let Some(script) = over {
             self.remove_script(session, &script);
         }
-        let checked = self.approved.remove(id).as_deref() == Some(url);
+        let mut checked = self.approved.remove(id).as_deref() == Some(url);
+        let mut holder = None;
+        if let Some(at) = back
+            && let Some((_, before)) = self.left.remove(at)
+        {
+            checked = before.checked && before.url == url;
+            holder = before.holder;
+        }
+        // An empty frame is asked for from nowhere. Its content is written
+        // by the document that holds it, so it is that document's.
+        if empty(url)
+            && let Some(parent) = frame["parentId"].as_str()
+            && let Some(around) = self.documents.get(parent)
+        {
+            checked = around.checked;
+            holder = Some(around.holder.clone().unwrap_or_else(|| around.url.clone()));
+        }
         let document = Document {
             url: url.to_string(),
             checked,
+            holder,
+            loader,
         };
-        self.documents.insert(id.to_string(), document);
+        // The document the frame leaves may come back.
+        if let Some(before) = self.documents.insert(id.to_string(), document)
+            && !before.loader.is_empty()
+        {
+            if self.left.len() >= MAX_LEFT {
+                self.left.pop_front();
+            }
+            self.left.push_back((before.loader.clone(), before));
+        }
+        // What the document's context sent before the browser named the
+        // document. The reporting function is on its window again, and is
+        // taken off: the script that did so ran only at its first start.
+        let held = std::mem::take(&mut self.held);
+        for (from, context, payload) in held {
+            if from == session && returned.contains(&context) {
+                self.reported(session, Some(context), &payload);
+            } else if from != session {
+                self.held.push((from, context, payload));
+            }
+        }
+        for context in returned {
+            let tidy = format!("delete window[\"{}\"]", self.names.binding);
+            let params = json!({"expression": tidy, "contextId": context});
+            self.call(Some(session), "Runtime.evaluate", params);
+        }
     }
 
     /// The reporting function was called in the script context `context` of
@@ -628,8 +742,15 @@ impl Driver {
         // a document whose request was held and found in scope.
         let document = (self.sessions.get(session))
             .and_then(|state| state.contexts.get(&context?))
-            .and_then(|frame| self.documents.get(frame))
-            .filter(|document| document.checked && self.in_scope(&document.url));
+            .and_then(|(frame, from)| Some((self.documents.get(frame)?, from)))
+            .filter(|(document, from)| {
+                let address = document.holder.as_ref().unwrap_or(&document.url);
+                // An empty frame can be filled by another site than the one
+                // that holds it. The browser says whose script runs there.
+                let own = document.holder.is_none() || origin(address) == from.as_str();
+                document.checked && own && self.in_scope(address)
+            })
+            .map(|(document, _)| document);
         document
             .and_then(|document| self.parse(body, document))
             .unwrap_or(Report::NotTaken)
