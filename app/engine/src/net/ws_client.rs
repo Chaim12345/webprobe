@@ -236,7 +236,9 @@ mod tests {
             panic!("an out-of-scope WebSocket is not opened");
         };
         assert!(why.contains("out-of-scope"), "{why}");
-        let why = ws_client_connect(&shared, "127.0.0.1", port, false, handshake).unwrap_err();
+        let why = ws_client_connect(&shared, "127.0.0.1", port, false, handshake)
+            .map(drop)
+            .unwrap_err();
         assert!(why.contains("out-of-scope"), "{why}");
         assert!(listener.accept().is_err(), "nothing connected");
     }
