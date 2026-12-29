@@ -52,6 +52,6 @@ Off by default; the "DOM clobbering" box switches it on for pages loaded after t
 - Direct changes of `location` are seen through the browser's Navigation API, so only where the browser has it. Sinks of jQuery are seen as the browser calls they end in; the call stack shows the jQuery frames.
 - The results are kept until WebProbe closes or "Clear" is pressed. They are not saved in the project file.
 - A message to another window is not seen as a sink: only the window that gets it is watched.
-- Pollution is seen as a new property of `Object.prototype`, looked for when the document starts, has loaded and changes its address, and three times in its first two seconds. One written later, or one that changes a property that is there already, is not seen.
+- Pollution is seen as a new property of `Object.prototype`, looked for when the document starts, has loaded and changes its address, three times in its first two seconds, and shortly after a click, a key, a changed field, a sent form or a web message. One written at another time (by a timer, say) is seen at the next of these. One that changes a property that is there already is not seen.
 - A gadget run tries a fixed list of property names. A gadget behind another name is not found.
 - Clobbering is seen only where the element itself reaches a sink. A page that first takes a property of the element (its `href`, say) passes on text, which looks like any other.
