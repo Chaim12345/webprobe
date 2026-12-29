@@ -72,15 +72,20 @@ fn severity_rank(issue: &ScanIssue) -> usize {
 
 /// Issues arranged into groups: the most severe group first, then by name;
 /// inside a group the most severe issue first, then by host and path. With
-/// `Grouping::None` there is one unnamed group in the given order.
-pub fn group_issues(issues: &[ScanIssue], grouping: Grouping) -> Vec<(String, Vec<ScanIssue>)> {
+/// `Grouping::None` there is one unnamed group in the given order. A host's
+/// group is that of its origin (`origin_of`): two sites on one machine are two.
+pub fn group_issues(
+    issues: &[ScanIssue],
+    grouping: Grouping,
+    origin_of: impl Fn(&ScanIssue) -> Arc<str>,
+) -> Vec<(String, Vec<ScanIssue>)> {
     if grouping == Grouping::None {
         return vec![(String::new(), issues.to_vec())];
     }
     let mut groups: Vec<(String, Vec<ScanIssue>)> = Vec::new();
     for issue in issues {
         let key = match grouping {
-            Grouping::Host => issue.host.clone(),
+            Grouping::Host => origin_of(issue).to_string(),
             _ => issue.name.clone(),
         };
         match groups.iter_mut().find(|(k, _)| *k == key) {
@@ -89,13 +94,9 @@ pub fn group_issues(issues: &[ScanIssue], grouping: Grouping) -> Vec<(String, Ve
         }
     }
     for (_, v) in &mut groups {
-        v.sort_by(|a, b| {
-            (severity_rank(a), &a.host, &a.path, &a.name).cmp(&(
-                severity_rank(b),
-                &b.host,
-                &b.path,
-                &b.name,
-            ))
+        v.sort_by_cached_key(|i| {
+            let of_issue = (i.path.clone(), i.name.clone());
+            (severity_rank(i), origin_of(i), of_issue)
         });
     }
     groups.sort_by(|a, b| {
@@ -200,8 +201,8 @@ pub fn grouped_list(
     groups: &[(String, Vec<ScanIssue>)],
     grouping: Grouping,
     selected: &mut Option<u64>,
-    sev_label: impl Fn(&ScanIssue) -> String,
-    sev_colour: impl Fn(&ScanIssue) -> egui::Color32,
+    origin_of: impl Fn(&ScanIssue) -> Arc<str>,
+    severity: impl Fn(&ScanIssue) -> (String, egui::Color32),
 ) -> Option<(u64, IssueAction)> {
     let mut action = None;
     let row_height = ui.spacing().interact_size.y.max(19.0);
@@ -211,7 +212,7 @@ pub fn grouped_list(
         };
         let header = RichText::new(format!("{key} [{}]", members.len()))
             .size(13.0)
-            .color(sev_colour(first));
+            .color(severity(first).1);
         egui::CollapsingHeader::new(header)
             .id_salt(("issue-group", key))
             .default_open(members.len() <= 5)
@@ -220,6 +221,7 @@ pub fn grouped_list(
                     if crate::table::skip_hidden_row(ui, row_height) {
                         continue;
                     }
+                    let (sev_label, sev_colour) = severity(issue);
                     let row = ui
                         .horizontal(|ui| {
                             let rr = egui::Rect::from_min_size(
@@ -232,9 +234,9 @@ pub fn grouped_list(
                             ui.add_sized(
                                 [86.0, 19.0],
                                 egui::Label::new(
-                                    RichText::new(sev_label(issue))
+                                    RichText::new(sev_label.as_str())
                                         .size(12.5)
-                                        .color(sev_colour(issue)),
+                                        .color(sev_colour),
                                 )
                                 .selectable(false),
                             );
@@ -249,7 +251,7 @@ pub fn grouped_list(
                             );
                             let where_ = match grouping {
                                 Grouping::Host => format!("{}  {}", issue.name, issue.path),
-                                _ => format!("{}{}", issue.host, issue.path),
+                                _ => format!("{}{}", origin_of(issue), issue.path),
                             };
                             ui.add(
                                 egui::Label::new(
@@ -268,9 +270,9 @@ pub fn grouped_list(
                         format!(
                             "{}\t{}\t{}\t{}{}",
                             issue.name,
-                            sev_label(issue),
+                            sev_label,
                             issue.confidence,
-                            issue.host,
+                            origin_of(issue),
                             issue.path
                         )
                     });
@@ -1010,7 +1012,8 @@ mod tests {
                 "/a",
             ),
         ];
-        let by_type = group_issues(&issues, Grouping::IssueType);
+        let host_of = |i: &ScanIssue| Arc::from(i.host.as_str());
+        let by_type = group_issues(&issues, Grouping::IssueType, host_of);
         let shape: Vec<(&str, Vec<u64>)> = by_type
             .iter()
             .map(|(k, v)| (k.as_str(), v.iter().map(|i| i.id).collect()))
@@ -1023,7 +1026,7 @@ mod tests {
                 ("Input returned in response (reflected)", vec![5, 1]), // /a before /s
             ]
         );
-        let by_host = group_issues(&issues, Grouping::Host);
+        let by_host = group_issues(&issues, Grouping::Host, host_of);
         assert_eq!(
             by_host
                 .iter()
@@ -1034,11 +1037,23 @@ mod tests {
         // Inside a host the high issue leads.
         assert_eq!(by_host[0].1[0].id, 4);
         // No grouping keeps the caller's order in one group.
-        let flat = group_issues(&issues, Grouping::None);
+        let flat = group_issues(&issues, Grouping::None, host_of);
         assert_eq!(flat.len(), 1);
         assert_eq!(
             flat[0].1.iter().map(|i| i.id).collect::<Vec<_>>(),
             vec![1, 2, 3, 4, 5]
+        );
+        // Two sites on one machine are two groups.
+        let by_port = |i: &ScanIssue| Arc::from(format!("http://{}:{}", i.host, 8000 + i.id % 2));
+        let sites = group_issues(&issues, Grouping::Host, by_port);
+        let named: Vec<(&str, usize)> = sites.iter().map(|(k, v)| (k.as_str(), v.len())).collect();
+        assert_eq!(
+            named,
+            [
+                ("http://a.test:8000", 1),
+                ("http://b.test:8000", 1),
+                ("http://a.test:8001", 3),
+            ]
         );
     }
 

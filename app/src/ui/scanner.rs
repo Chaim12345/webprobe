@@ -595,8 +595,13 @@ pub(crate) fn scanner_of(
     let grouping = app.detail.issue_filter.grouping;
     if grouping != crate::issue_view::Grouping::None {
         let key = (crate::row_cache::Same(rows.clone()), grouping);
-        let groups = (app.dash.scan_groups)
-            .rows_for(key, || crate::issue_view::group_issues(&rows, grouping));
+        let origin_of = |i: &scan::ScanIssue| {
+            let mut origins = app.detail.issue_origins.borrow_mut();
+            origins.of(&app.shared, i)
+        };
+        let groups = (app.dash.scan_groups).rows_for(key, || {
+            crate::issue_view::group_issues(&rows, grouping, origin_of)
+        });
         egui::ScrollArea::vertical()
             .id_salt("scan_issues_grouped")
             .max_height(table_h.max(140.0))
@@ -608,18 +613,12 @@ pub(crate) fn scanner_of(
                     &groups,
                     grouping,
                     &mut selected,
+                    origin_of,
                     |i| {
                         if i.false_positive {
-                            "False positive".to_string()
+                            ("False positive".to_string(), theme::ink_faint())
                         } else {
-                            scan_sev_label(&i.sev).to_string()
-                        }
-                    },
-                    |i| {
-                        if i.false_positive {
-                            theme::ink_faint()
-                        } else {
-                            scan_sev_color(&i.sev)
+                            (scan_sev_label(&i.sev).to_string(), scan_sev_color(&i.sev))
                         }
                     },
                 );
@@ -739,6 +738,22 @@ pub(crate) fn clear_issues_button(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// An issue's URL: the one it was reported with, or its path on the site it
+/// was found on.
+fn issue_url(app: &App, issue: &scan::ScanIssue) -> String {
+    if let Some(url) = issue.base_url.as_ref().filter(|u| u.contains("://")) {
+        return url.clone();
+    }
+    let mut origins = app.detail.issue_origins.borrow_mut();
+    let origin = origins.of(&app.shared, issue);
+    let scheme = if origin.contains("://") {
+        ""
+    } else {
+        "http://"
+    };
+    format!("{scheme}{origin}{}", issue.path)
+}
+
 /// Apply an issue menu action (the Issues table's and the Audit log's row
 /// menus); returns the issues to report for Report. Copy URL copies the
 /// issue's URL, Delete also logs Burp's "Issue deleted" (#1336 item 5).
@@ -757,16 +772,7 @@ pub(crate) fn run_issue_action(
             .find(|i| i.id == id)
             .cloned();
         if let Some(i) = issue {
-            // Issues keep host and path; the scheme and port come from the
-            // item they were found on.
-            let entries = crate::engagement::site_entries(&app.shared, |e| {
-                e.host() == i.host && e.path().split('?').next() == Some(i.path.as_str())
-            });
-            let url = entries
-                .first()
-                .map(|e| format!("{}{}", crate::engagement::origin_of(e), i.path))
-                .unwrap_or_else(|| format!("http://{}{}", i.host, i.path));
-            ctx.copy_text(url);
+            ctx.copy_text(issue_url(app, &i));
         }
         return None;
     }
@@ -775,6 +781,45 @@ pub(crate) fn run_issue_action(
         return None;
     }
     crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, action)
+}
+
+#[cfg(test)]
+mod issue_url_tests {
+    use super::*;
+
+    /// Copy URL names the site also when no request had the issue's path.
+    #[test]
+    fn an_issues_url_has_its_protocol_and_port() {
+        let app = App::new(net::Shared::in_memory());
+        app.shared.history.push(net::HistEntry {
+            id: 1,
+            host: "h.test".into(),
+            port: 9001,
+            path: "/".into(),
+            ..Default::default()
+        });
+        let request = b"GET /a HTTP/1.1\r\nHost: h.test:9001\r\n\r\n";
+        let issue = |id: u64, host: &str| scan::ScanIssue {
+            id,
+            host: host.into(),
+            path: "/a".into(),
+            ..Default::default()
+        };
+        let found = scan::ScanIssue {
+            evidence: vec![scan::ScanEvidence::new(request, None)],
+            ..issue(1, "h.test")
+        };
+        assert_eq!(issue_url(&app, &found), "http://h.test:9001/a");
+        assert_eq!(
+            issue_url(&app, &issue(2, "gone.test")),
+            "http://gone.test/a"
+        );
+        let reported = scan::ScanIssue {
+            base_url: Some("https://e.test:444/x?y=1".into()),
+            ..issue(3, "e.test")
+        };
+        assert_eq!(issue_url(&app, &reported), "https://e.test:444/x?y=1");
+    }
 }
 
 #[cfg(test)]
