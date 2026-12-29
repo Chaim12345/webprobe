@@ -115,8 +115,10 @@
 //!         The authorization matrix: send each request again as every
 //!         identity of FILE.json (`[{"name", "cookies", "headers", "remove",
 //!         "login" | "login_item", "keep_login", "login_env", "expired_if",
-//!         "rules"}]`, highest privilege first; a login request and rules let
-//!         an identity sign itself in and take its values from the answers,
+//!         "rules", "remove_params", "refused_if"}]`, highest privilege
+//!         first; a login request and rules let an identity sign itself in and
+//!         take its values from the answers, a rule `{"name": "id", "from":
+//!         "fixed", "expr": "7", "into": "parameter"}` sets a parameter,
 //!         and `login_env` names a variable holding the login when the
 //!         project does not keep it) and with no credential, print one verdict
 //!         per cell and save the results in the project. Only in-scope

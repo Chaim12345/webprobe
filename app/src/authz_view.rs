@@ -61,6 +61,8 @@ impl Draft {
                 login_env: i.login_env.clone(),
                 expired_if: i.expired_if.clone(),
                 rules: i.rules.clone(),
+                remove_params: i.remove_params.join(", "),
+                refused_if: i.refused_if.clone(),
             },
         }
     }
@@ -71,22 +73,22 @@ impl Draft {
             .lines()
             .filter(|l| !l.trim().is_empty())
             .collect();
-        let remove: Vec<&str> = self
-            .remove
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .collect();
+        let names = |text: &str| -> Vec<String> {
+            let names = text.split(',').map(str::trim);
+            names.filter(|n| !n.is_empty()).map(String::from).collect()
+        };
         serde_json::json!({
             "name": self.name,
             "cookies": self.cookies,
             "headers": headers,
-            "remove": remove,
+            "remove": names(&self.remove),
             "login": self.sign_in.login,
             "keep_login": self.sign_in.keep_login,
             "login_env": self.sign_in.login_env,
             "expired_if": self.sign_in.expired_if,
             "rules": self.sign_in.rules,
+            "remove_params": names(&self.sign_in.remove_params),
+            "refused_if": self.sign_in.refused_if,
         })
     }
 }

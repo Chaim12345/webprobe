@@ -162,7 +162,7 @@ session and with none, and marks which ones are not enforced.
   items and prefixes, `webprobe-headless proxy --authz-live` and `authz_live` live. An expression
   says which requests live replay takes (`api_client/src/authz/live_filter.rs`); without one it
   leaves scripts, style sheets, fonts and pictures out. The user's own sign of a refusal is an expression over status, headers, body
-  and length (`api_client/src/authz/refusal.rs`), as Autorize's enforcement detectors.
+  and length, for the whole matrix or one identity (`api_client/src/authz/refusal.rs`), as Autorize's enforcement detectors.
 - **Evidence:** `the_matrix_marks_public_per_user_and_admin_only_pages`,
   `following_is_off_until_switched_on_and_takes_only_what_comes_after`,
   `an_answer_the_rule_is_true_of_is_a_refusal_whatever_its_status_and_length`,
@@ -170,7 +170,7 @@ session and with none, and marks which ones are not enforced.
   `the_refusal_rule_decides_the_verdict_and_is_kept_in_the_project`,
   `a_rule_alone_says_what_is_taken`, `a_headless_proxy_tests_what_it_sees_and_saves_the_rows`,
   `live_replay_is_switched_by_its_tool_and_keeps_to_the_origins`.
-- **Missing, in order of use:** a refusal rule for one identity alone; export of the matrix as CSV and HTML; "Send to
+- **Missing, in order of use:** export of the matrix as CSV and HTML; "Send to
   Authorization" on a site map branch.
 - **Not compared:** the BApp was not run on the same site.
 
@@ -364,10 +364,12 @@ cookies) from its own responses, and compares the results.
 - **Native:** the identities of Target > Authorization (see Autorize) sign themselves in with a
   login request, sign in again when the session has expired, and take values from their own answers
   (cookie, header, regular expression, JSON pointer, form field) into a cookie, header, parameter or
-  placeholder of their replays (`api_client/src/authz/values.rs`, `src/authz_session_ui.rs`).
+  placeholder of their replays. An identity can also set a parameter to a fixed value and take
+  parameters out, in the URL, a form and JSON (`api_client/src/authz/params.rs`; `api_client/src/authz/values.rs`, `src/authz_session_ui.rs`).
 - **Evidence:** `two_identities_log_in_and_their_replays_carry_their_own_values`,
-  `an_identity_that_signs_in_shows_nothing_secret_in_a_tool_answer`.
-- **Missing, in order of use:** what Autorize's list says of export; a fixed value for a parameter, and taking a parameter out, for one identity.
+  `an_identity_that_signs_in_shows_nothing_secret_in_a_tool_answer`,
+  `an_identity_sets_and_removes_parameters_of_its_replays`, `an_identity_can_have_a_rule_of_its_own`.
+- **Missing:** what Autorize's list says of export; setting and removing parameters in a multipart body.
 - **Not compared:** the BApp was not run on the same site.
 
 ## Ranks 16 to 30

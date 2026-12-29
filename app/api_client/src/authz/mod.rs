@@ -32,6 +32,7 @@ use crate::net::{HistEntry, SendContext, Shared, Upstream, history_host, tool_sl
 pub mod follow;
 mod live_filter;
 pub mod message;
+mod params;
 mod refusal;
 mod values;
 
@@ -112,17 +113,27 @@ pub struct Identity {
     /// status of 401.
     #[serde(default)]
     pub expired_if: String,
-    /// What to take from the answers and put into the replays.
+    /// What to take from the answers, or to set, and put into the replays.
     #[serde(default)]
     pub rules: Vec<ValueRule>,
+    /// Parameters to take out of its replays: query, form and JSON. They are
+    /// taken out of the no-credential request as well.
+    #[serde(default)]
+    pub remove_params: Vec<String>,
+    /// What a refusal looks like for this identity, beside the matrix's own
+    /// rule ([`ProjectAuthz::refused_if`]).
+    #[serde(default)]
+    pub refused_if: String,
 }
 
 impl Identity {
     /// Whether every credential it names has a value. A project file keeps
     /// the names only.
     fn complete(&self) -> bool {
-        (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in())
+        let shapes = !self.remove_params.is_empty() || self.rules.iter().any(|r| !r.reads());
+        (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in() || shapes)
             && self.headers.iter().all(|h| !h.value.trim().is_empty())
+            && !(self.rules.iter()).any(|r| r.is_secret() && r.expr.is_empty())
     }
 
     /// Whether it has a login to run.
@@ -132,7 +143,7 @@ impl Identity {
 
     /// Whether it takes anything from the application during a run.
     fn dynamic(&self) -> bool {
-        self.signs_in() || !self.rules.is_empty()
+        self.signs_in() || self.rules.iter().any(ValueRule::reads)
     }
 }
 
@@ -358,6 +369,9 @@ impl Serialize for ProjectAuthz {
             if !i.keep_login && !i.login.trim().is_empty() {
                 i.login = values::redacted_login(&i.login);
             }
+            for rule in i.rules.iter_mut().filter(|r| r.is_secret()) {
+                rule.expr.clear();
+            }
         }
         let rows = self
             .rows
@@ -537,6 +551,10 @@ fn check(identities: &[Identity]) -> Result<(), AuthzError> {
                 return fail(format!("{name}: two rules are called {}", rule.name));
             }
         }
+        if i.remove_params.iter().any(|p| p.trim().is_empty()) {
+            return fail(format!("{name}: a parameter to remove has no name"));
+        }
+        RefusalRule::of_identity(i)?;
         let var = i.login_env.trim();
         if !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return fail(format!(
@@ -594,7 +612,7 @@ pub fn parse_identities_for(shared: &Shared, value: &Value) -> Result<Vec<Identi
 
 /// Identities from JSON (tool arguments, a headless file): an array of
 /// `{name, cookies, headers, remove, login, keep_login, login_env,
-/// expired_if, rules}`, a header being `{name, value}` or
+/// expired_if, rules, remove_params, refused_if}`, a header being `{name, value}` or
 /// `"Name: value"` and a rule `{name, from, expr, into, field, format}`.
 pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
     let bad = |why: &str| AuthzError::Identity(why.to_string());
@@ -611,6 +629,7 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
             keep_login: row.get("keep_login").and_then(Value::as_bool) == Some(true),
             login_env: text("login_env").trim().to_string(),
             expired_if: text("expired_if").to_string(),
+            refused_if: text("refused_if").trim().to_string(),
             ..Identity::default()
         };
         for rule in row
@@ -620,7 +639,7 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
             .flatten()
         {
             let rule = serde_json::from_value(rule.clone()).map_err(|_| {
-                bad("a rule is {name, from: header|cookie|regex|json|field, expr, into: cookie|header|parameter|placeholder, field, format}")
+                bad("a rule is {name, from: header|cookie|regex|json|field|fixed, expr, into: cookie|header|parameter|placeholder, field, format}")
             })?;
             identity.rules.push(rule);
         }
@@ -641,16 +660,19 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
                 .headers
                 .push(field.ok_or_else(|| bad("a header is {name, value} or \"Name: value\""))?);
         }
-        for name in row
-            .get("remove")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let name = name
-                .as_str()
-                .ok_or_else(|| bad("remove lists header names"))?;
-            identity.remove.push(name.trim().to_string());
+        for (key, into, why) in [
+            ("remove", &mut identity.remove, "remove lists header names"),
+            (
+                "remove_params",
+                &mut identity.remove_params,
+                "remove_params lists parameter names",
+            ),
+        ] {
+            let names = row.get(key).and_then(Value::as_array);
+            for name in names.into_iter().flatten() {
+                let name = name.as_str().ok_or_else(|| bad(why))?;
+                into.push(name.trim().to_string());
+            }
         }
         out.push(identity);
     }
@@ -760,6 +782,8 @@ struct Job<'a> {
     sessions: Sessions,
     named: BTreeSet<String>,
     refusal: Option<Arc<RefusalRule>>,
+    /// The refusal rule of each identity, in the same order.
+    own_refusal: Arc<[Option<RefusalRule>]>,
     options: RunOptions,
     /// A narrower scope than the project's (an agent call's origins).
     allowed: &'a dyn Fn(&str) -> bool,
@@ -779,10 +803,12 @@ impl<'a> Job<'a> {
         let identities = section.identities.clone();
         if let Some(i) = identities.iter().find(|i| !i.complete()) {
             return Err(AuthzError::Identity(format!(
-                "{}: enter its cookie or header values (a project file keeps the names only)",
+                "{}: enter its cookie, header or secret parameter values (a project file keeps the names only)",
                 i.name
             )));
         }
+        let own = identities.iter().map(RefusalRule::of_identity);
+        let own_refusal = own.collect::<Result<Arc<[_]>, _>>()?;
         let env = |name: &str| std::env::var(name).ok();
         let logins = identities
             .iter()
@@ -798,6 +824,7 @@ impl<'a> Job<'a> {
             named: message::named_headers(&identities),
             identities,
             refusal,
+            own_refusal,
             options,
             allowed,
             stop,
@@ -945,6 +972,20 @@ impl<'a> Job<'a> {
     fn replay(&mut self, who: Option<usize>, e: &HistEntry, raw: &[u8]) -> Result<Sent, NotSent> {
         let identity = who.map(|i| self.identities[i].clone());
         let base = message::request_as(raw, identity.as_ref(), &self.named);
+        let base = match &identity {
+            Some(identity) => {
+                self.session(&identity.name).note_secrets(&identity.rules);
+                values::shaped(identity, base)
+            }
+            None => {
+                let names = self.identities.iter().flat_map(|i| &i.remove_params);
+                let nobody = Identity {
+                    remove_params: names.cloned().collect(),
+                    ..Identity::default()
+                };
+                values::shaped(&nobody, base)
+            }
+        };
         let Some(identity) = identity.filter(Identity::dynamic) else {
             let up = self.exchange(&e.host, e.port, e.https, &base);
             let up = self.list_scrubbed(e, &base, up);
@@ -1044,6 +1085,12 @@ impl<'a> Job<'a> {
         let rule = rule
             .as_ref()
             .map(|r| r.beside(e, &original_request, &original));
+        let own_rules = self.own_refusal.clone();
+        let shapes =
+            |i: &Identity| !i.remove_params.is_empty() || i.rules.iter().any(|r| !r.reads());
+        if params::is_multipart(&raw) && self.identities.iter().any(shapes) {
+            notes.push("the body is multipart: parameters are set and removed in the URL only");
+        }
         let mut cells = Vec::with_capacity(who.len());
         // Kept whole until every value of the row is known and taken out.
         let mut evidence = Vec::with_capacity(who.len());
@@ -1084,12 +1131,22 @@ impl<'a> Job<'a> {
                                 Some(rule) => rule.judge(verdict, &sent.request, &sent.response),
                                 None => (verdict, ""),
                             };
+                            let own = who.and_then(|i| own_rules[i].as_ref());
+                            let (verdict, by_own) = match own {
+                                Some(own) => own.beside(e, &original_request, &original).judge(
+                                    verdict,
+                                    &sent.request,
+                                    &sent.response,
+                                ),
+                                None => (verdict, ""),
+                            };
                             cell.verdict = verdict;
                             cell.similarity = alike;
                             cell.status = message::status(&sent.response);
                             cell.length = message::body_length(&sent.response);
                             let mut said = Vec::new();
-                            let reasons = [why, by_rule].into_iter().filter(|r| !r.is_empty());
+                            let reasons =
+                                [why, by_rule, by_own].into_iter().filter(|r| !r.is_empty());
                             said.extend(reasons.map(str::to_string));
                             if verdict == Verdict::Refused {
                                 if let Some(rule) = &sent.missing {
