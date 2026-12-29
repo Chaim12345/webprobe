@@ -1152,6 +1152,22 @@ pub fn site_map_menu(
             scan(ui, app, branch, true);
         }
     }
+    // WebProbe's: what Autorize adds to Burp, for all the node holds.
+    if ui.button("Send to Authorization").clicked() {
+        let url = location.clone();
+        let find = move |shared: &Shared, _: &Wanted| {
+            webprobe_core::authz::branch_items(shared, &url).map_err(|e| e.to_string())
+        };
+        let what = "Reading the items to test".to_string();
+        after(app, what, find, |app, found| match found {
+            Ok(items) => {
+                app.tab = crate::nav::Tab::Target;
+                app.target.test_access(&app.shared, items);
+            }
+            Err(why) => crate::feedback::toast(crate::feedback::Level::Warn, why),
+        });
+        ui.close();
+    }
     ui.separator();
     let job_free = app.eng.job.is_none();
     let mut tool = None;
