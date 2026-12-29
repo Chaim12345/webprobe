@@ -47,6 +47,17 @@
   // that runs right after this one and names the address in an event. The
   // event's name is in no place a page can read, so a page cannot send it.
   var here = withoutFragment(location.href);
+  // An empty frame has no address of its own. What is in it was written by
+  // the document that holds it, so it is watched when that document is. The
+  // holder's address can only be read by a frame of the same site.
+  try {
+    var around = window;
+    for (var depth = 0; depth < 8 && (here === "about:blank" || here === "about:srcdoc"); depth++) {
+      if (around.parent === around) { break; }
+      around = around.parent;
+      here = withoutFragment(around.location.href);
+    }
+  } catch (e) { here = ""; }
   var started = false;
   try {
     apply(listen, window, ["%SIGNAL%", function (event) {
