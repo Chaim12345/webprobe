@@ -264,7 +264,7 @@ final class Bridge {
         return fallback;
     }
 
-    private static String exportOptions(String op, Object[] a) {
+    static String exportOptions(String op, Object[] a) {
         if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
         StringBuilder paths = new StringBuilder("{\"paths\":[");
         Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
@@ -274,7 +274,7 @@ final class Bridge {
 
     /** Options import: Burp refuses null and text that is not JSON with one
      *  message. */
-    private static void importOptions(String call, Object json) {
+    static void importOptions(String call, Object json) {
         if (json == null) throw new IllegalArgumentException("Invalid JSON");
         try {
             Wire.call(call, "{\"json\":" + Wire.Json.esc((String) json) + "}");
