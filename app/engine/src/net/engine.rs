@@ -861,7 +861,9 @@ fn serve_plain(
         let (host, port) = &received.own;
         if is_ws && !leads_here(&shared, &stream, host, *port) {
             // Early frames read past the upgrade head replay before the relay.
-            handle_websocket(shared, Preloaded::new(pending, stream), req, received.own);
+            let mut client = Preloaded::new(pending, stream);
+            let to = SendTarget::new(host, *port, false);
+            handle_websocket(&shared, &mut client, req, to);
             return;
         }
         // An extension drop page ends the exchange with Connection: close;
@@ -1285,7 +1287,8 @@ fn serve_mitm_conn<S: ProxyIo>(
         if is_ws && !leads_here(&shared, &tls, &to, to_port) {
             // Frames read past the upgrade head replay before the relay.
             let mut client = Preloaded::new(std::mem::take(&mut pending), tls);
-            handle_tls_websocket(&shared, &mut client, req, to, to_port);
+            let to = SendTarget::new(&to, to_port, true);
+            handle_websocket(&shared, &mut client, req, to);
             let mut tls = client.into_inner();
             tls.conn.send_close_notify();
             let _ = tls.flush();
