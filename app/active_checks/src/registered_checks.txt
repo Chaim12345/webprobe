@@ -190,6 +190,7 @@ passive.password-get|passive, per response
 passive.private-key-disclosed|passive, per response
 passive.jwt-weak-hmac-secret|passive, per response
 passive.jwt-private-key-disclosed|passive, per response
+passive.signed-cookie-weak-secret|passive, per response
 passive.ssn-disclosed|passive, per response
 passive.static-js.xss|passive, per response
 passive.static-js.javascript-injection|passive, per response

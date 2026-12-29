@@ -124,7 +124,7 @@ fn listed(issue_name: &str) -> Option<&'static str> {
         "HTML does not specify charset" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "HTML uses unrecognized charset" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "JWT private key disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-        "JWT weak HMAC secret" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "JWT weak HMAC secret" | "Cookie signed with a weak secret" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
         "Long redirection response" => NONE,
         "Mixed content" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N",
         "Multiple content types specified" => NONE,

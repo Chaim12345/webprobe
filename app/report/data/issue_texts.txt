@@ -844,6 +844,11 @@ The application accepted a JSON web token whose signature was changed, missing o
 Tokens are signed with a secret that is short or well known. Anyone who guesses it, which can be done offline from a single token, can sign their own.
 > Use at least 256 bits from a random generator as the secret, keep it out of the source code, and replace the current one.
 
+# Cookie signed with a weak secret
+@ High 1391,798 cs:Session_Management
+The application signs a cookie so that it can tell its own cookies from made-up ones, with a secret that is well known or copied from an example. Anyone can then sign a value of their own. For a session identifier this helps to plant or guess sessions; where the cookie holds a user name or rights, it gives those away.
+> Use at least 256 bits from a random generator as the secret, read it from the environment and not from the source code, and replace the current one.
+
 # JWT arbitrary jku header supported | JWT arbitrary x5u header supported | JWT self-signed JWK header supported
 @ High 347 rfc:8725
 The application takes the key for checking a token from the token itself, or from an address the token names. An attacker can sign a token with their own key and supply that key.

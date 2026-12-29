@@ -386,6 +386,10 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
     // R-09: Burp's passive JWT checks.
     unit!(CH_JWT_WEAK_SECRET, jwt_weak_secret),
     unit!(CH_JWT_PRIVATE_KEY, jwt_private_key),
+    unit!(
+        super::signed_cookies::CH_SIGNED_COOKIE,
+        super::signed_cookies::run
+    ),
     unit!(CH_SSN, ssn),
     // S-04: static JavaScript analysis, one unit per DOM issue family.
     static_js!(0),

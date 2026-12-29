@@ -30,7 +30,20 @@ pub struct PassiveState {
     forms: Mutex<Forms>,
     static_js: Mutex<StaticJs>,
     mined: Mutex<Mined>,
+    signed_cookies: Mutex<BTreeMap<String, SignedCookie>>,
 }
+
+/// The cookies of one name on one host that the known secrets were tried on.
+#[derive(Default)]
+struct SignedCookie {
+    tried: BTreeSet<String>,
+    /// The secret is known.
+    done: bool,
+}
+
+/// Values tried of one cookie name, and cookie names remembered.
+const MAX_SIGNED_VALUES: usize = 3;
+const MAX_SIGNED_NAMES: usize = 4096;
 
 /// NX-11: what the script mining checks keep between responses.
 #[derive(Default)]
@@ -101,6 +114,29 @@ impl PassiveState {
         self.forms.lock().clear();
         *self.static_js.lock() = StaticJs::default();
         *self.mined.lock() = Mined::default();
+        self.signed_cookies.lock().clear();
+    }
+
+    /// Whether the known secrets are still to be tried on `value` of the
+    /// signed cookie `key`, which counts as tried from now on.
+    pub fn try_signed_cookie(&self, key: &str, value: &str) -> bool {
+        let mut cookies = self.signed_cookies.lock();
+        if !cookies.contains_key(key) && cookies.len() >= MAX_SIGNED_NAMES {
+            return false;
+        }
+        let cookie = cookies.entry(key.to_string()).or_default();
+        !cookie.done
+            && cookie.tried.len() < MAX_SIGNED_VALUES
+            && cookie.tried.insert(value.to_string())
+    }
+
+    /// The secret of the signed cookie `key` was found.
+    pub fn signed_cookie_done(&self, key: &str) {
+        self.signed_cookies
+            .lock()
+            .entry(key.to_string())
+            .or_default()
+            .done = true;
     }
 
     /// The files of the source map seen at `url`.
