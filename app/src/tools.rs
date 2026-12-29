@@ -604,17 +604,42 @@ fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
     }
 }
 
-/// The prefix of a rule that includes subdomains (Burp's "Include
-/// subdomains"). Such a rule is kept as an expression made from its prefix.
-fn subdomains_of(rule: &net::ScopeRule) -> Option<String> {
-    let (prefix, subdomains) = webprobe_core::burp_config::burp_prefix_of(rule)?;
-    (rule.is_regex && subdomains).then_some(prefix)
+/// The prefix of a rule that is kept as an expression made from it, and
+/// whether it includes subdomains (Burp's "Include subdomains").
+fn prefix_of(rule: &net::ScopeRule) -> Option<(String, bool)> {
+    (rule.is_regex)
+        .then(|| webprobe_core::burp_config::burp_prefix_of(rule))
+        .flatten()
 }
 
-/// Make `rule` one for `prefix` and the subdomains of its host.
-fn with_subdomains(rule: &mut net::ScopeRule, prefix: &str) {
-    rule.pattern = webprobe_core::burp_config::prefix_pattern(prefix, true);
-    rule.is_regex = true;
+/// Make `rule` one for `prefix`, with the subdomains of its host or not.
+fn set_prefix(rule: &mut net::ScopeRule, prefix: &str, subdomains: bool) {
+    if subdomains {
+        rule.pattern = webprobe_core::burp_config::prefix_pattern(prefix, true);
+        rule.is_regex = true;
+    } else {
+        let made = net::ScopeRule::for_prefix(prefix, rule.include);
+        (rule.pattern, rule.is_regex) = (made.pattern, made.is_regex);
+    }
+}
+
+/// The rules as they go into force. A host typed as a prefix is that host:
+/// as plain text it would be in the names of others too. A rule that was
+/// there before, and was not edited, stays as it is.
+fn hosts_as_prefixes(
+    mut rules: Vec<net::ScopeRule>,
+    before: &[net::ScopeRule],
+) -> Vec<net::ScopeRule> {
+    for rule in &mut rules {
+        let was = |b: &net::ScopeRule| b.pattern == rule.pattern && !b.is_regex;
+        if rule.is_regex || rule.pattern.contains("://") || before.iter().any(was) {
+            continue;
+        }
+        if let Some(made) = net::ScopeRule::typed_prefix(&rule.pattern, rule.include) {
+            (rule.pattern, rule.is_regex) = (made.pattern, made.is_regex);
+        }
+    }
+    rules
 }
 
 /// The pattern of a rule, and its "Include subdomains" and "regex" switches.
@@ -637,26 +662,23 @@ fn scope_pattern_row(ui: &mut Ui, rule: &mut net::ScopeRule, fresh: bool) {
         typed.changed()
     };
     // The prefix is shown, not the expression it is kept as.
-    let prefix = subdomains_of(rule);
-    let mut subdomains = prefix.is_some();
-    match prefix {
-        Some(mut prefix) => {
-            if field(ui, &mut prefix) {
-                with_subdomains(rule, &prefix);
-            }
-            if ui.checkbox(&mut subdomains, "Include subdomains").changed() {
-                rule.pattern = prefix;
-                rule.is_regex = false;
+    match prefix_of(rule) {
+        Some((mut prefix, mut subdomains)) => {
+            let typed = field(ui, &mut prefix);
+            let switched = ui.checkbox(&mut subdomains, "Include subdomains").changed();
+            if typed || switched {
+                set_prefix(rule, &prefix, subdomains);
             }
             ui.label("");
         }
         None => {
             field(ui, &mut rule.pattern);
             let of_prefix = !rule.is_regex && !rule.pattern.trim().is_empty();
+            let mut subdomains = false;
             let switch = egui::Checkbox::new(&mut subdomains, "Include subdomains");
             if ui.add_enabled(of_prefix, switch).changed() {
                 let prefix = rule.pattern.trim().to_string();
-                with_subdomains(rule, &prefix);
+                set_prefix(rule, &prefix, true);
             }
             let ink = match rule.is_regex {
                 true => theme::accent(),
@@ -712,7 +734,7 @@ fn simple_scope_table(
                         remove = Some(i);
                     }
                     menu.row(ui, i, || {
-                        subdomains_of(rule).unwrap_or_else(|| rule.pattern.clone())
+                        prefix_of(rule).map_or_else(|| rule.pattern.clone(), |(prefix, _)| prefix)
                     });
                     ui.end_row();
                 }
@@ -739,7 +761,7 @@ fn simple_scope_table(
     let shown = rules.iter().filter(|r| r.include == include);
     for (i, rule) in shown.enumerate().filter(|(_, r)| r.enabled) {
         let blank = |text: &str| text.trim().is_empty();
-        if blank(&rule.pattern) || subdomains_of(rule).is_some_and(|p| blank(&p)) {
+        if blank(&rule.pattern) || prefix_of(rule).is_some_and(|(p, _)| blank(&p)) {
             hint(
                 ui,
                 &format!("{side} rule {}: empty prefix, ignored.", i + 1),
@@ -777,6 +799,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
         if scope.rules() != from.as_slice() || scope.advanced_mode() {
             return;
         }
+        let rules = hosts_as_prefixes(rules, &from);
         *scope = net::ScopeRules::with_advanced(rules, scope.advanced_rules().to_vec(), false);
         drop(scope);
         webprobe_core::ext_host::scope_changed(&shared);
@@ -785,7 +808,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     ui.data_mut(|d| d.insert_temp(state_id, st));
     hint(
         ui,
-        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins. http://host is that host on every port, http://host:3000 only on that one, and http://host/ only on the default port. An exclude rule without a port holds on every port.",
+        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins. A host alone, as example.com, is that host on every port and with both protocols; http://host is that host on every port, http://host:3000 only on that one, and http://host/ only on the default port. An exclude rule without a port holds on every port.",
     );
 }
 
@@ -4731,19 +4754,22 @@ mod scope_table_tests {
     /// host's subdomains and nothing that only looks like one.
     #[test]
     fn include_subdomains_keeps_the_prefix_and_admits_only_subdomains() {
-        use super::{subdomains_of, with_subdomains};
+        use super::{prefix_of, set_prefix};
         for prefix in [
             "https://corp.test/app",
             "corp.test",
             "http://corp.test:8080",
         ] {
             let mut rule = net::ScopeRule::include(prefix, false);
-            assert_eq!(subdomains_of(&rule), None);
-            with_subdomains(&mut rule, prefix);
-            assert_eq!(subdomains_of(&rule).as_deref(), Some(prefix));
+            assert_eq!(prefix_of(&rule), None);
+            set_prefix(&mut rule, prefix, true);
+            assert_eq!(prefix_of(&rule), Some((prefix.to_string(), true)));
+            set_prefix(&mut rule, prefix, false);
+            let kept = webprobe_core::burp_config::burp_prefix_of(&rule);
+            assert_eq!(kept, Some((prefix.to_string(), false)));
         }
         let mut rule = net::ScopeRule::include("", false);
-        with_subdomains(&mut rule, "https://corp.test/app");
+        set_prefix(&mut rule, "https://corp.test/app", true);
         let scope = net::ScopeRules::new(vec![rule]);
         for (url, inside) in [
             ("https://corp.test/app", true),
@@ -4756,7 +4782,7 @@ mod scope_table_tests {
         }
         // An expression of the user's own is not taken for one.
         let own = net::ScopeRule::include(".*corp", true);
-        assert_eq!(subdomains_of(&own), None);
+        assert_eq!(prefix_of(&own), None);
     }
 
     /// #1698: Escape closes "Edit scope rule" and the Load window.
@@ -4913,7 +4939,10 @@ mod scope_table_tests {
         };
         let rules = |app: &crate::App| -> Vec<(bool, String)> {
             let scope = app.shared.scope.lock();
-            let of = |r: &net::ScopeRule| (r.include, r.pattern.clone());
+            let of = |r: &net::ScopeRule| {
+                let shown = super::prefix_of(r).map_or_else(|| r.pattern.clone(), |p| p.0);
+                (r.include, shown)
+            };
             scope.rules().iter().map(of).collect()
         };
         click(&mut app, "Paste URL", 1);
@@ -4941,6 +4970,21 @@ mod scope_table_tests {
         assert_eq!(rules(&app)[2], (true, "https://a.test/".to_string()));
         let scope = app.shared.scope.lock();
         assert!(scope.in_scope("https://a.test/x") && !scope.in_scope("https://a.test/logout"));
+    }
+
+    /// A host that was typed is that host; what else was typed, and a rule
+    /// that was there before, stay as they are.
+    #[test]
+    fn a_typed_host_is_not_looked_for_in_other_names() {
+        let rule = |text: &str| net::ScopeRule::include(text, false);
+        let before = [rule("old.test")];
+        let typed = vec![rule("old.test"), rule("10.0.0.5"), rule("/admin")];
+        let rules = super::hosts_as_prefixes(typed, &before);
+        assert!(rules[0] == rule("old.test") && rules[2] == rule("/admin"));
+        let scope = net::ScopeRules::new(vec![rules[1].clone()]);
+        assert!(scope.in_scope("https://10.0.0.5:8443/a"));
+        assert!(!scope.in_scope("http://10.0.0.50/"));
+        assert!(!scope.in_scope("http://x.test/?ip=10.0.0.5"));
     }
 
     /// #953 review: Edit writes only onto the rule it opened with.
