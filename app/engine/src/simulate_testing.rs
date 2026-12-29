@@ -64,7 +64,7 @@ pub const SHORTEST_GAP: Duration = Duration::from_secs(1);
 const UNANSWERED_IN_A_ROW: usize = 5;
 
 /// At most this many different requests are kept in a plan.
-const MAX_CANDIDATES: usize = 5000;
+pub const MAX_CANDIDATES: usize = 5000;
 
 /// A request as it was recorded, and where it went.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -171,6 +171,8 @@ pub struct LeftOut {
     pub unreadable: usize,
     /// The same request as one already in the plan.
     pub repeated: usize,
+    /// More different requests than a plan keeps.
+    pub over_limit: usize,
 }
 
 /// What a run would use. Made before anything is sent, to show the user.
@@ -284,7 +286,7 @@ pub fn plan(items: &[Recorded], cfg: &Config, in_scope: &dyn Fn(&Recorded) -> bo
                     params,
                 });
             } else {
-                plan.left_out.repeated += 1;
+                plan.left_out.over_limit += 1;
             }
         }
     }
