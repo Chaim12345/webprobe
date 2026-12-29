@@ -1414,10 +1414,35 @@ final class Engine {
         @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<AuditInsertionPoint>> e) { return size() > 256; }
     };
 
+    /** What the provider gave for a request, until the extension's own checks
+     *  run on it: Burp asks a provider once for each audited request. */
+    private record Given(String request, List<AuditInsertionPoint> points) {}
+    private static final java.util.ArrayDeque<Given> GIVEN = new java.util.ArrayDeque<>();
+
+    private static String requestKey(Map<String, Object> m) {
+        return m.get("secure") + " " + m.get("host") + " " + m.get("port") + " " + m.get("request");
+    }
+
+    private static List<AuditInsertionPoint> given(Map<String, Object> m, HttpRequestResponse base) {
+        String key = requestKey(m);
+        synchronized (GIVEN) {
+            for (var i = GIVEN.descendingIterator(); i.hasNext(); ) {
+                Given g = i.next();
+                if (g.request().equals(key)) { i.remove(); return g.points(); }
+            }
+        }
+        return provided(base);
+    }
+
     static String points(int id, Map<String, Object> m) {
         List<AuditInsertionPoint> points = new ArrayList<>();
         List<String> said = new ArrayList<>();
-        for (AuditInsertionPoint p : provided(Ui.pair(m))) {
+        List<AuditInsertionPoint> all = provided(Ui.pair(m));
+        if (!ACTIVE.isEmpty() || !LEGACY.isEmpty()) synchronized (GIVEN) {
+            GIVEN.addLast(new Given(requestKey(m), all));
+            if (GIVEN.size() > 256) GIVEN.removeFirst();
+        }
+        for (AuditInsertionPoint p : all) {
             try {
                 String base = p.baseValue();
                 said.add("{\"name\":" + Wire.Json.esc(String.valueOf(p.name())) + ",\"base\":" + Wire.Json.esc(base == null ? "" : base) + "}");
@@ -1447,7 +1472,7 @@ final class Engine {
                 points.add(hostPoint(id, k++, Wire.str(p, "name", ""), Wire.str(p, "base", ""), Wire.str(p, "type", ""), base.request().httpService()));
             }
         }
-        points.addAll(provided(base));
+        points.addAll(given(m, base));
         List<String> issues = new ArrayList<>();
         burp.api.montoya.http.Http http = scanHttp(id);
         AuditInsertionPoint whole = points.isEmpty() ? null : points.get(0);
