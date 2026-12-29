@@ -108,16 +108,25 @@ fn the_refusal_rule_decides_the_verdict_and_is_kept_in_the_project() {
     let (code, _, err) = authz(&dir.0, &["--export", csv_name]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(std::fs::read_to_string(&csv).unwrap().lines().count(), 6);
-    let out = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
-        .args(["authz", "--project"])
-        .arg(dir.0.join("p.wpdb"))
-        .arg("--export")
-        .arg(&html)
-        .env("WEBPROBE_DATA_DIR", dir.0.join("data"))
-        .env("HOME", &dir.0)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let alone = |more: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
+            .args(["authz", "--project"])
+            .arg(dir.0.join("p.wpdb"))
+            .arg("--export")
+            .arg(&html)
+            .args(more)
+            .env("WEBPROBE_DATA_DIR", dir.0.join("data"))
+            .env("HOME", &dir.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    // A rule that would not be kept is refused, not dropped.
+    assert_eq!(
+        alone(&["--refused-if", "status == 200"]).status.code(),
+        Some(2)
+    );
+    let out = alone(&[]);
     assert!(out.status.success() && out.stdout.is_empty());
     let page = std::fs::read_to_string(&html).unwrap();
     assert_eq!(page.matches("/accounts").count(), 5, "{page}");

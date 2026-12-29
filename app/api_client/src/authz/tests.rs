@@ -313,3 +313,55 @@ fn a_fixed_value_goes_into_a_parameter_or_a_placeholder_only() {
     }
     assert!(parse_identities(&json!([{"name": "a", "remove_params": [" "]}])).is_err());
 }
+
+/// Else it would go out with no session, and its refusals read as enforced.
+#[test]
+fn a_reopened_identity_whose_cookie_is_gone_is_not_run() {
+    let shared = Shared::in_memory();
+    let who = |rule: Value| {
+        parse_identities(&json!([{
+            "name": "a",
+            "cookies": "sid=1234",
+            "remove_params": ["role"],
+            "rules": [rule],
+        }]))
+        .unwrap()
+    };
+    let fixed = json!({"name": "account", "from": "fixed", "expr": "77", "into": "parameter"});
+    set_identities(&shared, who(fixed)).unwrap();
+    check_ready(&shared).unwrap();
+    let text = serde_json::to_string(&*current(&shared)).unwrap();
+    replace(&shared, serde_json::from_str(&text).unwrap());
+    let held = current(&shared).identities.clone();
+    assert_eq!(held[0].rules[0].expr, "77");
+    assert!(matches!(check_ready(&shared), Err(AuthzError::Identity(_))));
+}
+
+/// What the versions before this kind of rule read must hold none of it: the
+/// whole project would not open there.
+#[test]
+fn a_fixed_value_is_saved_where_an_older_version_does_not_look() {
+    let shared = Shared::in_memory();
+    let who = json!([{
+        "name": "a",
+        "cookies": "sid=1234",
+        "rules": [
+            {"name": "id", "from": "fixed", "expr": "7", "into": "parameter"},
+            {"name": "csrf", "from": "field"},
+            {"name": "db_password", "from": "fixed", "expr": "hunter2", "into": "placeholder"},
+        ],
+    }]);
+    set_identities(&shared, parse_identities(&who).unwrap()).unwrap();
+    let saved = serde_json::to_value(&*current(&shared)).unwrap();
+    assert!(
+        !saved["identities"].to_string().contains("fixed"),
+        "{saved}"
+    );
+    assert_eq!(saved["identities"][0]["rules"].as_array().unwrap().len(), 1);
+    assert!(!saved.to_string().contains("hunter2"), "{saved}");
+    let back: ProjectAuthz = serde_json::from_value(saved).unwrap();
+    let names: Vec<&str> = (back.identities[0].rules.iter())
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, ["csrf", "id", "db_password"]);
+}

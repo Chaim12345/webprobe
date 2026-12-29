@@ -335,3 +335,28 @@ fn history_item_numbers_and_ranges_are_read() {
     assert_eq!(parse_ids("a"), None);
     assert_eq!(parse_ids(" "), None);
 }
+
+/// The box is what live replay and the runs go by, whoever set it.
+#[test]
+fn the_state_changing_box_shows_what_is_in_force() {
+    use crate::authz_view::STATE_LABEL;
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    let on = |app: &App| follow::status(&app.shared).include_state_changing;
+    click(&ctx, &mut app, STATE_LABEL);
+    assert!(on(&app));
+    click(&ctx, &mut app, STATE_LABEL);
+    assert!(!on(&app));
+    // Switched on elsewhere (an agent), a click on the box takes it off.
+    follow::set_include_state_changing(&app.shared, true);
+    click(&ctx, &mut app, STATE_LABEL);
+    assert!(!on(&app));
+    // It is not carried over to another project.
+    follow::set_include_state_changing(&app.shared, true);
+    authz::replace(&app.shared, Default::default());
+    assert!(!on(&app));
+}

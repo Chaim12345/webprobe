@@ -4962,12 +4962,18 @@ fn authz_cmd(mut args: Vec<String>) {
     let (given, secret) = collection_variables_from_args(&mut args);
     let items = take_opt(&mut args, "--items");
     let branch = take_opt(&mut args, "--scope");
+    let only_export = collection.is_none() && items.is_none() && branch.is_none();
     let max_requests: usize = take_opt(&mut args, "--max-requests").map_or(0, |v| {
         v.parse()
             .unwrap_or_else(|_| usage_because(&format!("--max-requests takes a number, not '{v}'")))
     });
     let refused_if = take_opt(&mut args, "--refused-if");
     let exports = take_authz_exports(&mut args);
+    if only_export && !exports.is_empty() && (identities_file.is_some() || refused_if.is_some()) {
+        usage_because(
+            "--identities and --refused-if are for a run: give --items, --scope or --collection too",
+        );
+    }
     let include_state_changing = take_flag(&mut args, "--include-state-changing");
     let json = take_flag(&mut args, "--json");
     let certs = take_client_certs(&mut args);
@@ -5050,8 +5056,8 @@ fn authz_cmd(mut args: Vec<String>) {
         );
         return;
     }
-    if items.is_none() && branch.is_none() && !exports.is_empty() {
-        // The matrix as the project has it; nothing is sent.
+    if only_export && !exports.is_empty() {
+        // The matrix as the project has it; nothing is sent or saved.
         write_authz_exports(&shared, &exports).unwrap_or_else(|e| fail(e));
         return;
     }

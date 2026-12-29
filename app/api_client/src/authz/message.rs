@@ -236,6 +236,15 @@ pub fn url_carries_credential(target: &str) -> bool {
         .any(|pair| is_credential_param(pair.split('=').next().unwrap_or("")))
 }
 
+/// Whether the name of a parameter says that its value is a secret. Wider
+/// than [`is_credential_param`]: hiding too much does no harm.
+pub fn names_secret(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    is_credential_param(name)
+        || CREDENTIAL_PARTS.iter().any(|p| lower.contains(p))
+        || ["pass", "pwd"].iter().any(|p| lower.contains(p))
+}
+
 /// Whether a parameter called `name` usually holds a credential.
 pub fn is_credential_param(name: &str) -> bool {
     CREDENTIAL_PARAMS.contains(&name.to_ascii_lowercase().as_str())

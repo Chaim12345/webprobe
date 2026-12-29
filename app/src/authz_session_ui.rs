@@ -152,8 +152,8 @@ pub(crate) fn show(
                 ui,
                 "Values taken from the answers are held in memory for the run only: never \
                  saved, reported or logged. A fixed value goes into a parameter or placeholder \
-                 and is saved in the project, unless the parameter is called token, sid, \
-                 api_key or the like.",
+                 and is saved in the project, unless the parameter's name says that it is a \
+                 secret (token, sid, api_key, password).",
             );
             let mut remove = None;
             for (i, rule) in draft.rules.iter_mut().enumerate() {
