@@ -672,17 +672,18 @@ final class Engine {
                     }
                     HttpService svc = (HttpService) a[0];
                     burp.api.montoya.intruder.HttpRequestTemplate t = (burp.api.montoya.intruder.HttpRequestTemplate) a[1];
-                    String m = msg((HttpRequest) Messages.request(marked(t), Messages.svcOf(svc), null, HttpRequest.class), null);
+                    String m = msg((HttpRequest) Messages.request(marked(t, java.nio.charset.StandardCharsets.UTF_8), Messages.svcOf(svc), null, HttpRequest.class), null);
                     Wire.call("intruder.send", withTabName(m, a.length > 2 ? a[2] : null));
                     return null;
                 })
                 .as(burp.api.montoya.intruder.Intruder.class);
     }
 
-    /** A template's content with WebProbe's § markers around its positions. */
-    static byte[] marked(burp.api.montoya.intruder.HttpRequestTemplate t) {
+    /** A template's content with § around its positions, in `cs` (WebProbe's
+     *  own markers are UTF-8, the old API's one byte). */
+    static byte[] marked(burp.api.montoya.intruder.HttpRequestTemplate t, java.nio.charset.Charset cs) {
         byte[] c = t.content().getBytes();
-        byte[] mark = "§".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] mark = "§".getBytes(cs);
         List<int[]> at = new ArrayList<>();
         for (burp.api.montoya.core.Range r : t.insertionPointOffsets()) at.add(new int[] { r.startIndexInclusive(), r.endIndexExclusive() });
         at.sort((x, y) -> Integer.compare(x[0], y[0]));
@@ -1506,8 +1507,12 @@ final class Engine {
                 .as(burp.api.montoya.collaborator.CollaboratorPayload.class);
     }
 
+    static List<Object> interactions(String key) { return interactions(key, m -> true); }
+
+    /** The interactions of a client's payloads that `want` accepts, by what
+     *  WebProbe says of them ("id", and "token" for the payload's). */
     @SuppressWarnings("unchecked")
-    static List<Object> interactions(String key) {
+    static List<Object> interactions(String key, Predicate<Map<String, Object>> want) {
         List<Object> out = new ArrayList<>();
         StringBuilder arr = new StringBuilder("[");
         Persist.Store saved = Persist.savedCollaborator("ChildObject", key) instanceof Persist.Store s ? s : new Persist.Store();
@@ -1517,6 +1522,7 @@ final class Engine {
         Object r = Wire.call("collab.interactions", "{\"ids\":" + arr + "]}");
         if (r instanceof List<?> l) for (Object o : l) {
             Map<String, Object> m = (Map<String, Object>) o;
+            if (!want.test(m)) continue;
             // WebProbe keeps a payload's custom data until it ends.
             if (saved.get("String", Wire.str(m, "token", "")) instanceof String custom) m.putIfAbsent("customData", custom);
             out.add(interaction(m));
