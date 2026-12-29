@@ -142,14 +142,20 @@ fn scan_a_busy_server(each: std::time::Duration, delay: bool, afterwards: bool) 
     crate::test_checks();
     webprobe_core::register_runtime();
     let shared = crate::net::Shared::in_memory();
-    let busy: Arc<Mutex<Instant>> = Arc::new(Mutex::new(Instant::now()));
+    // When the server is done with what it has, and what it was sent so far.
+    let busy = Arc::new(Mutex::new((Instant::now(), 0)));
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, move |_, target, _| {
         let now = Instant::now();
         let wait = {
             let mut busy = busy.lock().unwrap();
-            *busy = (*busy).max(now) + each;
-            *busy - now
+            busy.1 += 1;
+            // The crawl is quick, and half a minute of work after it is
+            // enough to see what the scan does.
+            let works = afterwards || (40..240).contains(&busy.1);
+            let work = if works { each } else { each / 100 };
+            busy.0 = busy.0.max(now) + work;
+            busy.0 - now
         };
         if !afterwards || target == "/item?id=1" {
             std::thread::sleep(wait.max(std::time::Duration::from_millis(2)));
@@ -191,9 +197,10 @@ fn a_target_that_falls_behind_is_waited_for() {
 /// requests in flight: the scan learns that and holds them back no more.
 #[test]
 fn a_target_that_is_only_slow_is_not_waited_for_again() {
-    let events = scan_a_busy_server(std::time::Duration::from_millis(30), false, false);
+    let events = scan_a_busy_server(std::time::Duration::from_millis(150), false, false);
     let waits = events.iter().filter(|l| l.contains("scan.target.behind"));
-    assert!(waits.count() <= 2, "{events:?}");
+    let waits = waits.count();
+    assert!((1..=2).contains(&waits), "{waits} {events:?}");
 }
 
 /// A server that never answered is most likely a wrong address: the scan
