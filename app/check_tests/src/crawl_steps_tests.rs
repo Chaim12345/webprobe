@@ -23,10 +23,19 @@ fn crawl(script: &'static str) -> Vec<String> {
             text.len()
         )
     });
-    let shared = crate::net::Shared::in_memory();
-    let _ = crate::crawl::browser_crawl(&shared, &format!("http://127.0.0.1:{port}/"));
-    let asked = asked.lock().unwrap();
-    asked.clone()
+    // A loaded machine now and then has a browser that does not come up in time
+    // (#2374). A page that was never asked for says nothing of the crawl.
+    let mut events = Vec::new();
+    for _ in 0..3 {
+        let shared = crate::net::Shared::in_memory();
+        let _ = crate::crawl::browser_crawl(&shared, &format!("http://127.0.0.1:{port}/"));
+        let asked = asked.lock().unwrap();
+        if !asked.is_empty() {
+            return asked.clone();
+        }
+        events.extend(shared.events.lock().iter().map(|l| l.to_string()));
+    }
+    panic!("the browser did not ask for the page: {events:?}")
 }
 
 /// Each step's button is drawn by the one before it.
