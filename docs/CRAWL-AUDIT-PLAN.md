@@ -40,6 +40,21 @@ Three scans before and three after, on the same code but for Task 2, in Actions;
 - All 41 kinds of issue are in all six scans, and so are 48 issues of high or medium severity. Four informational ones, on addresses guessed from scripts, are missing in one scan after.
 - The signed-in crawl now ends after 56 s and the signed-out one after 78 s. The crawl's length is that of the signed-out one.
 
+### After #2385 (2026-12-29)
+
+The browser crawl no longer loads a page a second time, nor waits for handlers a page does not have. Medians of the three scans after Task 2 and of three with #2385:
+
+| | Before | After |
+|---|---|---|
+| Crawl | 78 s | 40 s |
+| Audit | 107 s | 116 s |
+| Stored input | 46 s | 46 s |
+| Whole scan | 235 s | 208 s |
+| First finding | 84 s | 47 s |
+
+- The same 58 pages were loaded, and all 41 kinds of issue are in all six scans. The four informational issues that one scan before had missed are in all three after.
+- Of the 46 s for stored input, 41 are the DOM stage: 26 pages, four at a time, 5.5 to 6 s each. A page was to be watched for 2.5 s, but each of its 25 steps of 0.1 s took 0.2 s, and a page that was done was watched to the end.
+
 The numbers below are those the plan was made with.
 
 So the gain has a limit: running the passes side by side saves at most 45 s (12%), and all of this plan together at most 123 s (32%). A site with more to attack per page gains less.
