@@ -105,7 +105,7 @@ pub fn unsupplied_token(raw: &[u8], identity: &Identity) -> Option<String> {
 
 /// The head lines of `raw` (line ends removed) and everything after the
 /// blank line, byte for byte.
-fn split_message(raw: &[u8]) -> (Vec<&[u8]>, &[u8]) {
+pub(super) fn split_message(raw: &[u8]) -> (Vec<&[u8]>, &[u8]) {
     let mut lines = Vec::new();
     let mut at = 0;
     while at < raw.len() {

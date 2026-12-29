@@ -3,7 +3,7 @@
 //! set parameters, and what a refusal looks like for it.
 
 use eframe::egui::{self, RichText, Ui};
-use webprobe_core::authz::{self, Place, Source, ValueRule};
+use webprobe_core::authz::{self, Part, Place, Replacement, Source, ValueRule};
 use webprobe_core::net::Shared;
 
 use crate::dialog::WindowExt;
@@ -12,6 +12,7 @@ use crate::{feedback, theme};
 pub(crate) const BUTTON: &str = "Session…";
 pub(crate) const KEEP_LABEL: &str = "Keep the login request's credentials in the project";
 pub(crate) const ADD_RULE: &str = "Add rule";
+pub(crate) const ADD_REPLACEMENT: &str = "Add replacement";
 pub(crate) const REMOVE_HINT: &str = "names in the URL, form or JSON body: role, debug";
 const REFUSED_HINT: &str = "for this identity, beside the rule of the whole matrix";
 
@@ -26,6 +27,7 @@ pub struct SignIn {
     /// Parameter names, comma separated.
     pub remove_params: String,
     pub refused_if: String,
+    pub replace: Vec<Replacement>,
 }
 
 /// Which identity's dialog is open, and what is typed beside it.
@@ -83,6 +85,44 @@ fn rule_row(ui: &mut Ui, i: usize, rule: &mut ValueRule, remove: &mut Option<usi
             *remove = Some(i);
         }
     });
+    changed
+}
+
+/// The identity's match and replace rules; true when they changed.
+fn replacements(ui: &mut Ui, rules: &mut Vec<Replacement>) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (i, rule) in rules.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(("authz_replace_part", i))
+                .selected_text(rule.part.label())
+                .show_ui(ui, |ui| {
+                    for part in Part::ALL {
+                        changed |= ui
+                            .selectable_value(&mut rule.part, part, part.label())
+                            .changed();
+                    }
+                });
+            changed |= line(ui, &mut rule.find, "Regular expression", 240.0);
+            ui.label("to");
+            changed |= line(ui, &mut rule.with, "Text, $1 for a group", 200.0);
+            if ui.button("Remove").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        rules.remove(i);
+        changed = true;
+    }
+    let room = rules.len() < authz::MAX_REPLACEMENTS;
+    if ui
+        .add_enabled(room, egui::Button::new(ADD_REPLACEMENT))
+        .clicked()
+    {
+        rules.push(Replacement::default());
+        changed = true;
+    }
     changed
 }
 
@@ -181,6 +221,14 @@ pub(crate) fn show(
                 });
                 changed = true;
             }
+            ui.separator();
+            ui.strong("Match and replace");
+            note(
+                ui,
+                "In this identity's replays only, its own cookies and headers included. A header \
+                 line replaced by nothing is taken out. The rules are saved in the project.",
+            );
+            changed |= replacements(ui, &mut draft.replace);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Parameters to remove");

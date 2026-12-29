@@ -73,6 +73,7 @@ impl Draft {
                 rules: i.rules.clone(),
                 remove_params: i.remove_params.join(", "),
                 refused_if: i.refused_if.clone(),
+                replace: i.replace.clone(),
             },
         }
     }
@@ -99,6 +100,7 @@ impl Draft {
             "rules": self.sign_in.rules,
             "remove_params": names(&self.sign_in.remove_params),
             "refused_if": self.sign_in.refused_if,
+            "replace": self.sign_in.replace,
         })
     }
 }

@@ -116,7 +116,7 @@
 //!         The authorization matrix: send each request again as every
 //!         identity of FILE.json (`[{"name", "cookies", "headers", "remove",
 //!         "login" | "login_item", "keep_login", "login_env", "expired_if",
-//!         "rules", "remove_params", "refused_if"}]`, highest privilege
+//!         "rules", "remove_params", "replace", "refused_if"}]`, highest privilege
 //!         first; a login request and rules let an identity sign itself in and
 //!         take its values from the answers, a rule `{"name": "id", "from":
 //!         "fixed", "expr": "7", "into": "parameter"}` sets a parameter,

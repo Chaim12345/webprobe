@@ -35,6 +35,7 @@ mod live_filter;
 pub mod message;
 mod params;
 mod refusal;
+mod replace;
 mod values;
 
 pub use export::{Format, export};
@@ -42,6 +43,8 @@ pub use live_filter::set_follow_if;
 pub use message::{REDACTED, redacted};
 use refusal::RefusalRule;
 pub use refusal::set_refused_if;
+use replace::Replacements;
+pub use replace::{MAX_REPLACEMENTS, Part, Replacement};
 pub use values::{MAX_RULES, Place, Source, ValueRule};
 use values::{Session, Sessions};
 
@@ -122,6 +125,10 @@ pub struct Identity {
     /// taken out of the no-credential request as well.
     #[serde(default)]
     pub remove_params: Vec<String>,
+    /// Match and replace in its replays, after the parameters and before the
+    /// values taken from answers are put in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replace: Vec<Replacement>,
     /// What a refusal looks like for this identity, beside the matrix's own
     /// rule ([`ProjectAuthz::refused_if`]).
     #[serde(default)]
@@ -595,6 +602,9 @@ fn check(identities: &[Identity]) -> Result<(), AuthzError> {
         if i.remove_params.iter().any(|p| p.trim().is_empty()) {
             return fail(format!("{name}: a parameter to remove has no name"));
         }
+        if let Err(why) = Replacements::parse(&i.replace) {
+            return fail(format!("{name}: {why}"));
+        }
         RefusalRule::of_identity(i)?;
         let var = i.login_env.trim();
         if !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -653,7 +663,7 @@ pub fn parse_identities_for(shared: &Shared, value: &Value) -> Result<Vec<Identi
 
 /// Identities from JSON (tool arguments, a headless file): an array of
 /// `{name, cookies, headers, remove, login, keep_login, login_env,
-/// expired_if, rules, remove_params, refused_if}`, a header being `{name, value}` or
+/// expired_if, rules, remove_params, replace, refused_if}`, a header being `{name, value}` or
 /// `"Name: value"` and a rule `{name, from, expr, into, field, format}`.
 pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
     let bad = |why: &str| AuthzError::Identity(why.to_string());
@@ -700,6 +710,14 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
             identity
                 .headers
                 .push(field.ok_or_else(|| bad("a header is {name, value} or \"Name: value\""))?);
+        }
+        for rule in (row.get("replace").and_then(Value::as_array))
+            .into_iter()
+            .flatten()
+        {
+            let rule = serde_json::from_value(rule.clone())
+                .map_err(|_| bad("a replacement is {part: url|header|body, find, with}"))?;
+            identity.replace.push(rule);
         }
         for (key, into, why) in [
             ("remove", &mut identity.remove, "remove lists header names"),
@@ -812,6 +830,8 @@ struct Sent {
 enum NotSent {
     Ended,
     NoSession(String),
+    /// Its replacements made a request that may not be sent.
+    Unfit(String),
 }
 
 /// One run or one followed item: what every replay shares.
@@ -825,6 +845,8 @@ struct Job<'a> {
     refusal: Option<Arc<RefusalRule>>,
     /// The refusal rule of each identity, in the same order.
     own_refusal: Arc<[Option<RefusalRule>]>,
+    /// The replacements of each identity, in the same order.
+    replacements: Vec<Replacements>,
     options: RunOptions,
     /// A narrower scope than the project's (an agent call's origins).
     allowed: &'a dyn Fn(&str) -> bool,
@@ -850,6 +872,10 @@ impl<'a> Job<'a> {
         }
         let own = identities.iter().map(RefusalRule::of_identity);
         let own_refusal = own.collect::<Result<Arc<[_]>, _>>()?;
+        let replacements = identities.iter().map(|i| Replacements::parse(&i.replace));
+        let replacements = replacements
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AuthzError::Identity)?;
         let env = |name: &str| std::env::var(name).ok();
         let logins = identities
             .iter()
@@ -866,6 +892,7 @@ impl<'a> Job<'a> {
             identities,
             refusal,
             own_refusal,
+            replacements,
             options,
             allowed,
             stop,
@@ -1008,6 +1035,21 @@ impl<'a> Job<'a> {
         (request, up)
     }
 
+    /// `base` with the replacements of identity `i`. A URL they changed must
+    /// be in scope as well: the check before saw the original one.
+    fn replaced(&self, i: usize, e: &HistEntry, base: Vec<u8>) -> Result<Vec<u8>, NotSent> {
+        let before = request_target(&base).1;
+        let out = self.replacements[i].apply(base).map_err(NotSent::Unfit)?;
+        let after = request_target(&out).1;
+        if after != before {
+            let url = history_host(e) + &after;
+            if !self.shared.scope.lock().in_scope(&url) || !(self.allowed)(&url) {
+                return Err(NotSent::Unfit("the replaced URL is out of scope".into()));
+            }
+        }
+        Ok(out)
+    }
+
     /// The request of identity `who` (nobody with `None`), signing in first
     /// and once more when the answer says the session is over.
     fn replay(&mut self, who: Option<usize>, e: &HistEntry, raw: &[u8]) -> Result<Sent, NotSent> {
@@ -1026,6 +1068,10 @@ impl<'a> Job<'a> {
                 };
                 values::shaped(&nobody, base)
             }
+        };
+        let base = match who {
+            Some(i) => self.replaced(i, e, base)?,
+            None => base,
         };
         let Some(identity) = identity.filter(Identity::dynamic) else {
             let up = self.exchange(&e.host, e.port, e.https, &base);
@@ -1157,6 +1203,7 @@ impl<'a> Job<'a> {
             } else {
                 match self.replay(who, e, &raw) {
                     Err(NotSent::Ended) => cell.note = "the run ended first".into(),
+                    Err(NotSent::Unfit(why)) => cell.note = format!("not sent: {why}"),
                     Err(NotSent::NoSession(why)) => {
                         cell.verdict = Verdict::Failed;
                         cell.note = format!("not sent, no session: {why}");

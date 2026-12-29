@@ -365,3 +365,51 @@ fn a_fixed_value_is_saved_where_an_older_version_does_not_look() {
         .collect();
     assert_eq!(names, ["csrf", "id", "db_password"]);
 }
+
+/// Autorize's match and replace: one identity's own, with its headers.
+#[test]
+fn an_identity_replaces_in_its_own_replays_and_stays_in_scope() {
+    let site = Site::start();
+    let shared = shared_for(&site);
+    shared.scope.lock().retain(|_| false);
+    let scope = format!("http://127.0.0.1:{}/public", site.port);
+    assert!(shared.scope.lock().add_url(&scope, true));
+    let who = |url: &str| {
+        parse_identities(&json!([
+            {"name": "plain", "cookies": "sid=admin-session"},
+            {
+                "name": "other",
+                "cookies": "sid=user-session",
+                "replace": [
+                    {"part": "url", "find": "^/public.*", "with": url},
+                    {"part": "header", "find": "sid=user", "with": "sid=changed"},
+                ],
+            },
+        ]))
+        .unwrap()
+    };
+    let tested = |url: &str| {
+        set_identities(&shared, who(url)).unwrap();
+        let items = [entry(site.port, "GET", "/public?team=1", 1)];
+        test_items(&shared, &items, RunOptions::default());
+        current(&shared).rows.last().unwrap().clone()
+    };
+    let row = tested("/public?team=2");
+    let seen = site.seen();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].starts_with("GET /public?team=1 "), "{seen:?}");
+    assert!(seen[1].starts_with("GET /public?team=2 "), "{seen:?}");
+    assert!(seen[1].contains("Cookie: sid=changed-session"), "{seen:?}");
+    assert!(seen[2].starts_with("GET /public?team=1 "), "{seen:?}");
+    assert_ne!(row.cells[1].verdict, Verdict::Skipped);
+    // Out of scope, or no path: that cell alone is not sent.
+    for (url, why) in [("/admin", "out of scope"), ("no path", "not a path")] {
+        let before = site.seen().len();
+        let row = tested(url);
+        assert_eq!(site.seen().len(), before + 2, "{url}");
+        assert_eq!(row.cells[1].verdict, Verdict::Skipped);
+        assert!(row.cells[1].note.contains(why), "{}", row.cells[1].note);
+    }
+    let bad = json!([{"name": "a", "replace": [{"part": "url", "find": "("}]}]);
+    assert!(parse_identities(&bad).is_err());
+}

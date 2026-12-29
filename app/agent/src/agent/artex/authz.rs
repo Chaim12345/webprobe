@@ -36,7 +36,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({
                     "identities": {
                         "type": "array",
-                        "description": "{name, cookies: \"a=1; b=2\", headers: [{name, value} or \"Name: value\"], remove: [header names], login: \"raw request(s), '### https' before each over TLS\" or login_item: history id (sent as this identity before its first replay and again when its session is judged expired, whatever the method), keep_login: keep its credentials in the project (default false), login_env: environment variable holding the login, expired_if: response text meaning the session is over (default: status 401), rules: [{name, from: header|cookie|regex|json|field|fixed, expr: header/cookie/field name, regex with one group, JSON pointer, or for fixed the value itself, into: cookie|header|parameter|placeholder (fixed: the last two), field, format: \"Bearer {value}\"}], remove_params: [names of query, form and JSON parameters to take out], refused_if: what a refusal looks like for this identity, beside the one below}",
+                        "description": "{name, cookies: \"a=1; b=2\", headers: [{name, value} or \"Name: value\"], remove: [header names], login: \"raw request(s), '### https' before each over TLS\" or login_item: history id (sent as this identity before its first replay and again when its session is judged expired, whatever the method), keep_login: keep its credentials in the project (default false), login_env: environment variable holding the login, expired_if: response text meaning the session is over (default: status 401), rules: [{name, from: header|cookie|regex|json|field|fixed, expr: header/cookie/field name, regex with one group, JSON pointer, or for fixed the value itself, into: cookie|header|parameter|placeholder (fixed: the last two), field, format: \"Bearer {value}\"}], remove_params: [names of query, form and JSON parameters to take out], replace: [{part: url|header|body, find: regex (header: over each whole line, a line replaced by nothing goes), with: text, $1 for a group}], refused_if: what a refusal looks like for this identity, beside the one below}",
                         "items": {"type": "object"},
                     },
                     "refused_if": {"type": "string", "description": "an expression true of an answer that refuses access, as logger_rows takes them, e.g. status == 200 AND response.body contains \"access denied\"; empty takes it away. An answer it is true of is enforced, unless it is true of the original answer too."},
@@ -134,6 +134,7 @@ fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
                 "headers": i.headers.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
                 "remove": i.remove,
                 "remove_params": i.remove_params,
+                "replacements": i.replace.len(),
                 "refused_if": i.refused_if,
                 "login": !i.login.is_empty() || !i.login_env.is_empty(),
                 "rules": i.rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),

@@ -207,6 +207,15 @@ fn the_identity_editor_opens_the_login_and_adds_a_rule() {
     frame(&ctx, &mut app, Vec::new());
     let held = authz::current(&app.shared).identities.clone();
     assert_eq!(held[0].remove_params, ["role", "debug"]);
+
+    click(&ctx, &mut app, crate::authz_session_ui::ADD_REPLACEMENT);
+    click(&ctx, &mut app, "Regular expression");
+    frame(&ctx, &mut app, vec![egui::Event::Text("admin".into())]);
+    frame(&ctx, &mut app, vec![key(true), key(false)]);
+    frame(&ctx, &mut app, Vec::new());
+    let held = authz::current(&app.shared).identities.clone();
+    assert_eq!(held[0].replace.len(), 1);
+    assert_eq!(held[0].replace[0].find, "admin");
 }
 
 /// #1873: half a name or cookie is not used for traffic.

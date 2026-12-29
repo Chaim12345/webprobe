@@ -164,7 +164,8 @@ session and with none, and marks which ones are not enforced.
   leaves scripts, style sheets, fonts and pictures out. The matrix is exported as CSV and HTML
   (`api_client/src/authz/export.rs`). The user's own sign of a refusal is an expression over
   status, headers, body and length, for the whole matrix or one identity
-  (`api_client/src/authz/refusal.rs`), as Autorize's enforcement detectors.
+  (`api_client/src/authz/refusal.rs`), as Autorize's enforcement detectors. An identity has match and
+  replace rules of its own over URL, headers and body (`api_client/src/authz/replace.rs`).
 - **Evidence:** `the_matrix_marks_public_per_user_and_admin_only_pages`,
   `following_is_off_until_switched_on_and_takes_only_what_comes_after`,
   `an_answer_the_rule_is_true_of_is_a_refusal_whatever_its_status_and_length`,
@@ -172,9 +173,9 @@ session and with none, and marks which ones are not enforced.
   `the_refusal_rule_decides_the_verdict_and_is_kept_in_the_project`,
   `a_rule_alone_says_what_is_taken`, `a_headless_proxy_tests_what_it_sees_and_saves_the_rows`,
   `live_replay_is_switched_by_its_tool_and_keeps_to_the_origins`,
-  `a_csv_has_a_group_of_columns_for_each_identity_and_no_formula`.
-- **Missing:** match and replace rules for one identity's requests with regular expressions and in
-  headers (a placeholder is a plain text in the URL and body).
+  `a_csv_has_a_group_of_columns_for_each_identity_and_no_formula`,
+  `an_identity_replaces_in_its_own_replays_and_stays_in_scope`.
+- **Missing:** nothing known of what its store page describes.
 - **Not compared:** the BApp was not run on the same site.
 
 ### 7. Active Scan++: partly
