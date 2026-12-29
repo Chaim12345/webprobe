@@ -1,6 +1,6 @@
 name: Packages
 
-# #1774: what users download. A tag vX.Y.Z builds the three packages, tries each
+# #1774: what users download. A tag vX.Y.Z builds the packages, tries each
 # on a machine that never had a build on it, and puts them in a draft release;
 # publishing the draft is the owner's step.
 # A pull request runs it only when it changes how the packages are made.
@@ -93,6 +93,29 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Not in the Windows build: its machine has no NSIS.
+  windows-setup:
+    name: installer (windows)
+    needs: build
+    if: "!cancelled()"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-windows
+          path: zip
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends nsis unzip
+      - run: bash packaging/windows-setup.sh zip/webprobe-*.zip dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows-setup
+          path: dist/*
+          if-no-files-found: error
+
   try-linux:
     name: try (${{ matrix.image }})
     needs: build
@@ -102,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
+        image: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
     container: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@v4
@@ -136,7 +159,7 @@ jobs:
 
   try-others:
     name: try (${{ matrix.name }})
-    needs: build
+    needs: [build, windows-setup]
     if: "!cancelled()"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -146,6 +169,7 @@ jobs:
         include:
           # The hosted Windows machine has no OpenGL for the window.
           - { name: windows, os: windows-latest, window: --no-window }
+          - { name: windows-setup, os: windows-latest, window: --no-window }
           - { name: macos, os: macos-15-intel, window: "" }
     steps:
       - uses: actions/checkout@v4
@@ -153,19 +177,21 @@ jobs:
         with:
           name: package-${{ matrix.name }}
           path: dist
-      - name: Unpack
+      - name: Install or unpack
         run: |
           mkdir unpacked
-          case "$RUNNER_OS" in
-            Windows)
+          case "${{ matrix.name }}" in
+            windows-setup)
+              (cd dist && sha256sum -c ./*.sha256)
+              pwsh -File packaging/try-windows-setup.ps1 install
+              echo "PROGRAMS=$LOCALAPPDATA/Programs/WebProbe" >> "$GITHUB_ENV" ;;
+            windows)
               7z x -ounpacked dist/*.zip
               echo "PROGRAMS=$(echo unpacked/webprobe-*)" >> "$GITHUB_ENV" ;;
-            macOS)
-              (cd dist && shasum -a 256 -c ./*.sha256)
-              ditto -x -k dist/*.zip unpacked
-              codesign --verify --deep --strict unpacked/*/WebProbe.app
-              lipo unpacked/*/WebProbe.app/Contents/MacOS/webprobe -verify_arch x86_64 arm64
-              echo "PROGRAMS=$(echo unpacked/webprobe-*/WebProbe.app/Contents/MacOS)" >> "$GITHUB_ENV" ;;
+            macos)
+              bash packaging/install-dmg.sh dist unpacked
+              lipo unpacked/WebProbe.app/Contents/MacOS/webprobe -verify_arch x86_64 arm64
+              echo "PROGRAMS=unpacked/WebProbe.app/Contents/MacOS" >> "$GITHUB_ENV" ;;
           esac
       - name: Use it
         run: WINDOW_PNG=$PWD/window.png bash packaging/try.sh "$PROGRAMS" ${{ matrix.window }}
@@ -174,9 +200,36 @@ jobs:
         with:
           name: window-macos
           path: window.png
+      - name: Uninstall
+        if: matrix.name == 'windows-setup'
+        run: pwsh -File packaging/try-windows-setup.ps1 uninstall
+
+  # Apart from the others, so that a release does not wait for it: GitHub often
+  # has no Arm machine free and then cancels the job without a verdict.
+  try-apple-silicon:
+    name: try (macos, apple silicon)
+    needs: build
+    if: "!cancelled()"
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-macos
+          path: dist
+      - run: |
+          [ "$(uname -m)" = arm64 ]
+          bash packaging/install-dmg.sh dist unpacked
+      - run: WINDOW_PNG=$PWD/window.png bash packaging/try.sh unpacked/WebProbe.app/Contents/MacOS
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: window-apple-silicon
+          path: window.png
 
   draft-release:
-    needs: [build, try-linux, try-others]
+    needs: [build, windows-setup, try-linux, try-others]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:

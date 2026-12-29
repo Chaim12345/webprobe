@@ -207,7 +207,8 @@ fn a_new_tab_is_set_up_before_it_runs() {
 
 /// "Open link in new tab": the browser has asked for the document before
 /// the tab could be set up. It is not asked for again (a link may work only
-/// once); the page is listed as one that was missed.
+/// once); the page is listed as one that was missed. So is a page that was
+/// open when DOM Invader was switched on.
 #[test]
 fn a_tab_that_opens_on_an_address_is_not_sent_there_again() {
     let mut bench = Bench::new();
@@ -223,9 +224,22 @@ fn a_tab_that_opens_on_an_address_is_not_sent_there_again() {
         "{methods:?}"
     );
     let all = results(&bench.shared);
-    assert_eq!(all.visits.len(), 1, "only the one in scope is listed");
-    assert_eq!(all.visits[0].url, "http://in.test/reset?token=1#x");
-    assert!(all.visits[0].missed && all.visits[0].findings.is_empty());
+    let listed: Vec<&str> = all.visits.iter().map(|v| v.url.as_str()).collect();
+    assert_eq!(
+        listed,
+        [
+            "http://in.test/reset?token=1#x",
+            "http://in.test/open-before"
+        ],
+        "only those in scope"
+    );
+    assert!(all.visits.iter().all(|v| v.missed && v.findings.is_empty()));
+    // What such a page sends by itself is counted on its own row.
+    let call = json!({"name": bench.driver.names().binding.clone(), "payload": "x",
+        "executionContextId": 1});
+    bench.event(Some("V"), "Runtime.bindingCalled", call);
+    let all = results(&bench.shared);
+    assert_eq!((all.visits.len(), all.visits[1].forged), (2, 1));
 }
 
 #[test]
@@ -632,6 +646,165 @@ fn a_gadget_run_is_for_one_load_of_the_page() {
     bench.driver.look_for_gadgets(visit);
     assert!(bench.sent().is_empty());
     assert!(resend_notice(&bench.shared).contains("no longer"));
+}
+
+/// An empty frame has no request to hold. It is the document's that holds
+/// it: watched when that one was checked, and only while the script in it
+/// is of the holder's own site.
+#[test]
+fn an_empty_frame_is_its_holders_document() {
+    let page = "http://in.test/page";
+    // An empty frame "B" in the tab's frame, with a script context of `from`.
+    let frame = |bench: &mut Bench, url: &str, from: &str| {
+        let inner = json!({"id": "B", "parentId": "F", "url": url});
+        bench.event(Some("S"), "Page.frameNavigated", json!({"frame": inner}));
+        bench.context += 1;
+        let context = json!({"id": bench.context, "origin": from,
+            "auxData": {"frameId": "B", "isDefault": true}});
+        let created = json!({"context": context});
+        bench.event(Some("S"), "Runtime.executionContextCreated", created);
+    };
+    let taken = |bench: &Bench| {
+        let visit = bench.visit();
+        (visit.findings.len(), visit.not_taken)
+    };
+
+    let mut bench = Bench::new();
+    bench.load(page);
+    for (at, url) in ["about:blank", "about:srcdoc"].into_iter().enumerate() {
+        frame(&mut bench, url, "http://in.test");
+        bench.script_reports(&message("sink", "eval", &format!("canary77 {at}"), url));
+        assert_eq!(taken(&bench), (at + 1, 0));
+        assert_eq!(bench.visit().findings[at].frame_url, url);
+    }
+    // It cannot say that it is another document.
+    bench.script_reports(&message(
+        "sink",
+        "eval",
+        "canary77 x",
+        "http://in.test/other",
+    ));
+    assert_eq!(taken(&bench), (2, 1));
+    // Another site filled the frame.
+    frame(&mut bench, "about:blank", "http://other.test");
+    bench.script_reports(&message("sink", "eval", "canary77 y", "about:blank"));
+    assert_eq!(taken(&bench), (2, 2));
+    // The holder left the scope.
+    frame(&mut bench, "about:blank", "http://in.test");
+    bench.shared.scope.lock().add_url(page, false);
+    bench.script_reports(&message("sink", "eval", "canary77 z", "about:blank"));
+    assert_eq!(taken(&bench), (2, 3));
+
+    // The holder was not checked: neither is the frame.
+    let mut bench = Bench::new();
+    bench.commit(page);
+    frame(&mut bench, "about:blank", "http://in.test");
+    bench.script_reports(&message("sink", "eval", "canary77", "about:blank"));
+    assert_eq!(taken(&bench), (0, 1));
+}
+
+/// The Back button: the browser shows a document it kept alive. It makes
+/// the document's script context anew, the page reports, and only then
+/// does the browser say which document the frame shows.
+#[test]
+fn a_document_that_comes_back_is_still_its_checked_self() {
+    let first = "http://in.test/first";
+    let second = "http://in.test/second";
+    // The frame shows `url`, as load `loader`, in a new context.
+    let show = |bench: &mut Bench, url: &str, loader: &str| {
+        bench.request(url);
+        let frame = json!({"id": "F", "url": url, "loaderId": loader});
+        bench.event(Some("S"), "Page.frameNavigated", json!({"frame": frame}));
+        bench.context += 1;
+        let context = json!({"id": bench.context, "origin": "http://in.test",
+            "auxData": {"frameId": "F", "isDefault": true}});
+        bench.event(
+            Some("S"),
+            "Runtime.executionContextCreated",
+            json!({"context": context}),
+        );
+    };
+    let context_again = |bench: &mut Bench, id: i64| {
+        bench.event(Some("S"), "Runtime.executionContextsCleared", json!({}));
+        let context = json!({"id": id, "origin": "http://in.test",
+            "auxData": {"frameId": "F", "isDefault": true}});
+        bench.event(
+            Some("S"),
+            "Runtime.executionContextCreated",
+            json!({"context": context}),
+        );
+        bench.context = id;
+    };
+    let rows = |bench: &Bench| -> Vec<(String, usize, u64)> {
+        (results(&bench.shared).visits.iter())
+            .map(|v| (v.url.clone(), v.findings.len(), v.not_taken))
+            .collect()
+    };
+
+    let mut bench = Bench::new();
+    show(&mut bench, first, "L1");
+    let kept = bench.context;
+    bench.script_reports(&message("sink", "eval", "canary77 a", first));
+    show(&mut bench, second, "L2");
+    bench.script_reports(&message("sink", "eval", "canary77 b", second));
+    // Back: the context of the first document again, a report, and then
+    // the browser names the first load.
+    context_again(&mut bench, kept);
+    bench.script_reports(&message("sink", "eval", "canary77 c", first));
+    assert_eq!(rows(&bench).len(), 2, "held until the document is named");
+    bench.sent();
+    let frame = json!({"id": "F", "url": first, "loaderId": "L1"});
+    bench.event(Some("S"), "Page.frameNavigated", json!({"frame": frame}));
+    let all = rows(&bench);
+    assert_eq!(
+        all[2],
+        (first.to_string(), 1, 0),
+        "on a row of its own: {all:?}"
+    );
+    assert_eq!(
+        (all[1].1, all[1].2),
+        (1, 0),
+        "not on the row of the page before"
+    );
+    // The reporting function is taken off the window that came back.
+    let sent = bench.sent();
+    assert_eq!(sent[0]["method"], "Runtime.evaluate");
+    assert_eq!(sent[0]["params"]["contextId"], kept);
+    assert!(
+        sent[0]["params"]["expression"]
+            .as_str()
+            .unwrap()
+            .starts_with("delete window[\"wp")
+    );
+    bench.script_reports(&message("sink", "eval", "canary77 d", first));
+    assert_eq!(rows(&bench)[2].1, 2);
+
+    // A context that is ahead of a document the driver never saw is not
+    // believed: the load has another name.
+    let mut bench = Bench::new();
+    show(&mut bench, first, "L1");
+    context_again(&mut bench, 7);
+    bench.script_reports(&message("sink", "eval", "canary77 e", second));
+    let frame = json!({"id": "F", "url": second, "loaderId": "L9"});
+    bench.event(Some("S"), "Page.frameNavigated", json!({"frame": frame}));
+    bench.script_reports(&message("sink", "eval", "canary77 f", second));
+    let all = rows(&bench);
+    assert_eq!(all.iter().map(|row| row.1).sum::<usize>(), 0, "{all:?}");
+
+    // A document that was not checked is not checked when it comes back.
+    let mut bench = Bench::new();
+    let frame = json!({"id": "F", "url": first, "loaderId": "L1"});
+    bench.event(
+        Some("S"),
+        "Page.frameNavigated",
+        json!({"frame": frame.clone()}),
+    );
+    show(&mut bench, second, "L2");
+    context_again(&mut bench, 9);
+    bench.event(Some("S"), "Page.frameNavigated", json!({"frame": frame}));
+    bench.script_reports(&message("sink", "eval", "canary77 g", first));
+    let all = rows(&bench);
+    assert_eq!(all.iter().map(|row| row.1).sum::<usize>(), 0, "{all:?}");
 }
 
 #[test]

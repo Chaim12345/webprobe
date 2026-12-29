@@ -42,15 +42,16 @@ active.json-markup-xss|per insertion point
 active.ssrf-in-band|per insertion point
 active.xxe-in-value|per insertion point
 active.xml-entity-expansion-in-value|per insertion point
-active.xss-stored|per insertion point
 active.link-manipulation-stored|per insertion point
 active.css-injection-stored|per insertion point
 active.client-side-hpp-stored|per insertion point
 active.form-action-hijacking-stored|per insertion point
 active.open-redirection-stored|per insertion point
+active.xss-stored|per insertion point
 active.sql-injection-second-order|per insertion point
 active.suspicious-input-transformation-stored|per insertion point
 active.static-js-stored|per insertion point
+active.server-side-template-injection-stored|per insertion point
 active.dom-xss|per request / host
 active.dom-javascript-injection|per request / host
 active.dom-open-redirection|per request / host

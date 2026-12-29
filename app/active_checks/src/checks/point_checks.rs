@@ -605,16 +605,32 @@ type RsaKeys = Vec<(Vec<u8>, Vec<u8>)>;
 /// Most responses of a host read for keys at once: its newest ones.
 const KEY_RESPONSES: usize = 5000;
 
-/// The keys found in one host's traffic, and how far it has been read.
+/// Most `Set-Cookie` lines with a JWT that are kept for one host.
+const TOKEN_COOKIES: usize = 200;
+
+/// An answer that gave a cookie a JWT.
+#[derive(Clone)]
+pub(super) struct TokenCookie {
+    /// The value of its `Set-Cookie` header.
+    pub line: String,
+    pub request: Vec<u8>,
+    /// The answer without its body.
+    pub response_head: Vec<u8>,
+}
+
+/// The keys and the cookies with a JWT found in one host's traffic, and how
+/// far it has been read.
 #[derive(Default)]
-struct SeenKeys {
+struct SeenTokens {
     history: Cursor,
     crawl: Cursor,
     /// The last one found is last.
     keys: RsaKeys,
+    /// The last one found is last.
+    cookies: Vec<TokenCookie>,
 }
 
-impl SeenKeys {
+impl SeenTokens {
     /// Read what the host answered since the last call.
     fn catch_up(&mut self, cx: &ScanCtx) {
         // Proxied rows, and the crawl's own items; not the scan's requests
@@ -625,9 +641,13 @@ impl SeenKeys {
         ] {
             let ids = ids_after(store, at, &cx.entry.host, cx.entry.port);
             for id in &ids[ids.len().saturating_sub(KEY_RESPONSES)..] {
-                let Some(resp) = store.entry(*id).and_then(|e| e.resp_raw.clone()) else {
+                let Some(row) = store.entry(*id) else {
                     continue;
                 };
+                let Some(resp) = row.resp_raw.clone() else {
+                    continue;
+                };
+                note_cookies(&mut self.cookies, &row.req_raw, &resp);
                 for key in keys_in_body(status_body(&resp).1) {
                     if !self.keys.contains(&key) {
                         self.keys.push(key);
@@ -635,6 +655,26 @@ impl SeenKeys {
                 }
             }
         }
+    }
+}
+
+/// Keep the cookies that an answer gives a JWT.
+fn note_cookies(cookies: &mut Vec<TokenCookie>, request: &[u8], resp: &[u8]) {
+    let answer = util::parse_http(resp);
+    for (name, line) in &answer.headers {
+        if !name.eq_ignore_ascii_case("Set-Cookie") || find_jwt(line).is_none() {
+            continue;
+        }
+        // A cookie that is set again with every answer is kept once.
+        cookies.retain(|c| c.line != *line);
+        if cookies.len() >= TOKEN_COOKIES {
+            cookies.remove(0);
+        }
+        cookies.push(TokenCookie {
+            line: line.clone(),
+            request: request.to_vec(),
+            response_head: resp[..answer.head_len.min(resp.len())].to_vec(),
+        });
     }
 }
 
@@ -651,14 +691,46 @@ fn ids_after(store: &ProxyHistory, at: &mut Cursor, host: &str, port: u16) -> Ve
 }
 
 crate::net::tool_slot!(
-    /// [`SeenKeys`] by host and port: every token of a host asks for them.
-    KeysByHost(webprobe_support::sync::Mutex<
+    /// [`SeenTokens`] by host and port: every token of a host asks for them.
+    TokensByHost(webprobe_support::sync::Mutex<
         std::collections::HashMap<
             (String, u16),
-            std::sync::Arc<webprobe_support::sync::Mutex<SeenKeys>>,
+            std::sync::Arc<webprobe_support::sync::Mutex<SeenTokens>>,
         >,
     >)
 );
+
+/// What the scanned host's traffic says so far.
+fn with_seen_tokens<T>(cx: &ScanCtx, read: impl FnOnce(&SeenTokens) -> T) -> T {
+    let by_host: TokensByHost = cx.shared.tool_state.get_or_insert();
+    let seen = (by_host.lock())
+        .entry((cx.entry.host.clone(), cx.entry.port))
+        .or_default()
+        .clone();
+    let mut seen = seen.lock();
+    seen.catch_up(cx);
+    read(&seen)
+}
+
+/// The answer in the host's traffic that set the cookie `name` to `token`.
+/// When none did, the last one that gave the cookie a JWT: a login makes a
+/// new token each time, and sets it the same way.
+pub(super) fn token_cookie_set_earlier(
+    cx: &ScanCtx,
+    name: &str,
+    token: &str,
+) -> Option<TokenCookie> {
+    with_seen_tokens(cx, |seen| {
+        let mut named = seen.cookies.iter().rev().filter_map(|c| {
+            let (n, rest) = c.line.split_once('=')?;
+            let value = rest.split(';').next().unwrap_or("").trim();
+            (n.trim() == name).then_some((c, value == token))
+        });
+        let newest = named.next()?;
+        let exact = std::iter::once(newest).chain(named).find(|(_, same)| *same);
+        Some(exact.unwrap_or(newest).0.clone())
+    })
+}
 
 /// The keys of a JWK Set, or of tokens with a "jwk" header, in a body.
 fn keys_in_body(body: &[u8]) -> RsaKeys {
@@ -729,14 +801,9 @@ fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> RsaKeys 
         }
     };
     add(host_keys);
-    let by_host: KeysByHost = cx.shared.tool_state.get_or_insert();
-    let seen = (by_host.lock())
-        .entry((cx.entry.host.clone(), cx.entry.port))
-        .or_default()
-        .clone();
-    let mut seen = seen.lock();
-    seen.catch_up(cx);
-    add(seen.keys.iter().rev().cloned().collect());
+    add(with_seen_tokens(cx, |seen| {
+        seen.keys.iter().rev().cloned().collect()
+    }));
     keys.truncate(8);
     keys
 }
