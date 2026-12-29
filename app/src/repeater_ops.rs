@@ -3239,7 +3239,7 @@ fn held_cells(shared: &net::Shared, i: &net::InterceptItem, listener: u16) -> Ve
     };
     let tick = |on: bool| {
         if on {
-            "\u{2713}".to_string()
+            crate::theme::icon::CHECK.to_string()
         } else {
             String::new()
         }
@@ -3532,7 +3532,7 @@ fn ws_table(
                 ink
             };
             let edited = if shared.ws.edited.lock().contains(&e.id) {
-                "\u{2713}"
+                crate::theme::icon::CHECK
             } else {
                 ""
             };
@@ -4301,8 +4301,8 @@ mod tests {
         assert_eq!(cell("URL"), "https://a.test/page.php?x=1");
         assert_eq!(cell("Status code"), "404");
         assert_eq!(cell("Length"), resp.len().to_string());
-        assert_eq!(cell("TLS"), "\u{2713}");
-        assert_eq!(cell("Params"), "\u{2713}");
+        assert_eq!(cell("TLS"), crate::theme::icon::CHECK);
+        assert_eq!(cell("Params"), crate::theme::icon::CHECK);
         assert_eq!(cell("MIME type"), "HTML");
         assert_eq!(cell("Extension"), "php");
         assert_eq!(cell("Title"), "Hi");
