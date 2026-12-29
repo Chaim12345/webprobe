@@ -1875,7 +1875,7 @@ pub fn dispatch(
                 let rules = shared.ws.rules.lock().rules().to_vec();
                 p.insert(
                     "ws_match_replace_rules".into(),
-                    serde_json::to_value(rules).unwrap_or_else(|_| json!([])),
+                    crate::burp_config::ws_rules_to_options(&rules),
                 );
             }
             let left_out = crate::burp_config::add_tls_pass_through_options(
@@ -3992,7 +3992,9 @@ mod tests {
             {"enabled": true, "rule_type": "client_to_server", "string_match": "ping", "string_replace": "pong", "is_simple_match": true, "comment": "c"},
             {"enabled": true, "rule_type": "both_ways", "string_match": "a", "string_replace": "b", "is_simple_match": true},
             {"enabled": "yes"},
-            {"enabled": true, "rule_type": "both", "string_match": "a(", "string_replace": "b", "is_simple_match": false}
+            {"enabled": true, "rule_type": "both", "string_match": "a(", "string_replace": "b", "is_simple_match": false},
+            {"enabled": true, "rule_type": "both_directions", "string_match": "a.c", "string_replace": "b", "category": "regex"},
+            {"enabled": true, "rule_type": "client_to_server", "string_match": "a", "string_replace": "b", "category": "glob"}
         ]}})
         .to_string();
         dispatch(
@@ -4003,9 +4005,12 @@ mod tests {
         )
         .unwrap();
         let rules = shared.ws.rules.lock().rules().to_vec();
-        assert_eq!(rules.len(), 2);
+        assert_eq!(rules.len(), 3);
         assert_eq!(rules[0].string_replace, "pong");
         assert_eq!(rules[1].rule_type, "both");
+        // #2368: the words of current Burp versions.
+        assert_eq!(rules[2].rule_type, "both");
+        assert!(rules[0].is_simple_match && !rules[2].is_simple_match);
         let again = export(&shared);
         assert_eq!(
             again["proxy"]["ws_match_replace_rules"][0]["string_match"],
@@ -4015,12 +4020,18 @@ mod tests {
             again["proxy"]["ws_match_replace_rules"][0]["rule_type"],
             "client_to_server"
         );
+        assert_eq!(
+            again["proxy"]["ws_match_replace_rules"][2],
+            json!({"category": "regex", "comment": "", "enabled": true,
+                "rule_type": "both_directions", "string_match": "a.c", "string_replace": "b"})
+        );
         let log = shared.events.lock().join("\n");
+        assert!(log.contains("rule 6 has category \"glob\""), "{log}");
         assert!(
             log.contains("rule 2 has unknown type \"both_ways\"")
                 && log.contains("rule 3 is not a rule")
                 && log.contains("rule 4 has an invalid regex")
-                && log.contains("2 WebSocket match and replace rule(s)"),
+                && log.contains("3 WebSocket match and replace rule(s)"),
             "{log}"
         );
     }

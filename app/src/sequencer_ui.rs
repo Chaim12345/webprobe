@@ -86,18 +86,32 @@ fn read_tokens(path: &str) -> std::io::Result<String> {
 }
 
 fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
+    if app.sequencer.samples.is_empty() {
+        app.sequencer.ignored = 0;
+    }
     if app.sequencer.ignore_abnormal
-        && let Some(first) = app.sequencer.samples.first()
+        && let Some(usual) = usual_length(&app.sequencer.samples)
     {
-        let deviation = sample.len().abs_diff(first.len());
         let allowed = webprobe_core::tool_settings::get(&app.shared).max_length_deviation;
-        if deviation > allowed {
-            app.sequencer.status =
-                format!("ignored token with length deviation {deviation} (> {allowed})");
+        if sample.len().abs_diff(usual) > allowed {
+            app.sequencer.ignored += 1;
+            app.sequencer.status = webprobe_core::util::plurals(format!(
+                "Ignored {} token(s): more than {allowed} characters longer or shorter than the usual {usual}",
+                app.sequencer.ignored
+            ));
             return;
         }
     }
     app.sequencer.samples.push(sample);
+}
+
+/// The length tokens have: the middle one of the last ten accepted, so that
+/// an odd token among them does not count (#2369). `None` for the first ten,
+/// which are accepted as they come.
+fn usual_length(samples: &[Vec<u8>]) -> Option<usize> {
+    let mut lengths = samples.last_chunk::<10>()?.each_ref().map(Vec::len);
+    lengths.sort_unstable();
+    Some(lengths[lengths.len() / 2])
 }
 
 /// Cookie names set by a response (Sequencer's "Cookie:" token locations).
@@ -183,7 +197,12 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
     if let Some(outcome) = &app.sequencer.live_outcome
         && let Some(msg) = outcome.lock().take()
     {
-        app.sequencer.status = msg;
+        app.sequencer.status = match app.sequencer.ignored {
+            0 => msg,
+            n => webprobe_core::util::plurals(format!(
+                "{msg}; {n} token(s) ignored for their length"
+            )),
+        };
     }
     let live_running = app
         .sequencer
@@ -825,6 +844,7 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
     app.sequencer.live_counts = Some(counts.clone());
     app.sequencer.live_outcome = Some(outcome.clone());
     app.sequencer.samples.clear();
+    app.sequencer.ignored = 0;
     app.sequencer.captured.clear();
     app.sequencer.samples_live = true;
     // A run of the tokens that were just cleared.
@@ -1255,11 +1275,21 @@ mod seq_tests {
             },
         );
         app.sequencer.ignore_abnormal = true;
-        app.sequencer.samples.clear();
-        for token in ["abcd", "abcde", "abcdef"] {
-            add_sequencer_sample(&mut app, token.as_bytes().to_vec());
+        // The first token is an odd one, and so is one of those after it.
+        for odd in [400, 1] {
+            app.sequencer.samples.clear();
+            add_sequencer_sample(&mut app, vec![b'x'; odd]);
+            for length in [4, 5, 4, 4, 5, 4, 5, 4, 4] {
+                add_sequencer_sample(&mut app, vec![b'a'; length]);
+            }
+            assert_eq!(app.sequencer.samples.len(), 10, "none is judged yet");
+            for length in [4, 6, 5, 400, 4] {
+                add_sequencer_sample(&mut app, vec![b'a'; length]);
+            }
+            assert_eq!(app.sequencer.samples.len(), 13);
+            assert_eq!(app.sequencer.ignored, 2);
+            assert!(app.sequencer.status.starts_with("Ignored 2 tokens"));
         }
-        assert_eq!(app.sequencer.samples.len(), 2);
     }
 
     /// #1883: the field is found whatever the order of its attributes.

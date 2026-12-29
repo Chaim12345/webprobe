@@ -3,7 +3,8 @@
 //! The scope names and order come from the Burp Suite reference tree; the rule
 //! defaults are verified in live build 52685 `burp.Zmo7.<init>` (`0007`–`0016`).
 //! Matching is literal byte matching
-//! unless the rule is marked as a regular expression. Literal replacements
+//! unless the rule is marked as a regular expression, and ignores the case of
+//! ASCII letters either way. Literal replacements
 //! operate directly on bytes, so non-UTF-8 bodies and other binary data are
 //! preserved outside the replaced spans.
 
@@ -16,9 +17,27 @@ use webprobe_support::util::java_replacement;
 /// A rule's regex as Burp's Java engine reads it against an ISO-8859-1
 /// view of the message: `.` and classes work on bytes, so binary bodies
 /// match (`(?-u)`); a non-ASCII literal in the pattern still matches its
-/// UTF-8 bytes.
+/// UTF-8 bytes. Case does not count and `.` matches a line end too, unless
+/// the pattern says `(?-i)` or `(?-s)`.
 fn compile(pattern: &str) -> Option<Regex> {
-    RegexBuilder::new(pattern).unicode(false).build().ok()
+    RegexBuilder::new(pattern)
+        .unicode(false)
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
+        .build()
+        .ok()
+}
+
+/// What finds the matches of `rule`. `None` without a match text, or with an
+/// expression that is not valid.
+fn finder(rule: &MrRule) -> Option<Regex> {
+    if rule.match_.is_empty() {
+        None
+    } else if rule.is_regex {
+        compile(&rule.match_)
+    } else {
+        compile(&regex::escape(&rule.match_))
+    }
 }
 
 /// The part of an HTTP message a rule edits.
@@ -253,7 +272,7 @@ impl MrRule {
 
     /// Empty patterns are valid. Invalid regexes are rejected.
     pub fn pattern_is_valid(&self) -> bool {
-        !self.is_regex || self.match_.is_empty() || compile(&self.match_).is_some()
+        self.match_.is_empty() || finder(self).is_some()
     }
 }
 
@@ -274,7 +293,7 @@ pub fn apply_rules(bytes: &[u8], rules: &[MrRule]) -> Vec<u8> {
     apply_with(bytes, rules.iter().map(|r| (r, None)), None, None)
 }
 
-/// A rule list with each regex compiled once, when the list is edited.
+/// A rule list with each match compiled once, when the list is edited.
 /// [`apply`](Self::apply) never compiles during a message.
 #[derive(Clone, Default)]
 pub struct CompiledMrRules {
@@ -286,11 +305,7 @@ impl CompiledMrRules {
     pub fn new(rules: Vec<MrRule>) -> Self {
         let regexes = rules
             .iter()
-            .map(|r| {
-                (r.enabled && r.is_regex && !r.match_.is_empty())
-                    .then(|| compile(&r.match_))
-                    .flatten()
-            })
+            .map(|r| r.enabled.then(|| finder(r)).flatten())
             .collect();
         Self { rules, regexes }
     }
@@ -468,21 +483,24 @@ struct Edit {
     replacement: Vec<u8>,
 }
 
-enum MatchEngine<'a> {
-    Literal(&'a [u8]),
+/// Finds a rule's matches. Only an expression has groups to put into the
+/// replacement.
+enum MatchEngine {
+    Literal(Regex),
     Regex(Regex),
 }
 
-impl<'a> MatchEngine<'a> {
-    fn new(rule: &'a MrRule) -> Option<Self> {
-        if rule.match_.is_empty() {
-            return None;
-        }
-        if rule.is_regex {
-            compile(&rule.match_).map(MatchEngine::Regex)
+impl MatchEngine {
+    fn new(rule: &MrRule, precompiled: Option<&Regex>) -> Option<Self> {
+        let finder = match precompiled {
+            Some(ready) => ready.clone(),
+            None => finder(rule)?,
+        };
+        Some(if rule.is_regex {
+            MatchEngine::Regex(finder)
         } else {
-            Some(MatchEngine::Literal(rule.match_.as_bytes()))
-        }
+            MatchEngine::Literal(finder)
+        })
     }
 }
 
@@ -511,10 +529,7 @@ fn apply_rule_with(
     if rule.adds_header() {
         return Some(add_header(bytes, &parts, replacement.whole()?));
     }
-    let engine = match precompiled {
-        Some(re) => MatchEngine::Regex(re.clone()),
-        None => MatchEngine::new(rule)?,
-    };
+    let engine = MatchEngine::new(rule, precompiled)?;
 
     let out = match rule.scope {
         MrScope::RequestFirstLine => {
@@ -545,20 +560,19 @@ fn apply_rule_with(
 
 fn replace_target(
     target: &[u8],
-    engine: &MatchEngine<'_>,
+    engine: &MatchEngine,
     replacement: &Replacement<'_>,
 ) -> Option<Vec<u8>> {
     let groups = |run: &[u8], regex: &Regex| {
         java_replacement(&String::from_utf8_lossy(run), regex.captures_len())
     };
     let replaced = match (engine, replacement.made) {
-        (MatchEngine::Literal(needle), None) => {
-            return replace_literal_all(target, needle, replacement.text);
-        }
-        (MatchEngine::Literal(needle), Some(_)) => {
+        (MatchEngine::Literal(text), _) => {
             // Made once, and only for a message the rule matches.
-            find_subslice(target, needle)?;
-            return replace_literal_all(target, needle, replacement.whole()?);
+            if !text.is_match(target) {
+                return None;
+            }
+            text.replace_all(target, regex::bytes::NoExpand(replacement.whole()?))
         }
         (MatchEngine::Regex(regex), None) => {
             regex.replace_all(target, groups(replacement.text, regex).as_bytes())
@@ -585,42 +599,10 @@ fn replace_target(
     }
 }
 
-fn replace_literal_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Option<Vec<u8>> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
-
-    let mut out: Option<Vec<u8>> = None;
-    let mut last = 0;
-    let mut search = 0;
-
-    while search + needle.len() <= haystack.len() {
-        let Some(relative) = find_subslice(&haystack[search..], needle) else {
-            break;
-        };
-        let at = search + relative;
-        let out = out.get_or_insert_with(|| {
-            Vec::with_capacity(
-                haystack
-                    .len()
-                    .saturating_add(replacement.len().saturating_sub(needle.len())),
-            )
-        });
-        out.extend_from_slice(&haystack[last..at]);
-        out.extend_from_slice(replacement);
-        last = at + needle.len();
-        search = last;
-    }
-
-    let mut out = out?;
-    out.extend_from_slice(&haystack[last..]);
-    Some(out)
-}
-
 fn apply_header(
     bytes: &[u8],
     parts: &HttpParts,
-    engine: &MatchEngine<'_>,
+    engine: &MatchEngine,
     replacement: &Replacement<'_>,
 ) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len());
@@ -701,7 +683,7 @@ fn apply_params(
     bytes: &[u8],
     parts: &HttpParts,
     want_name: bool,
-    engine: &MatchEngine<'_>,
+    engine: &MatchEngine,
     replacement: &Replacement<'_>,
 ) -> Option<Vec<u8>> {
     if parts.is_response {
@@ -747,7 +729,7 @@ fn collect_param_edits(
     pairs: &[u8],
     base_offset: usize,
     want_name: bool,
-    engine: &MatchEngine<'_>,
+    engine: &MatchEngine,
     replacement: &Replacement<'_>,
     edits: &mut Vec<Edit>,
 ) {
@@ -1171,6 +1153,26 @@ mod tests {
             !rule(MrScope::ResponseBody, "(", "x", true).is_active(),
             "invalid regex is inactive"
         );
+    }
+
+    /// #2367: as in Burp, for literal text and for expressions.
+    #[test]
+    fn case_does_not_count_and_a_dot_goes_over_line_ends() {
+        let req = b"POST / HTTP/1.1\r\nuser-agent: x\r\n\r\n<a>\r\none\n</A>";
+        let header = |m: &str, regex| rule(MrScope::RequestHeader, m, "User-Agent: y", regex);
+        for r in [
+            header("User-Agent: X", false),
+            header("^User-Agent.*$", true),
+        ] {
+            let out = apply(req, std::slice::from_ref(&r));
+            assert!(out.contains("\r\nUser-Agent: y\r\n\r\n"), "{out}");
+            assert_eq!(CompiledMrRules::new(vec![r]).apply(req), out.as_bytes());
+        }
+        let body = |m: &str| apply(req, &[rule(MrScope::RequestBody, m, "-", true)]);
+        assert!(body("<a>.*</a>").ends_with("\r\n\r\n-"));
+        // The pattern can ask for the other reading.
+        assert!(body("(?-i)<A>").ends_with("\r\n\r\n<a>\r\none\n</A>"));
+        assert!(body("(?-s)<a>.*").ends_with("\r\n\r\n-\none\n</A>"));
     }
 
     #[test]

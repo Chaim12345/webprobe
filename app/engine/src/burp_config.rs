@@ -1758,7 +1758,26 @@ pub fn ws_rules_from_options(
     };
     let mut out = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        match serde_json::from_value::<webprobe_session::ws_rules::WsRule>(item.clone()) {
+        let mut item = item.clone();
+        // Current Burp versions have a category in place of `is_simple_match`,
+        // and another word for a rule of both directions (#2368).
+        match item.get("category").and_then(Value::as_str) {
+            Some(category @ ("literal" | "regex")) => {
+                item["is_simple_match"] = (category == "literal").into();
+            }
+            Some(other) => {
+                notes.push(format!(
+                    "WebSocket match and replace rule {} has category \"{other}\"; skipped",
+                    i + 1
+                ));
+                continue;
+            }
+            None => {}
+        }
+        if item.get("rule_type").and_then(Value::as_str) == Some("both_directions") {
+            item["rule_type"] = "both".into();
+        }
+        match serde_json::from_value::<webprobe_session::ws_rules::WsRule>(item) {
             Ok(rule) if rule.type_is_known() => {
                 if !rule.pattern_is_valid() {
                     notes.push(format!(
@@ -1780,6 +1799,24 @@ pub fn ws_rules_from_options(
         }
     }
     Some(out)
+}
+
+/// The rules as `proxy.ws_match_replace_rules` of a current Burp version.
+pub fn ws_rules_to_options(rules: &[webprobe_session::ws_rules::WsRule]) -> Value {
+    let rule = |r: &webprobe_session::ws_rules::WsRule| {
+        serde_json::json!({
+            "category": if r.is_simple_match { "literal" } else { "regex" },
+            "comment": r.comment,
+            "enabled": r.enabled,
+            "rule_type": match r.rule_type.as_str() {
+                "both" => "both_directions",
+                other => other,
+            },
+            "string_match": r.string_match,
+            "string_replace": r.string_replace,
+        })
+    };
+    rules.iter().map(rule).collect()
 }
 
 /// Three proxy switches WebProbe models, in Burp's key names (#633 row 2;

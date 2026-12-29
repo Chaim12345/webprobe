@@ -2836,6 +2836,29 @@ fn host_matching_exact_and_wildcard() {
     assert!(!host_matches("*.example.com", "a.b.example.com"));
 }
 
+/// #2361: the certificate goes wherever its rule says, as an upstream proxy.
+#[test]
+fn a_client_certificate_rule_has_the_wildcards_of_the_upstream_rules() {
+    let shared = Shared::new();
+    let presented = |pattern: &str, host: &str| {
+        *shared.egress.client_certs.lock() = vec![ClientCertRule {
+            host_pattern: pattern.into(),
+            ..Default::default()
+        }];
+        client_cert_rule_for(&shared, host).is_some()
+    };
+    for (pattern, host) in [
+        ("*", "example.com"),
+        ("*.example.com", "a.b.example.com"),
+        ("*.example.com", "API.example.com"),
+        ("api?.example.com", "api1.example.com"),
+    ] {
+        assert!(presented(pattern, host), "{pattern} {host}");
+    }
+    assert!(!presented("*.example.com", "example.org"));
+    assert!(!presented("api?.example.com", "api.example.com"));
+}
+
 /// Issue #506's open headless check: a scan sends its (up to ten)
 /// insertion points against one mTLS server at once, so the server has to
 /// hold several TLS connections concurrently. The check hung for 100 s
