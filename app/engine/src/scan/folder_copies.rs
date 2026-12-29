@@ -74,10 +74,24 @@ fn moved(e: &HistEntry, tail: &str, folder: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// What is known of one group of copies.
+#[derive(Default)]
+struct Known {
+    attacked: usize,
+    /// Whether the server gives the page under any folder, once it was asked.
+    anywhere: Option<bool>,
+}
+
+/// The groups of the batches planned so far.
+#[derive(Default)]
+pub(super) struct Seen(BTreeMap<Key, Known>);
+
 /// Mark as not attacked the copies beyond the first few of each page the
-/// server gives under any folder. `fetch` sends one request of an item.
+/// server gives under any folder, counted over all batches of `seen`. `fetch`
+/// sends one request of an item.
 pub(super) fn skip(
     planned: &mut [(HistEntry, bool)],
+    seen: &mut Seen,
     folder: &str,
     mut fetch: impl FnMut(&HistEntry, Vec<u8>) -> Option<Vec<u8>>,
 ) {
@@ -87,20 +101,28 @@ pub(super) fn skip(
             groups.entry(key).or_default().push(i);
         }
     }
-    for ((.., tail, _, body), mut members) in groups {
-        if members.len() <= COPIES_ATTACKED {
+    for (group, mut members) in groups {
+        let (.., tail, _, body) = &group;
+        let known = seen.0.entry(group.clone()).or_default();
+        if known.attacked + members.len() <= COPIES_ATTACKED {
+            known.attacked += members.len();
             continue;
         }
         // The shortest addresses are attacked.
         members.sort_by_key(|i| planned[*i].0.path.split('?').next().map_or(0, str::len));
-        let first = &planned[members[0]].0;
-        let anywhere = moved(first, &tail, folder)
-            .and_then(|raw| fetch(first, raw))
-            .and_then(|response| page(&response));
-        if anywhere.as_ref() != Some(&body) {
+        if known.anywhere.is_none() {
+            let first = &planned[members[0]].0;
+            known.anywhere = moved(first, tail, folder)
+                .and_then(|raw| fetch(first, raw))
+                .map(|response| page(&response).as_ref() == Some(body));
+        }
+        if known.anywhere != Some(true) {
             continue;
         }
-        for i in &members[COPIES_ATTACKED..] {
+        let room = COPIES_ATTACKED.saturating_sub(known.attacked);
+        let room = room.min(members.len());
+        known.attacked += room;
+        for i in &members[room..] {
             planned[*i].1 = false;
         }
     }
@@ -149,7 +171,7 @@ mod tests {
         planned.push(item("/a/io/?user=1", &shell));
         planned.push(item("/c/io/?t=5", &"<p>a page of its own</p>".repeat(20)));
         let mut asked = Vec::new();
-        skip(&mut planned, "nowhere", |_, raw| {
+        skip(&mut planned, &mut Seen::default(), "nowhere", |_, raw| {
             asked.push(String::from_utf8(raw).unwrap());
             Some(answer(&shell))
         });
@@ -177,8 +199,33 @@ mod tests {
             .map(|team| item(&format!("/{team}/search?q=1"), &empty))
             .collect();
         for reply in [None, Some(answer(&"<p>no such team</p>".repeat(20)))] {
-            skip(&mut planned, "nowhere", |_, _| reply.clone());
+            skip(&mut planned, &mut Seen::default(), "nowhere", |_, _| {
+                reply.clone()
+            });
             assert_eq!(attacked(&planned).len(), 4);
         }
+    }
+
+    /// Copies are counted over the batches of a scan, and the server is asked
+    /// about its folders once.
+    #[test]
+    fn a_later_batch_adds_to_the_copies_of_an_earlier_one() {
+        let body = "<p>start page</p>".repeat(30);
+        let batch = |paths: &[&str]| -> Vec<(HistEntry, bool)> {
+            paths.iter().map(|p| item(p, &body)).collect()
+        };
+        let (mut seen, mut asked) = (Seen::default(), 0);
+        let mut plan = |paths: &[&str]| {
+            let mut planned = batch(paths);
+            skip(&mut planned, &mut seen, "nowhere", |_, _| {
+                asked += 1;
+                Some(answer(&body))
+            });
+            attacked(&planned).len()
+        };
+        assert_eq!(plan(&["/a/list?id=1", "/b/list?id=1"]), 2);
+        assert_eq!(plan(&["/c/list?id=1", "/d/list?id=1"]), 1);
+        assert_eq!(plan(&["/e/list?id=1"]), 0);
+        assert_eq!(asked, 1);
     }
 }

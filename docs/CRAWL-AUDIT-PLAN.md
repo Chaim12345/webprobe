@@ -24,6 +24,24 @@ The NodeGoat scan of 2026-12-29 in Actions (run 52414475070), 381 s of scan time
 - The first finding, passive ones included, came 129 s after the start.
 - The crawl is two passes, one after the other: signed out for 77 s (9 s of it the browser's start), then signed in for 45 s. Each loads one page at a time, about 2 s a page.
 
+### After Task 2 (2026-12-29)
+
+Three scans before and three after, on the same code but for Task 2, in Actions; medians:
+
+| | Before | After |
+|---|---|---|
+| Crawl | 114 s | 78 s |
+| Audit | 131 s | 107 s |
+| Stored input | 45 s | 46 s |
+| Whole scan | 294 s | 235 s |
+| First finding | 121 s | 84 s |
+
+- The crawl gained 36 s. The shorter audit is not explained by Task 2: before, it took 116 to 145 s, after, 104 to 114 s.
+- All 41 kinds of issue are in all six scans, and so are 48 issues of high or medium severity. Four informational ones, on addresses guessed from scripts, are missing in one scan after.
+- The signed-in crawl now ends after 56 s and the signed-out one after 78 s. The crawl's length is that of the signed-out one.
+
+The numbers below are those the plan was made with.
+
 So the gain has a limit: running the passes side by side saves at most 45 s (12%), and all of this plan together at most 123 s (32%). A site with more to attack per page gains less.
 
 ## Global constraints
@@ -131,6 +149,11 @@ An item may start early when all of this holds; every other one waits for the en
 - [ ] **Step 1:** Run NodeGoat three times with the setting off and three times with it on. Compare the time to the first active finding, the whole time, and the kinds of issue.
 - [ ] **Step 2:** Turn it on by default when the first active finding comes at least 30 s sooner **and** no kind of issue is lost. If one is lost, find out why before anything else. If the gain is smaller, the setting stays off and Tasks 1 to 3 stay.
 - [ ] **Step 3:** Write the numbers into this file and the release note.
+
+## Notes from the work
+
+- **Task 4 waits.** It starts with the items of the signed-out pass when that pass ends, and that is now the end of the crawl: nothing is left to run beside. First the pages within a pass: the browser loads one at a time, about 2 s each, mostly waiting for the network to be quiet. Several at once shorten the crawl itself, for every scan and without attacking a site that is still being crawled. Task 4 is looked at again after that, page by page instead of pass by pass.
+- Task 3 is done in two parts. What planning has seen (`Planned`: copies, GraphQL addresses, folders) now lasts over the batches of a scan, and the queue takes items while it is in use. That helps links found late already. The new loop (`AuditRun`) follows when Task 2 has been measured.
 
 ## Not in this plan
 

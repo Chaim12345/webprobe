@@ -97,9 +97,24 @@ impl AuditQueue {
         ranked: bool,
         depth: impl Fn(&HistEntry) -> u32,
     ) -> AuditQueue {
-        let waiting = planned
-            .into_iter()
-            .map(|(entry, attacked)| {
+        let mut queue = AuditQueue {
+            waiting: Vec::new(),
+            covered: HashSet::new(),
+            near: HashSet::new(),
+            ranked,
+        };
+        queue.add(planned, depth);
+        queue
+    }
+
+    /// More items, behind those that wait where the order given counts.
+    pub(super) fn add(
+        &mut self,
+        planned: Vec<(HistEntry, bool)>,
+        depth: impl Fn(&HistEntry) -> u32,
+    ) {
+        self.waiting
+            .extend(planned.into_iter().map(|(entry, attacked)| {
                 let (folder, tail) = folder_and_tail(&entry);
                 let mut names = parameter_names(&entry);
                 let has_parameters = !names.is_empty();
@@ -116,14 +131,7 @@ impl AuditQueue {
                     depth: depth(&entry),
                     entry,
                 }
-            })
-            .collect();
-        AuditQueue {
-            waiting,
-            covered: HashSet::new(),
-            near: HashSet::new(),
-            ranked,
-        }
+            }));
     }
 
     pub(super) fn len(&self) -> usize {
@@ -272,6 +280,18 @@ mod tests {
         queue.found(&first);
         // /x/c shares the folder and /z/d the parameter name.
         assert_eq!(order(&mut queue), ["/x/c?n=1", "/z/d?k=2", "/y/b?m=1"]);
+    }
+
+    #[test]
+    fn a_better_item_added_later_is_taken_first() {
+        let mut queue = queue(&["/x/a?k=1", "/about", "/sale/a?k=2"], true);
+        assert_eq!(queue.take().unwrap().0.path, "/x/a?k=1");
+        queue.add(vec![item("GET", "/find?term=1&sort=2")], |_| 1);
+        // What was tested before stays tested.
+        assert_eq!(
+            order(&mut queue),
+            ["/find?term=1&sort=2", "/sale/a?k=2", "/about"]
+        );
     }
 
     #[test]
