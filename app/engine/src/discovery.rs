@@ -1234,11 +1234,13 @@ pub fn parse_origin(origin: &str) -> Option<(bool, String, u16, String)> {
 /// client certificates of `shared`), for an origin from `parse_origin`.
 pub fn sender_for(shared: Arc<crate::net::Shared>, https: bool, host: String, port: u16) -> Sender {
     Arc::new(move |req: &[u8]| {
-        let up = if https {
-            crate::net::send_tls_raw(&shared, &host, port, req)
-        } else {
-            crate::net::send_raw(&shared, &host, port, req)
-        };
+        let up = crate::net::send_to(
+            &shared,
+            &crate::net::SendContext::capture(),
+            crate::net::SendTarget::new(&host, port, https),
+            req,
+            None,
+        );
         up.resp
             .ok_or_else(|| SendFailed(up.error.unwrap_or_default()))
     })

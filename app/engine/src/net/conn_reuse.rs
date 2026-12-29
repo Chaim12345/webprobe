@@ -399,6 +399,7 @@ pub fn send_inner(
             #[cfg(test)]
             scanner_send_admission(shared)?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
+            // scope: asked in `send_to`
             let tcp = webprobe_upstream::upstream::connect_target_for(
                 &config,
                 host,
@@ -500,166 +501,6 @@ pub fn send_inner(
         }
     }
     Ok((resp, "HTTP/1.1", Some(timing), reusable, interim))
-}
-
-pub fn send_tls_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
-    send_tls_raw_with(shared, &SendContext::capture(), host, port, request, None)
-}
-
-/// [`send_tls_raw`] with a response sink (see [`send_raw_with`]).
-pub fn send_tls_raw_with(
-    shared: &Shared,
-    ctx: &SendContext,
-    host: &str,
-    port: u16,
-    request: &[u8],
-    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Upstream {
-    // #831: Drop all out-of-scope requests, before anything leaves.
-    if let Some(dropped) =
-        super::out_of_scope::refuse_out_of_scope(shared, true, host, port, request)
-    {
-        return dropped;
-    }
-    #[cfg(test)]
-    if let Err(error) = scanner_send_admission(shared) {
-        return Upstream {
-            resp: None,
-            error: Some(error.to_string()),
-            ..Upstream::default()
-        };
-    }
-    #[cfg(test)]
-    if let Some(permit) = scanner_io::permit(shared) {
-        permit.mark_incomplete();
-        return Upstream {
-            resp: None,
-            error: Some("budgeted transport incomplete: TLS unsupported".into()),
-            ..Upstream::default()
-        };
-    }
-    let built = request;
-    let request = jar_request(shared, ctx, host, true, built);
-    let request = match session_request(shared, ctx, built, (host, port, true), request) {
-        Ok(request) => request,
-        Err(error) => {
-            return Upstream {
-                resp: None,
-                error: Some(error),
-                ..Upstream::default()
-            };
-        }
-    };
-    // Extension HTTP handlers on tool traffic, after session handling
-    // (see `tool_hooks`).
-    let mut hook_ann = webprobe_support::ext::Annotations::default();
-    let hook_tool = super::tool_hooks::tool_for(ctx, sink.is_some());
-    let hook_svc = webprobe_support::ext::HttpService::new(host, port, true);
-    let mut request = request;
-    if let Some(tool) = hook_tool {
-        let mut owned = request.into_owned();
-        if let Some(up) =
-            super::tool_hooks::before_send(shared, tool, &hook_svc, &mut owned, &mut hook_ann)
-        {
-            log_tool_exchange(shared, ctx, host, port, true, &owned, &up);
-            return Upstream {
-                handled: Some(webprobe_support::ext::HandledExchange {
-                    request: owned,
-                    annotations: hook_ann,
-                }),
-                ..up
-            };
-        }
-        request = std::borrow::Cow::Owned(owned);
-    }
-    // Platform authentication, as in `send_raw_with`.
-    if let Some(fresh) = super::api_auth::preemptive(shared, ctx, host, &request) {
-        request = std::borrow::Cow::Owned(fresh);
-    }
-    let mut preempted = false;
-    if !ctx.as_written
-        && let Some(authed) = super::platform_auth::preemptive(shared, host, port, true, &request)
-    {
-        request = std::borrow::Cow::Owned(authed);
-        preempted = true;
-    }
-    let mut tool_sink = tool_sink(shared, ctx, host, port, true, &request);
-    let mut sink = sink;
-    let to = super::ntlm_auth::Server {
-        host,
-        port,
-        tls: true,
-    };
-    let ntlm = super::ntlm_auth::possible(ctx)
-        .then(|| super::platform_auth::ntlm_login(shared, to, &request, None))
-        .flatten();
-    let send_first =
-        |sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>| match &ntlm {
-            Some(login) => super::ntlm_auth::send(shared, ctx, to, login, &request, sink),
-            None => send_tls_inner(shared, ctx, host, port, &request, sink).map_err(Into::into),
-        };
-    let sent = match (sink.as_mut(), tool_sink.as_mut()) {
-        (Some(s), _) => send_first(Some(&mut **s)),
-        (None, Some(t)) => send_first(Some(t)),
-        (None, None) => send_first(None),
-    };
-    let mut up = upstream_of(sent);
-    if ntlm.is_none()
-        && super::ntlm_auth::possible(ctx)
-        && let Some(login) = super::platform_auth::ntlm_login(shared, to, &request, Some(&up))
-        && !sink.as_ref().is_some_and(|s| s.streamed())
-    {
-        // The request is recorded as it was, without the login's messages.
-        let send = |sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>| {
-            super::ntlm_auth::send(shared, ctx, to, &login, &request, sink)
-        };
-        up = upstream_of(match (sink.as_mut(), tool_sink.as_mut()) {
-            (Some(s), _) => send(Some(&mut **s)),
-            (None, Some(t)) => send(Some(t)),
-            (None, None) => send(None),
-        });
-    }
-    if !ctx.as_written
-        && let Some(authed) =
-            super::platform_auth::answer(shared, host, port, true, &request, preempted, &up)
-        && !sink.as_ref().is_some_and(|s| s.streamed())
-    {
-        let sent = match (sink.as_mut(), tool_sink.as_mut()) {
-            (Some(s), _) => send_tls_inner(shared, ctx, host, port, &authed, Some(&mut **s)),
-            (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &authed, Some(t)),
-            (None, None) => send_tls_inner(shared, ctx, host, port, &authed, None),
-        };
-        up = upstream_of(sent);
-        request = std::borrow::Cow::Owned(authed);
-        super::platform_auth::resent(shared, host, port, true, &up);
-        preempted = true;
-    }
-    if let Some(again) = super::api_auth::answer(shared, ctx, host, &request, &up)
-        && !sink.as_ref().is_some_and(|s| s.streamed())
-    {
-        let sent = match (sink.as_mut(), tool_sink.as_mut()) {
-            (Some(s), _) => send_tls_inner(shared, ctx, host, port, &again, Some(&mut **s)),
-            (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &again, Some(t)),
-            (None, None) => send_tls_inner(shared, ctx, host, port, &again, None),
-        };
-        up = upstream_of(sent);
-        super::api_auth::resent(shared, ctx, host, &again, &up);
-        request = std::borrow::Cow::Owned(again);
-    }
-    if !ctx.as_written {
-        super::platform_auth::finished(shared, to, &request, preempted, &up);
-    }
-    if let Some(tool) = hook_tool {
-        super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
-        up.handled = Some(webprobe_support::ext::HandledExchange {
-            request: request.to_vec(),
-            annotations: hook_ann,
-        });
-    }
-    jar_response(shared, ctx, host, &request, &up);
-    session_after(shared, ctx, (host, port, true), &request);
-    log_tool_exchange(shared, ctx, host, port, true, &request, &up);
-    up
 }
 
 /// A send's result as an [`Upstream`].
@@ -1102,6 +943,7 @@ pub fn send_tls_inner(
             #[cfg(test)]
             scanner_send_admission(shared)?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
+            // scope: asked in `send_to`
             let tcp = webprobe_upstream::upstream::connect_tls_target_for(
                 &config,
                 host,
@@ -1353,6 +1195,7 @@ pub fn new_tls_conn(
             "budgeted transport incomplete: unmanaged TLS unsupported".into(),
         ));
     }
+    // scope: asked by the callers, `send_to` and the raw probes
     let tcp =
         webprobe_upstream::upstream::connect_tls_target_for(config, host, port, ctx.task_timeouts)
             .map_err(|e| NetError::Upstream(e.to_string()))?;
@@ -1728,6 +1571,7 @@ pub fn send_burst(
                         let policy = EffectiveTlsPolicy::capture(shared, host);
                         new_tls_conn(&policy, config, ctx, host, port).ok()
                     } else {
+                        // scope: asked at the top of `send_burst`
                         webprobe_upstream::upstream::connect_target_for(
                             config,
                             host,
@@ -1943,6 +1787,7 @@ pub fn send_pair(
         let policy = EffectiveTlsPolicy::capture(shared, host);
         new_tls_conn(&policy, &config, &ctx, host, port).map_err(|e| e.to_string())
     } else {
+        // scope: asked at the top of the probe
         webprobe_upstream::upstream::connect_target_for(&config, host, port, ctx.task_timeouts)
             .map(UpstreamConn::Plain)
             .map_err(|e| e.to_string())

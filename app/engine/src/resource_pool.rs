@@ -1187,11 +1187,13 @@ pub(crate) fn pooled_timed(
     let pool = run_pool_state(shared);
     pool.unanswered
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let up = if https {
-        crate::net::send_tls_raw_with(shared, ctx, host, port, raw, None)
-    } else {
-        crate::net::send_raw_with(shared, ctx, host, port, raw, None)
-    };
+    let up = crate::net::send_to(
+        shared,
+        ctx,
+        crate::net::SendTarget::new(host, port, https),
+        raw,
+        None,
+    );
     pool.unanswered
         .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     let took = started.elapsed();

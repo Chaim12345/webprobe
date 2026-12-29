@@ -104,6 +104,7 @@ fn probe(
     port: u16,
     version: u16,
 ) -> Result<bool, ProbeError> {
+    // scope: asked in `run`
     let mut s = webprobe_upstream::upstream::connect_target_for(route, host, port, (None, None))
         .map_err(ProbeError::Connect)?;
     let wait = Some(std::time::Duration::from_secs(5));
@@ -158,6 +159,14 @@ impl RequestCheck for DeprecatedTlsProtocol {
         if scheme != "https" || cx.stopped() || !crate::scan_config::run_extra_checks(&cx.shared) {
             return;
         }
+        // The probe has a connection of its own, past the send path's check.
+        let request = cx.req.as_bytes();
+        if let Some(why) =
+            crate::net::out_of_scope_drop(&cx.shared, true, &cx.host, cx.port, request)
+        {
+            cx.shared.log(&format!("Deprecated TLS check: {why}"));
+            return;
+        }
         let key = format!("https://{}:{}|tls-deprecated", cx.host, cx.port);
         if !cx.state().openapi_hosts.lock().insert(key) {
             return;
@@ -197,6 +206,38 @@ impl RequestCheck for DeprecatedTlsProtocol {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #831: this check and the certificate check connect by themselves, so
+    /// they ask the drop rule themselves.
+    #[test]
+    fn a_host_out_of_scope_is_not_probed() {
+        use crate::net::{OutOfScopeRequests, set_out_of_scope_requests};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        std::thread::spawn(move || {
+            for connection in listener.incoming().flatten() {
+                count.fetch_add(1, Ordering::SeqCst);
+                drop(connection);
+            }
+        });
+        for (drop_all, probes) in [(true, 0), (false, VERSIONS.len() + 1)] {
+            let shared = crate::net::Shared::in_memory();
+            shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+            let rule = OutOfScopeRequests {
+                drop_all,
+                ..Default::default()
+            };
+            set_out_of_scope_requests(&shared, rule);
+            let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+            cx.entry.https = true;
+            DeprecatedTlsProtocol.run(&cx);
+            super::super::request_checks::TlsCertificate.run(&cx);
+            assert_eq!(accepted.load(Ordering::SeqCst), probes, "drop {drop_all}");
+        }
+    }
 
     #[test]
     fn the_client_hello_offers_only_the_version_under_test() {

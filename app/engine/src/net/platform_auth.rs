@@ -235,13 +235,13 @@ pub fn set(shared: &Shared, auth: PlatformAuth) {
 /// request, which goes out as it is.
 pub(crate) fn ntlm_login(
     shared: &Shared,
-    to: super::ntlm_auth::Server<'_>,
+    to: super::SendTarget<'_>,
     request: &[u8],
     up: Option<&Upstream>,
 ) -> Option<Login> {
     let slot = slot(shared);
     let login = (slot.settings.lock().credential(to.host)).and_then(|c| c.ntlm_login())?;
-    let key = key(to.host, to.port, to.tls);
+    let key = key(to.host, to.port, to.https);
     let mut challenged = slot.challenged.lock();
     let known = matches!(challenged.get(&key), Some(Remembered::Ntlm));
     let asks = up
@@ -257,8 +257,8 @@ pub(crate) fn ntlm_login(
 }
 
 /// Stop starting requests to this server with a login.
-pub(super) fn forget(shared: &Shared, to: super::ntlm_auth::Server<'_>) {
-    (slot(shared).challenged.lock()).remove(&key(to.host, to.port, to.tls));
+pub(super) fn forget(shared: &Shared, to: super::SendTarget<'_>) {
+    (slot(shared).challenged.lock()).remove(&key(to.host, to.port, to.https));
 }
 
 /// The value of the request's `Authorization` header, if it has one.
@@ -419,7 +419,7 @@ pub(crate) fn preemptive(
 /// theirs to change.
 pub(crate) fn finished(
     shared: &Shared,
-    to: super::ntlm_auth::Server<'_>,
+    to: super::SendTarget<'_>,
     request: &[u8],
     ours: bool,
     up: &Upstream,
@@ -458,9 +458,9 @@ pub(crate) fn finished(
     } else {
         return;
     };
-    let key = key(to.host, to.port, to.tls);
+    let key = key(to.host, to.port, to.https);
     let mut sign_ins = slot.sign_ins.lock();
-    let known = |s: &SignIn| s.host == key.0 && s.port == to.port && s.tls == to.tls;
+    let known = |s: &SignIn| s.host == key.0 && s.port == to.port && s.tls == to.https;
     if sign_ins.declined.contains(&key)
         || sign_ins.waiting.iter().any(known)
         || sign_ins.waiting.len() >= SIGN_INS_MAX
@@ -470,7 +470,7 @@ pub(crate) fn finished(
     sign_ins.waiting.push(SignIn {
         host: key.0,
         port: to.port,
-        tls: to.tls,
+        tls: to.https,
         auth_type,
         username,
     });
@@ -838,11 +838,7 @@ mod tests {
     #[test]
     fn a_401_asks_the_user_once_for_each_server_and_only_when_wanted() {
         let shared = Shared::in_memory();
-        let to = |host| super::super::ntlm_auth::Server {
-            host,
-            port: 80,
-            tls: false,
-        };
+        let to = |host| super::super::SendTarget::new(host, 80, false);
         let refused = response(CHALLENGE);
         finished(&shared, to("app.example"), REQUEST, false, &refused);
         assert_eq!(asked(&shared), None, "off by default");

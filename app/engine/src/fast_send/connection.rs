@@ -67,12 +67,14 @@ impl Wire {
         let config = shared.upstream_for(host);
         let legacy = *https && net::legacy_tls::wanted(shared, host);
         let conn = if !*https {
+            // scope: asked for every request in `request.rs`
             webprobe_upstream::upstream::connect_target_for(&config, host, *port, ctx.task_timeouts)
                 .map(UpstreamConn::Plain)
                 .map_err(|e| failed(e.to_string()))?
         } else if legacy && run.http2 {
             return Err(OpenError::NoHttp2);
         } else if legacy {
+            // scope: asked for every request in `request.rs`
             let tcp = webprobe_upstream::upstream::connect_tls_target_for(
                 &config,
                 host,

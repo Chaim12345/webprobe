@@ -288,6 +288,7 @@ fn https_request_with(
     };
     // The transport follows the effective route; a failed route fails the
     // request, it never falls back to a direct connection.
+    // scope: the Collaborator server, not a target
     let sock = webprobe_upstream::upstream::connect_tls_target(route, host, port)
         .map_err(|e| format!("route to {host} ({:?}): {e}", route.kind))?;
     sock.set_read_timeout(Some(Duration::from_secs(20))).ok();

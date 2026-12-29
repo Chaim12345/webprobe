@@ -927,11 +927,13 @@ pub fn fetch_introspection(
     let request = endpoint.introspection_request();
     let up = {
         let _tool = crate::net::tool_scope("Target");
-        if endpoint.https {
-            crate::net::send_tls_raw(shared, &endpoint.host, endpoint.port, &request)
-        } else {
-            crate::net::send_raw(shared, &endpoint.host, endpoint.port, &request)
-        }
+        crate::net::send_to(
+            shared,
+            &crate::net::SendContext::capture(),
+            crate::net::SendTarget::new(&endpoint.host, endpoint.port, endpoint.https),
+            &request,
+            None,
+        )
     };
     match up.resp {
         Some(resp) => Ok((request, resp)),

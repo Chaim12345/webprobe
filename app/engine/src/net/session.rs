@@ -217,11 +217,14 @@ fn send_macro(
             // Explicit context: the guard no longer travels through a
             // thread-local (AR-04), so nested sends cannot lose it.
             let ctx = SendContext::capture().for_session();
-            if https {
-                send_tls_raw_with(shared, &ctx, host, port, request, None).resp
-            } else {
-                send_raw_with(shared, &ctx, host, port, request, None).resp
-            }
+            send_to(
+                shared,
+                &ctx,
+                SendTarget::new(host, port, https),
+                request,
+                None,
+            )
+            .resp
         },
     )
 }
@@ -1007,11 +1010,13 @@ fn apply_rules(
             }
             "check session" => {
                 let probe_ctx = SendContext::capture().for_session();
-                let probe = if https {
-                    send_tls_raw_with(shared, &probe_ctx, &host, port, &out, None)
-                } else {
-                    send_raw_with(shared, &probe_ctx, &host, port, &out, None)
-                };
+                let probe = send_to(
+                    shared,
+                    &probe_ctx,
+                    SendTarget::new(&host, port, https),
+                    &out,
+                    None,
+                );
                 let Some(resp) = probe.resp else {
                     say(format!(
                         "Session rule '{}': validation request failed",

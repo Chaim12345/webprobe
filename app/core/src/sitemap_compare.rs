@@ -414,11 +414,13 @@ pub fn rerequest(
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        let up = if e.https {
-            crate::net::send_tls_raw(shared, &e.host, e.port, &e.req_raw)
-        } else {
-            crate::net::send_raw(shared, &e.host, e.port, &e.req_raw)
-        };
+        let up = crate::net::send_to(
+            shared,
+            &crate::net::SendContext::capture(),
+            crate::net::SendTarget::new(&e.host, e.port, e.https),
+            &e.req_raw,
+            None,
+        );
         let mut n = e.clone();
         n.status = up
             .resp

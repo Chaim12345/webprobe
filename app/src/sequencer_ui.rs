@@ -938,11 +938,13 @@ impl CaptureRun {
                     continue;
                 }
             }
-            let up = if self.https {
-                net::send_tls_raw(&self.shared, &self.host, self.port, &self.request)
-            } else {
-                net::send_raw(&self.shared, &self.host, self.port, &self.request)
-            };
+            let up = net::send_to(
+                &self.shared,
+                &net::SendContext::capture(),
+                net::SendTarget::new(&self.host, self.port, self.https),
+                &self.request,
+                None,
+            );
             if let Some(err) = &up.error {
                 self.counts.1.fetch_add(1, SeqCst);
                 // One lost connection does not end a long capture; a target

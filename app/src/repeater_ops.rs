@@ -261,25 +261,13 @@ fn send_once(
     let url = format!("{}{target}", service.origin());
     let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
-    let mut up = if service.https {
-        net::send_tls_raw_with(
-            shared,
-            &ctx,
-            &service.host,
-            service.port,
-            bytes,
-            Some(&mut sink),
-        )
-    } else {
-        net::send_raw_with(
-            shared,
-            &ctx,
-            &service.host,
-            service.port,
-            bytes,
-            Some(&mut sink),
-        )
-    };
+    let mut up = net::send_to(
+        shared,
+        &ctx,
+        net::SendTarget::new(&service.host, service.port, service.https),
+        bytes,
+        Some(&mut sink),
+    );
     if sink.cut() {
         shared.log(&format!(
             "Repeater: the streamed response of {url} is longer than {} MB; the rest is not shown",

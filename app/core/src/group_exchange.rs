@@ -108,8 +108,10 @@ pub(crate) fn open_conn(
     let config = shared.upstream_for(host);
     shared.conn.opened.fetch_add(1, Ordering::SeqCst);
     let tcp = if https {
+        // scope: asked in `hooked`
         crate::upstream::connect_tls_target(&config, host, port)?
     } else {
+        // scope: asked in `hooked`
         crate::upstream::connect_target(&config, host, port)?
     };
     tcp.set_read_timeout(webprobe_support::dns::socket_timeout(

@@ -1887,11 +1887,13 @@ fn execute_probe(
     let t0 = Instant::now();
     let send = |(host, port, https): &Target, bytes: &[u8], expanded: bool| {
         let ctx = net::SendContext::capture().with_expanded_tags(expanded);
-        if *https {
-            net::send_tls_raw_with(shared, &ctx, host, *port, bytes, None)
-        } else {
-            net::send_raw_with(shared, &ctx, host, *port, bytes, None)
-        }
+        net::send_to(
+            shared,
+            &ctx,
+            net::SendTarget::new(host, *port, *https),
+            bytes,
+            None,
+        )
     };
     let (mut first_byte_ms, mut why) = (None, String::new());
     let (mut resp, attempts) = if refused {

@@ -927,11 +927,13 @@ impl<'a> Job<'a> {
         let shared = self.shared;
         let _permit = crate::resource_pool::scan_permits(shared).acquire(shared);
         let ctx = SendContext::capture().as_written();
-        let up = if https {
-            crate::net::send_tls_raw_with(shared, &ctx, host, port, raw, None)
-        } else {
-            crate::net::send_raw_with(shared, &ctx, host, port, raw, None)
-        };
+        let up = crate::net::send_to(
+            shared,
+            &ctx,
+            crate::net::SendTarget::new(host, port, https),
+            raw,
+            None,
+        );
         self.sent += 1;
         if let Some(resp) = &up.resp {
             crate::resource_pool::run_pool_state(shared).observe(resp);

@@ -1134,6 +1134,7 @@ pub fn handle_websocket<C: ProxyIo>(
         return;
     }
     let config = shared.upstream_for(&up_host);
+    // scope: asked just above, `proxied_drop`
     let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &up_host, up_port)
     {
         Ok(s) => s,
@@ -1513,6 +1514,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         return;
     }
     let config = shared.upstream_for(&up_host);
+    // scope: asked just above, `proxied_drop`
     let upstream_tcp =
         match webprobe_upstream::upstream::connect_tls_target(&config, &up_host, up_port) {
             Ok(stream) => stream,

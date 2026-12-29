@@ -465,11 +465,13 @@ pub(crate) fn answer_time(shared: &Shared, e: &net::HistEntry) -> Option<std::ti
     let ctx =
         crate::net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
     let asked = std::time::Instant::now();
-    let up = if e.https {
-        net::send_tls_raw_with(shared, &ctx, &e.host, e.port, &raw, None)
-    } else {
-        net::send_raw_with(shared, &ctx, &e.host, e.port, &raw, None)
-    };
+    let up = net::send_to(
+        shared,
+        &ctx,
+        net::SendTarget::new(&e.host, e.port, e.https),
+        &raw,
+        None,
+    );
     let took = asked.elapsed();
     let answered = up.resp.is_some_and(|r| !r.is_empty());
     (answered || took > std::time::Duration::from_secs(1)).then_some(took)

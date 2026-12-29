@@ -1097,6 +1097,14 @@ impl RequestCheck for TlsCertificate {
         if cx.stopped() {
             return;
         }
+        // The capture has a connection of its own, past the send path's check.
+        let request = cx.req.as_bytes();
+        if let Some(why) =
+            crate::net::out_of_scope_drop(&cx.shared, true, &cx.host, cx.port, request)
+        {
+            cx.shared.log(&format!("TLS certificate check: {why}"));
+            return;
+        }
         // The configured upstream route is a network/privacy boundary: the
         // capture follows it, and a failed route fails closed (logged, not
         // retried this run) rather than falling back to a direct connection.
