@@ -216,10 +216,12 @@ mod scan_hooks;
 pub(crate) mod scan_reuse;
 mod send;
 mod send_abort;
+mod send_stages;
 pub use rule_text::*;
 pub use scan_hooks::*;
 pub use send::*;
 pub use send_abort::abort_scanner_sends;
+pub use send_stages::{Outgoing, after_receive, before_send};
 
 pub use webprobe_support::io_traits::*;
 
@@ -250,6 +252,8 @@ mod tool_hooks;
 mod tool_hooks_tests;
 mod tool_log;
 pub mod traffic_log;
+#[cfg(test)]
+mod ws_steps_tests;
 pub use log_store::*;
 pub use tool_log::*;
 mod ui_events;
