@@ -6,14 +6,19 @@ use std::sync::Arc;
 
 use crate::net::Shared;
 use crate::scan::ScanIssue;
+use webprobe_core::search::SeenServices;
 
 /// The origins of the listed issues, looked up in the traffic once for each.
 #[derive(Default)]
 pub struct IssueOrigins {
     /// The history these are for: another project's issues use the ids again.
     loads: u64,
-    of_issue: HashMap<u64, Arc<str>>,
-    of_service: HashMap<(String, Vec<u8>), Arc<str>>,
+    known: HashMap<u64, Arc<str>>,
+    /// The hosts of issues whose origin the traffic did not tell, and the
+    /// newest rows of that traffic: more of it may tell.
+    unknown: HashMap<u64, Arc<str>>,
+    read_to: Option<(u64, u64)>,
+    services: SeenServices,
 }
 
 impl IssueOrigins {
@@ -26,33 +31,25 @@ impl IssueOrigins {
                 ..Default::default()
             };
         }
-        if let Some(known) = self.of_issue.get(&issue.id) {
+        if let Some(known) = self.known.get(&issue.id) {
             return Arc::clone(known);
         }
-        let find = || webprobe_core::search::issue_origin(shared, issue);
-        let named = |origin: Option<String>| Arc::from(origin.as_deref().unwrap_or(&issue.host));
-        let origin = match (&issue.base_url, issue.evidence.first()) {
-            // The same host and Host header give the same answer.
-            (None, Some(ev)) => {
-                let key = (issue.host.clone(), host_line(&ev.request).to_vec());
-                let known = self.of_service.entry(key);
-                Arc::clone(known.or_insert_with(|| named(find())))
-            }
-            _ => named(find()),
+        let newest = (shared.history.max_id(), shared.crawl.items.max_id());
+        if self.read_to != Some(newest) {
+            self.read_to = Some(newest);
+            self.unknown.clear();
+            self.services.read(shared);
+        }
+        if let Some(host) = self.unknown.get(&issue.id) {
+            return Arc::clone(host);
+        }
+        let (origin, list) = match self.services.origin(issue) {
+            Some(origin) => (Arc::from(origin), &mut self.known),
+            None => (Arc::from(&*issue.host), &mut self.unknown),
         };
-        self.of_issue.insert(issue.id, Arc::clone(&origin));
+        list.insert(issue.id, Arc::clone(&origin));
         origin
     }
-}
-
-/// The Host header's line of a request.
-fn host_line(request: &[u8]) -> &[u8] {
-    let is_host = |line: &&[u8]| {
-        line.get(..5)
-            .is_some_and(|name| name.eq_ignore_ascii_case(b"host:"))
-    };
-    let mut lines = request.split(|b| *b == b'\n');
-    lines.find(is_host).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -103,6 +100,15 @@ mod tests {
             ..issue(5, "gone.test", "")
         };
         assert_eq!(of(&bare), "gone.test");
+        // Not https for want of anything better, and no longer the host
+        // alone once its site was seen.
+        let early = issue(6, "late.test", "late.test:8080");
+        assert_eq!(of(&early), "late.test");
+        shared.history.push(HistEntry {
+            host: "late.test".into(),
+            ..seen(3, 8080, false)
+        });
+        assert_eq!(of(&early), "http://late.test:8080");
         // Known by its id from now on.
         assert_eq!(of(&issue(1, "h.test", "h.test:9443")), "http://h.test:9001");
         // Another project: the ids start again.
