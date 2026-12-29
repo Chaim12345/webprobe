@@ -57,6 +57,7 @@ mod nosql_checks;
 mod oauth_checks;
 mod oob_slots;
 mod point_checks;
+mod point_order;
 mod proto_pollution_checks;
 mod race_checks;
 mod request_checks;
