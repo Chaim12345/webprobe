@@ -3156,66 +3156,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
 /// What `scope_from_options` says of a scope that lets nothing in.
 const NO_INCLUDE_RULE: &str = "has no enabled include rule";
 
-/// Host labels before the host of a simple rule with `include_subdomains`.
-const SUBDOMAINS: &str = "([A-Za-z0-9_-]+\\.)*";
-/// The protocols of a simple prefix that names none.
-const ANY_PROTOCOL: &str = "https?";
-
-/// The regex a Burp simple-scope `prefix` becomes: the URL must start with
-/// it, after either protocol when it names none (`example.com/admin`, #1848).
-/// A prefix that ends in the host (no path) must end at a host boundary,
-/// so `http://corp.test` does not admit `http://corp.test.evil.example`.
-/// With `subdomains`, host labels may come before the host, and only host
-/// labels: nothing from a query string or a path can stand in for them.
-pub fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
-    let (protocol, rest) = match prefix.split_once("://") {
-        // Not the "://" of a URL further on.
-        Some((protocol, rest)) if !protocol.contains(['/', '?', '#']) => {
-            (regex::escape(protocol), rest)
-        }
-        _ => (ANY_PROTOCOL.to_string(), prefix),
-    };
-    let labels = if subdomains { SUBDOMAINS } else { "" };
-    let boundary = if rest.contains('/') { "" } else { "([/:?#]|$)" };
-    format!("^{protocol}://{labels}{}{boundary}", regex::escape(rest))
-}
-
-/// The Burp prefix a simple rule stands for, with its `include_subdomains`:
-/// a literal rule that is a URL start, or a regex this module made from a
-/// prefix ([`prefix_pattern`], recognised by making it again). Any other
-/// rule has no form in Burp's simple list.
-pub fn burp_prefix_of(rule: &crate::net::ScopeRule) -> Option<(String, bool)> {
-    let is_url_start = |s: &str| s.starts_with("http://") || s.starts_with("https://");
-    if !rule.is_regex {
-        return is_url_start(&rule.pattern).then(|| (rule.pattern.clone(), false));
-    }
-    // Undo regex::escape: a backslash before a character that is not a
-    // letter or digit.
-    let unescape = |s: &str| {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            match (c, chars.peek()) {
-                ('\\', Some(n)) if !n.is_alphanumeric() => {}
-                _ => out.push(c),
-            }
-        }
-        out
-    };
-    let body = rule.pattern.strip_prefix('^')?;
-    let body = body.strip_suffix("([/:?#]|$)").unwrap_or(body);
-    let (protocol, rest) = body.split_once("://")?;
-    let (rest, subdomains) = match rest.strip_prefix(SUBDOMAINS) {
-        Some(rest) => (unescape(rest), true),
-        None => (unescape(rest), false),
-    };
-    let candidate = if protocol == ANY_PROTOCOL {
-        rest
-    } else {
-        Some(format!("{}://{rest}", unescape(protocol))).filter(|url| is_url_start(url))?
-    };
-    (prefix_pattern(&candidate, subdomains) == rule.pattern).then_some((candidate, subdomains))
-}
+pub use crate::net::{burp_prefix_of, prefix_pattern};
 
 /// The sub-trees of `options` named by dotted `paths` (Burp's
 /// `exportProjectOptionsAsJson("proxy.request_listeners")`), nested as in
