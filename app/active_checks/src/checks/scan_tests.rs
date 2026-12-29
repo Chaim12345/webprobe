@@ -5040,7 +5040,7 @@ fn stage_a4_finds_stored_template_injection() {
     let name = "Server-side template injection";
     let run = |retrieval: &str, extra: bool| {
         let (port, hits) = guestbook(false);
-        let shared = Shared::new();
+        let shared = Shared::in_memory();
         shared.scan_cfg.extra_checks.store(extra, Ordering::SeqCst);
         let item = |method: &str, path: &str, body: &str| {
             let entry = guestbook_entry(port, method, path, body);
