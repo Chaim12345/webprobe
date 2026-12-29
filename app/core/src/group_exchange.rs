@@ -213,7 +213,10 @@ impl GroupItem {
 /// send takes before its exchange. Err: the item is not sent, and this is its
 /// result. The calling thread must hold a `net::tool_scope("Repeater")` guard
 /// for the steps to know the tool (run_sequence/run_parallel set one).
-pub(crate) fn prepare(shared: &Shared, item: &GroupItem) -> Result<Ready<'static>, GroupResult> {
+pub(crate) fn prepare(
+    shared: &Shared,
+    item: &GroupItem,
+) -> Result<Ready<'static>, Box<GroupResult>> {
     // Conversion tags first: the cookie jar and the session rules work on
     // the request that is sent.
     let expanded = expanded_of(shared, item).map_err(|e| {
@@ -221,7 +224,7 @@ pub(crate) fn prepare(shared: &Shared, item: &GroupItem) -> Result<Ready<'static
             error: Some(e.to_string()),
             ..Upstream::default()
         };
-        item.result(up, item.request.clone())
+        Box::new(item.result(up, item.request.clone()))
     })?;
     let ctx = net::SendContext::capture().with_expanded_tags(expanded.is_some());
     let built = expanded.as_deref().unwrap_or(&item.request);
@@ -232,7 +235,8 @@ pub(crate) fn prepare(shared: &Shared, item: &GroupItem) -> Result<Ready<'static
         }),
         Err(mut up) => {
             let handled = up.handled.take().map(|h| h.request);
-            Err(item.result(*up, handled.unwrap_or_else(|| built.to_vec())))
+            let sent = handled.unwrap_or_else(|| built.to_vec());
+            Err(Box::new(item.result(*up, sent)))
         }
     }
 }

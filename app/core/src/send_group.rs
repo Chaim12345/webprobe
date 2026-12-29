@@ -449,7 +449,7 @@ pub fn run_sequence(
             Ok(ready) => ready,
             Err(mut not_sent) => {
                 not_sent.elapsed = t0.elapsed();
-                on_item(n, not_sent);
+                on_item(n, *not_sent);
                 continue;
             }
         };
@@ -518,7 +518,7 @@ pub fn run_parallel(
                         // The others wait for everyone.
                         gate.wait();
                         not_sent.elapsed = t0.elapsed();
-                        on_item.lock()(n, not_sent);
+                        on_item.lock()(n, *not_sent);
                         return;
                     }
                 };

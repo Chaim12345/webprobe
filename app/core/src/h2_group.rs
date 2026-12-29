@@ -42,7 +42,7 @@ pub fn run_single_connection(
             Ok(ready) => ready,
             Err(mut not_sent) => {
                 not_sent.elapsed = t0.elapsed();
-                on_result(n, not_sent);
+                on_result(n, *not_sent);
                 continue;
             }
         };
@@ -117,7 +117,7 @@ pub fn run_parallel_single_packet(
                 burst.push((n, ready));
                 results.push(None);
             }
-            Err(not_sent) => results.push(Some(not_sent)),
+            Err(not_sent) => results.push(Some(*not_sent)),
         }
     }
     let total = burst.len();
