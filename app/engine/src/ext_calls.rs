@@ -1601,9 +1601,15 @@ pub fn dispatch(
             let (secure, host, port, _) = crate::discovery::parse_origin(&url)
                 .unwrap_or_else(|| (true, issue.host.clone(), 443, String::new()));
             let messages = issue.evidence.iter().map(|e| {
-                json!({"host": host, "port": port, "secure": secure,
+                let mut message = json!({"host": host, "port": port, "secure": secure,
                     "request": util::b64_encode(&e.request),
-                    "response": e.response.as_ref().map(|r| util::b64_encode(r))})
+                    "response": e.response.as_ref().map(|r| util::b64_encode(r))});
+                for (key, marks) in [("requestMarks", &e.request_marks), ("responseMarks", &e.response_marks)] {
+                    if !marks.is_empty() {
+                        message[key] = json!(marks);
+                    }
+                }
+                message
             });
             Ok(messages.collect())
         }
@@ -3187,7 +3193,8 @@ mod tests {
         );
         let issue = json!({"name": "Mine", "detail": "Bad.", "remediation": "Fix it.",
             "baseUrl": "http://i.test:8080/a", "severity": "HIGH", "confidence": "CERTAIN",
-            "evidence": [{"request": raw(request), "response": raw(response)}, {"request": raw(request)}]});
+            "evidence": [{"request": raw(request), "response": raw(response), "requestMarks": [[4, 6]], "responseMarks": [[9, 9999], [3, 2]]},
+                {"request": raw(request)}]});
         let args = json!({"issues": [issue]});
         dispatch(&shared, "Ext", "scanner.add-issues", &args).unwrap();
         let listed = dispatch(&shared, "x", "scanner.issues", &json!({})).unwrap();
@@ -3202,7 +3209,8 @@ mod tests {
         assert_eq!(
             messages,
             json!([
-                {"host": "i.test", "port": 8080, "secure": false, "request": raw(request), "response": raw(response)},
+                {"host": "i.test", "port": 8080, "secure": false, "request": raw(request), "response": raw(response),
+                    "requestMarks": [[4, 6]], "responseMarks": [[9, response.len()]]},
                 {"host": "i.test", "port": 8080, "secure": false, "request": raw(request), "response": null},
             ])
         );

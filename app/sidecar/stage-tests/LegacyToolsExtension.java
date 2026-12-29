@@ -8,13 +8,16 @@ import burp.IBurpExtenderCallbacks;
 import burp.ICookie;
 import burp.IHttpRequestResponse;
 import burp.IHttpRequestResponseWithMarkers;
+import burp.IHttpService;
 import burp.IScanIssue;
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
 
 import java.io.File;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 
@@ -94,6 +97,17 @@ public class LegacyToolsExtension implements BurpExtension, IBurpExtender {
             IHttpRequestResponseWithMarkers m = cb.applyMarkers(cb.getProxyHistory()[0], List.of(new int[] { 1, 2 }), null);
             return line(m.getRequest()) + " " + m.getRequestMarkers().get(0)[1] + " " + m.getResponseMarkers().size();
         });
+        say(cb, "marked issue", () -> {
+            IHttpRequestResponse seen = cb.getProxyHistory()[0];
+            // A point that cannot tell its payload's offsets answers null.
+            cb.addScanIssue(new MarkedIssue(cb.applyMarkers(seen, Arrays.asList(new int[] { 4, 9 }, null), List.of(new int[] { 9, 12 }, new int[] { 38, 40 }))));
+            IHttpRequestResponse back = cb.getScanIssues("http://marked.test/")[0].getHttpMessages()[0];
+            IHttpRequestResponseWithMarkers m = (IHttpRequestResponseWithMarkers) back;
+            StringBuilder s = new StringBuilder();
+            for (int[] p : m.getRequestMarkers()) s.append(p[0]).append('-').append(p[1]).append(' ');
+            for (int[] p : m.getResponseMarkers()) s.append(p[0]).append('-').append(p[1]).append(' ');
+            return s.append("end").toString();
+        });
         say(cb, "config", () -> {
             cb.loadConfigFromJson("{\"project_options\":{\"misc\":{\"new_tasks_paused\":true}}}");
             return cb.saveConfigAsJson("project_options.misc.new_tasks_paused").replaceAll("\\s", "") + " "
@@ -112,6 +126,24 @@ public class LegacyToolsExtension implements BurpExtension, IBurpExtender {
             return 0;
         });
         cb.printOutput("tools done");
+    }
+
+    private record MarkedIssue(IHttpRequestResponse message) implements IScanIssue {
+        public URL getUrl() { try { return new URL("http://marked.test/m"); } catch (Exception e) { throw new RuntimeException(e); } }
+        public String getIssueName() { return "Marked issue"; }
+        public int getIssueType() { return 0x08000000; }
+        public String getSeverity() { return "Low"; }
+        public String getConfidence() { return "Firm"; }
+        public String getIssueBackground() { return null; }
+        public String getRemediationBackground() { return null; }
+        public String getIssueDetail() { return "marked"; }
+        public String getRemediationDetail() { return null; }
+        public IHttpRequestResponse[] getHttpMessages() { return new IHttpRequestResponse[] { message }; }
+        public IHttpService getHttpService() { return message.getHttpService(); }
+        // Newer Burp jars declare these; older ones do not (no @Override).
+        public String getProtocol() { return "http"; }
+        public String getHost() { return "marked.test"; }
+        public int getPort() { return 80; }
     }
 
     @Override

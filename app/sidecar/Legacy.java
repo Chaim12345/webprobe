@@ -834,13 +834,16 @@ final class Legacy {
     static Object legacyMessage(HttpRequestResponse rr) {
         byte[] req = Messages.rawOf(rr.request());
         byte[] resp = rr.hasResponse() ? Messages.rawOf(rr.response()) : null;
-        return message(req, resp, Messages.svcOf(rr.request().httpService()), "", "");
+        Object plain = message(req, resp, Messages.svcOf(rr.request().httpService()), "", "");
+        List<int[]> q = LegacyCalls.pairs(rr.requestMarkers()), p = LegacyCalls.pairs(rr.responseMarkers());
+        return q.isEmpty() && p.isEmpty() ? plain : LegacyCalls.marked(plain, q, p);
     }
 
     static HttpRequestResponse montoyaMessage(Object legacyMessage) {
         Msg m = unpack(legacyMessage);
-        HttpRequest req = (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class);
-        HttpResponse resp = m.response == null || m.response.length == 0 ? null : (HttpResponse) Messages.response(m.response, null, HttpResponse.class);
+        HttpRequest req = (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class, LegacyCalls.markers(legacyMessage, "getRequestMarkers"));
+        HttpResponse resp = m.response == null || m.response.length == 0 ? null
+                : (HttpResponse) Messages.response(m.response, null, HttpResponse.class, LegacyCalls.markers(legacyMessage, "getResponseMarkers"));
         return Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE));
     }
 
