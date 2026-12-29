@@ -6116,11 +6116,9 @@ fn a_servers_own_marker_header_is_not_forwarded() {
 /// server sent, and a name that does not resolve from a refused connection.
 #[test]
 fn unreachable_websocket_server_gets_a_marked_502() {
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
     for (target, marker) in [
-        (format!("127.0.0.1:{port}"), "connect"),
+        // Not a port that was just free: another test's server may take it.
+        ("127.0.0.1:1".to_string(), "connect"),
         ("no-such-host.invalid:80".to_string(), "unknown-host"),
     ] {
         let shared = Shared::in_memory();
