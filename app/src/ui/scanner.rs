@@ -356,7 +356,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
 /// table's rows (the table's own filter and sort applied too). Rebuilt only
 /// when an issue, a filter or the sort changed: cloning every issue (with its
 /// advisory text) and sorting on every frame was a fixed cost per frame.
-fn issue_rows(
+pub(super) fn issue_rows(
     app: &mut App,
     only: Option<&std::collections::HashSet<u64>>,
 ) -> (
