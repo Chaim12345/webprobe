@@ -115,11 +115,11 @@ pub fn after_receive(shared: &Shared, ctx: &SendContext, to: SendTarget<'_>,
 
 **Behaviour change:** extension HTTP handlers now run on requests sent as a group, under the tool name Repeater, as they do for a single send. Platform authentication sends its known credentials up front; a group does not answer a 401, since a second request would spoil its timing. Release note.
 
-- [ ] **Step 1:** Write `a_group_runs_the_extension_handlers` (each of the five ways to send: the handler sees every tab as `Repeater`, its header reaches the origin, its response change is in the result) and `a_dropped_tab_does_not_hold_up_a_parallel_group` (three tabs, the handler drops the second: tabs 1 and 3 have responses, tab 2 has `request dropped by extension`, the run ends within 5 s; over HTTP/1.1 and HTTP/2).
-- [ ] **Step 2:** Run them. Expected: FAIL, the handler saw nothing.
-- [ ] **Step 3:** Extract both functions from `send_to`; `send_to` calls them. Run the Task 1 tests. Expected: PASS.
-- [ ] **Step 4:** `group_exchange::hooked` becomes a call of `before_send`, `finish_item` one of `after_receive`. In `h2_group`, a tab that is not sent leaves the burst instead of failing the whole group.
-- [ ] **Step 5:** Run `-E 'test(group) | test(send_stages)'`. Expected: PASS. Commit.
+- [x] **Step 1:** Write `a_group_runs_the_extension_handlers` (each of the five ways to send: the handler sees every tab as `Repeater`, its header reaches the origin, its response change is in the result) and `a_dropped_tab_does_not_hold_up_a_parallel_group` (three tabs, the handler drops the second: tabs 1 and 3 have responses, tab 2 has `request dropped by extension`, the run ends within 5 s; over HTTP/1.1 and HTTP/2).
+- [x] **Step 2:** Run them. Expected: FAIL, the handler saw nothing.
+- [x] **Step 3:** Extract both functions from `send_to`; `send_to` calls them. Run the Task 1 tests. Expected: PASS.
+- [x] **Step 4:** `group_exchange::hooked` becomes a call of `before_send`, `finish_item` one of `after_receive`. In `h2_group`, a tab that is not sent leaves the burst instead of failing the whole group.
+- [x] **Step 5:** Run `-E 'test(group) | test(send_stages)'`. Expected: PASS. Commit.
 
 ### Task 5: One WebSocket handshake
 
@@ -127,9 +127,9 @@ pub fn after_receive(shared: &Shared, ctx: &SendContext, to: SendTarget<'_>,
 
 **Interfaces:** produces `pub fn handle_websocket<C: ProxyIo>(shared: &Shared, client: &mut C, req: Vec<u8>, to: SendTarget<'_>)`; `handle_tls_websocket` and `TlsWsTunnel` go.
 
-- [ ] **Step 1:** Write `plain_and_tls_upgrades_take_the_same_steps`: for both schemes the session rule, match and replace rule, extension handler and scope drop are each applied once and in that order; and `a_redirected_upgrade_keeps_the_clients_target` from Review focus. Expected: PASS today; the order found is the one to keep.
-- [ ] **Step 2:** Write one preparation, one `connect_upstream(shared, to) -> Result<UpstreamConn, _>` (plain, TLS, or the legacy TLS connector) and one finish. Log lines and the 502 answer keep their text.
-- [ ] **Step 3:** Run `-E 'test(websocket) | test(ws_) | test(tunnel)'`. Expected: PASS. Commit.
+- [x] **Step 1:** Write `plain_and_tls_upgrades_take_the_same_steps`: for both schemes the session rule, match and replace rule, extension handler and scope drop are each applied once and in that order; and `a_redirected_upgrade_keeps_the_clients_target` from Review focus. Expected: PASS today; the order found is the one to keep.
+- [x] **Step 2:** Write one preparation, one `connect_upstream(shared, to) -> Result<UpstreamConn, _>` (plain, TLS, or the legacy TLS connector) and one finish. The event log now names the server for both kinds, and a client whose server cannot be reached for a TLS reason gets the 502 answer in every case.
+- [x] **Step 3:** Run `-E 'test(websocket) | test(ws_) | test(tunnel)'`. Expected: PASS. Commit.
 
 ---
 
@@ -138,7 +138,8 @@ pub fn after_receive(shared: &Shared, ctx: &SendContext, to: SendTarget<'_>,
 Each of these gets a plan of its own when its turn comes, in this order:
 
 1. **The middle of `deliver`** (the proxy's 672-line function): the same named steps, with interception and match and replace between them.
-2. **A macro step's target:** a stored macro names it only in the Host header. The step gets host, port and scheme fields; old projects are read as before.
-3. **`SendCtx` and a scope for each scan task** (ADR 0002, phase 3): task, budget and cancellation travel in the context, and the remaining thread-locals go.
-4. **A crawl that can be replayed** (#2259).
-5. **Settings beside what they configure:** `burp_config.rs` is split by section whenever a task touches one, not in one move.
+2. **Single Repeater sends:** Repeater runs the extension handlers itself, before the cookie jar and the session rules, because it reads the response as it arrives. Every other send runs them after. `before_send` should do it for Repeater too.
+3. **A macro step's target:** a stored macro names it only in the Host header. The step gets host, port and scheme fields; old projects are read as before.
+4. **`SendCtx` and a scope for each scan task** (ADR 0002, phase 3): task, budget and cancellation travel in the context, and the remaining thread-locals go.
+5. **A crawl that can be replayed** (#2259).
+6. **Settings beside what they configure:** `burp_config.rs` is split by section whenever a task touches one, not in one move.

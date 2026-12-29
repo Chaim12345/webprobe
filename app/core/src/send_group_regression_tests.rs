@@ -305,13 +305,8 @@ fn source_error_path_runs_post_request_macro_once_and_logs_error() {
     });
     let _tool = net::tool_scope("Repeater");
     let item = request(9);
-    let r = finish_item(
-        &shared,
-        &item,
-        &item.request,
-        Err("fixture failure".into()),
-        None,
-    );
+    let ready = prepare(&shared, &item).unwrap_or_else(|r| panic!("{:?}", r.error));
+    let r = finish_item(&shared, &item, ready, Err("fixture failure".into()));
     assert_eq!(r.error.as_deref(), Some("fixture failure"));
     server.join().unwrap();
     assert!(
@@ -582,4 +577,163 @@ fn an_out_of_scope_group_is_not_sent() {
     }
     assert!(listener.accept().is_err(), "nothing connected");
     assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 0);
+}
+
+/// Marks the requests and responses it is shown, and drops `/drop`.
+#[derive(Default)]
+struct Marker(Mutex<Vec<String>>);
+
+impl crate::ext_host::ProxyHooks for Marker {
+    fn extension_name(&self) -> &str {
+        "Group marker"
+    }
+    fn handle_http_request(
+        &self,
+        tool: &str,
+        _: &crate::ext_host::HttpService,
+        req: &mut Vec<u8>,
+        _: &mut crate::ext_host::Annotations,
+    ) -> crate::ext_host::ProxyAction {
+        self.0.lock().push(tool.to_string());
+        if req.starts_with(b"GET /drop ") {
+            return crate::ext_host::ProxyAction::Drop;
+        }
+        mark(req);
+        crate::ext_host::ProxyAction::Continue
+    }
+    fn handle_http_response(
+        &self,
+        _: &str,
+        _: &crate::ext_host::HttpService,
+        _: &[u8],
+        resp: &mut Vec<u8>,
+        _: &mut crate::ext_host::Annotations,
+    ) -> crate::ext_host::ProxyAction {
+        mark(resp);
+        crate::ext_host::ProxyAction::Continue
+    }
+}
+
+fn mark(message: &mut Vec<u8>) {
+    let at = message.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+    message.splice(at..at, b"x-marked: 1\r\n".iter().copied());
+}
+
+/// An origin over plain HTTP/1.1, or over HTTP/2 with TLS, that keeps the
+/// requests it gets.
+fn keeping_origin(shared: &Shared, http2: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
+    const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let log = got.clone();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let (log, config) = (log.clone(), config.clone());
+            std::thread::spawn(move || {
+                let keep = move |head: &[u8]| {
+                    log.lock().push(String::from_utf8_lossy(head).into_owned());
+                };
+                if !http2 {
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(20)));
+                    loop {
+                        let head = read_head(&mut socket);
+                        if head.is_empty() {
+                            return;
+                        }
+                        keep(&head);
+                        let _ = socket.write_all(ANSWER);
+                    }
+                }
+                let conn = rustls::ServerConnection::new(config).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, socket);
+                while tls.conn.is_handshaking() {
+                    if tls.conn.complete_io(&mut tls.sock).is_err() {
+                        return;
+                    }
+                }
+                let _ = tls.sock.set_read_timeout(Some(Duration::from_millis(20)));
+                let handler: crate::h2_server::Handler = Arc::new(move |request, mut out| {
+                    keep(&request);
+                    let _ = out.write_all(ANSWER);
+                });
+                crate::h2_server::serve(&mut tls, handler);
+            });
+        }
+    });
+    (port, got)
+}
+
+/// Extensions see a group's requests as they see a single send's, whichever
+/// way the group goes out, and a tab one of them drops holds up no other.
+#[test]
+fn a_group_runs_the_extension_handlers() {
+    for http2 in [false, true] {
+        for mode in [
+            GroupMode::Separate,
+            GroupMode::SingleConnection,
+            GroupMode::Parallel,
+        ] {
+            let shared = trusted();
+            let marker = Arc::new(Marker::default());
+            let hooks: Arc<dyn crate::ext_host::ProxyHooks> = marker.clone();
+            crate::ext_host::with_host(&shared, |host| {
+                host.extensions.push(crate::ext_host::LoadedExtension {
+                    enabled: true,
+                    hooks,
+                    source: None,
+                    launch: Default::default(),
+                });
+            });
+            let (port, got) = keeping_origin(&shared, http2);
+            let items = ["/a", "/drop", "/c"].map(|path| {
+                let mut item = request(port);
+                item.https = http2;
+                item.http2 = http2;
+                item.request =
+                    format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").into_bytes();
+                item
+            });
+            let (done, results) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                let keep = Mutex::new(Vec::new());
+                let report = |n: usize, r: GroupResult| keep.lock().push((n, r));
+                match mode {
+                    GroupMode::Parallel => run_parallel(&shared, &items, &cancel, report),
+                    mode => {
+                        let single = mode == GroupMode::SingleConnection;
+                        run_sequence(&shared, &items, single, &cancel, report)
+                    }
+                };
+                let _ = done.send(keep.into_inner());
+            });
+            let mut results = (results.recv_timeout(Duration::from_secs(60)))
+                .unwrap_or_else(|_| panic!("http2 {http2}, {mode:?}: the group hangs"));
+            results.sort_by_key(|(n, _)| *n);
+            assert_eq!(results.len(), 3, "http2 {http2}, {mode:?}");
+            for (n, result) in &results {
+                let at = format!("http2 {http2}, {mode:?}, tab {n}: {:?}", result.error);
+                if *n == 1 {
+                    let why = result.error.as_deref();
+                    assert_eq!(why, Some("request dropped by extension"), "{at}");
+                    assert!(result.response.is_none(), "{at}");
+                    continue;
+                }
+                let response = result.response.as_deref().unwrap_or_else(|| panic!("{at}"));
+                let response = String::from_utf8_lossy(response);
+                assert!(response.contains("x-marked: 1"), "{at}: {response}");
+                let sent = String::from_utf8_lossy(&result.sent);
+                assert!(sent.contains("x-marked: 1"), "{at}: {sent}");
+            }
+            let got = got.lock();
+            assert_eq!(got.len(), 2, "http2 {http2}, {mode:?}: {got:?}");
+            assert!(got.iter().all(|r| r.contains("x-marked: 1")), "{got:?}");
+            assert_eq!(*marker.0.lock(), ["Repeater"; 3], "http2 {http2}, {mode:?}");
+        }
+    }
 }
