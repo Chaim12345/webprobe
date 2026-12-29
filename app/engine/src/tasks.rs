@@ -31,6 +31,8 @@ pub struct ScanOps {
     pub crawl_only: fn(&Arc<Shared>, &[String]),
     pub start_active_scan: StartActiveScan,
     pub pooled_oob: fn(&Shared, &[u8]) -> OobSlots,
+    /// Prepared payloads for the slots of a request that has changed since.
+    pub refit_oob: fn(&Shared, &[u8], OobSlots) -> OobSlots,
     /// SMTP header injection pairs for a plain audit (F-05, #1299).
     pub pooled_smtp: fn(&Shared, &[u8]) -> Vec<SmtpOob>,
     /// Open the stored-input batch for one task (dropped as the task ends);
@@ -964,6 +966,29 @@ fn take_settings(shared: &Shared, id: u64) {
     }
 }
 
+/// `e`, an item of task `id`, with the token that a session rule adds
+/// (`net::show_rule_token`), and its `prepared` payloads made to fit: they are
+/// named after the insertion points, which the header adds to.
+fn show_rule_token(shared: &Shared, id: u64, e: &mut HistEntry, prepared: Option<&mut OobSlots>) {
+    // An extension's audit keeps to the request it was given. A passive one
+    // sends nothing, not even a rule's macro, and one with ranges, which are
+    // offsets into that request, leaves the header alone.
+    let as_given = |plan: crate::audit_plan::AuditPlan| {
+        plan.mode == crate::audit_plan::Mode::Passive || plan.ranges.is_some()
+    };
+    if crate::audit_plan::plan_of(shared, id).is_some_and(as_given) {
+        return;
+    }
+    let before = e.req_raw.len();
+    crate::net::show_rule_token(shared, e);
+    if e.req_raw.len() != before
+        && let Some(oob) = prepared.filter(|oob| !oob.is_empty())
+        && let Some(ops) = scan_ops()
+    {
+        *oob = (ops.refit_oob)(shared, &e.req_raw, std::mem::take(oob));
+    }
+}
+
 /// What task `id` does, start to end; [`run_to_the_end`] ends it.
 fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // #1428: the task works for its own run; the threads it starts carry it
@@ -1037,8 +1062,9 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             if state_of(shared, id) == Some(TaskState::Cancelled) {
                 return false;
             }
+            let (mut e, mut prepared) = (e, prepared);
+            show_rule_token(shared, id, &mut e, prepared.as_mut().map(|(oob, _)| oob));
             // #2224: a form's one-time token is renewed as the audit goes.
-            let mut e = e;
             let _tokens = crate::form_tokens::learn(shared, &mut e);
             ItemErrors::begin(shared);
             let (oob, smtp) = prepared.unwrap_or_else(|| {

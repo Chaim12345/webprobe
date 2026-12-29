@@ -213,6 +213,35 @@ fn a_point_that_fails_beside_its_helper_is_skipped() {
     assert_eq!(names(&log), Vec::<&str>::new());
 }
 
+/// A check that ends well at the moment the point fails does not undo that.
+#[test]
+fn a_point_that_has_failed_stays_so() {
+    let shared = Arc::new(Shared::in_memory());
+    let cx = timing_gate_tests::ctx(&shared, 9);
+    const ROUNDS: usize = 20_000;
+    let points: Vec<_> = (0..ROUNDS).map(|_| PointChecks::new(&cx, &[], 1)).collect();
+    let round = std::sync::atomic::AtomicUsize::new(0);
+    // The two sides of a round start together.
+    let meet = |at: usize| {
+        round.fetch_add(1, Ordering::SeqCst);
+        while round.load(Ordering::SeqCst) < 2 * (at + 1) {
+            std::hint::spin_loop();
+        }
+    };
+    let counts = |check_failed: bool| {
+        for (at, point) in points.iter().enumerate() {
+            meet(at);
+            point.count(check_failed);
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| counts(false));
+        counts(true);
+    });
+    let undone = points.iter().filter(|p| !p.failed()).count();
+    assert_eq!(undone, 0, "of {ROUNDS}");
+}
+
 /// Each name in the list is a check, so a renamed one is not left out unseen.
 #[test]
 fn the_checks_on_their_own_are_checks() {

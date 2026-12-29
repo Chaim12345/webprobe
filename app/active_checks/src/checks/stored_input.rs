@@ -512,7 +512,7 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
     // Nothing to put back (no injection exchange was kept), or no page to
     // look at: the pages are asked once, as before, and nothing is re-sent.
     if storing.is_empty() || pages == 0 {
-        sweep_once(shared, collect_gen);
+        sweep_once(shared, collect_gen, None);
         return;
     }
     // One point at a time while affordable: each injection request keeps
@@ -529,7 +529,7 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
                 let _ = send_one(shared, item.https, &item.host, item.port, request);
                 bump_progress(shared);
             }
-            sweep_once(shared, collect_gen);
+            sweep_once(shared, collect_gen, Some(*item));
         }
     } else if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
         for item in storing {
@@ -537,11 +537,11 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
                 return;
             }
             replant(Some(item));
-            sweep_once(shared, collect_gen);
+            sweep_once(shared, collect_gen, Some(item));
         }
     } else {
         replant(None);
-        sweep_once(shared, collect_gen);
+        sweep_once(shared, collect_gen, None);
     }
     influence_sweep(shared);
 }
@@ -665,8 +665,10 @@ fn pages_at_once(shared: &Shared) -> usize {
 /// the other items' points. The plain pages go first and side by side: asked
 /// one by one, they made the stage as long as the site has pages (#2162).
 /// Those with parameters follow one at a time, since each may put its own
-/// value where the token is.
-fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
+/// value where the token is. So do those that store a value of their path:
+/// one whose token has come back, and `planted`, the item whose token was
+/// just put back.
+fn sweep_once(shared: &Arc<Shared>, collect_gen: u64, planted: Option<usize>) {
     let report = {
         let slot = crate::scan_config::run_config(shared);
         let config = slot.lock();
@@ -697,10 +699,11 @@ fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
             }
         }
     };
+    let by_path = shared.scan.run().stored.storing_from_path(planted);
     let (first, then): (Vec<_>, Vec<_>) = (shared.scan.run().stored.items().into_iter())
         .enumerate()
         .filter(|(_, item)| retrievable(item))
-        .partition(|(_, item)| plain(item));
+        .partition(|(index, item)| plain(item) && !by_path.contains(index));
     // Only answers that show a token are kept, and they are looked at in the
     // items' order, so the pairs do not depend on which page was quickest.
     let showing = webprobe_support::sync::Mutex::new(Vec::new());
@@ -747,8 +750,10 @@ fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
 }
 
 /// Stage A4 (burp.Zwp6 / Zh7d): every stored check on every recorded pair,
-/// in the order the pairs were found. Stops at the next pair (and inside a
-/// check, at the next send) once the scan is stopped.
+/// in the order the pairs were found. The checks that store plain words go
+/// over all pairs first: two fields may share a store, and what breaks out of
+/// its place hides the words of either behind it (#1459). Stops at the next
+/// pair (and inside a check, at the next send) once the scan is stopped.
 pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
     let pairs = shared.scan.run().stored.pairs();
     if pairs.is_empty() {
@@ -761,12 +766,20 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         "Scanner: stored input stage",
         &[Field::Count("pairs", pairs.len() as u64)],
     );
-    for pair in pairs {
+    let pairs: Vec<PairCtx> = (pairs.into_iter())
+        .map(|pair| PairCtx::new(shared.clone(), pair).with_collect_gen(collect_gen))
+        .collect();
+    let breaks_out = |c: &&dyn StoredCheck| c.id() == StoredXss.id();
+    let plain_words = STORED_CHECKS.iter().position(breaks_out).unwrap_or(0);
+    let (first, then) = STORED_CHECKS.split_at(plain_words);
+    let rounds = [first, then];
+    let turns = (rounds.iter()).flat_map(|checks| pairs.iter().map(move |cx| (cx, *checks)));
+    for (cx, checks) in turns {
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
-        let cx = PairCtx::new(shared.clone(), pair.clone()).with_collect_gen(collect_gen);
-        for check in STORED_CHECKS {
+        let pair = &cx.pair;
+        for check in checks {
             if pair.influence && check.id() != SqlInjectionSecondOrder.id() {
                 continue;
             }
@@ -778,7 +791,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
                 && config.check_enabled(check.id())
                 && !(check.server_side() && config.skips_server_side(&pair.point))
             {
-                check.run(&cx);
+                check.run(cx);
             }
         }
     }

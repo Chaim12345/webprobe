@@ -7,7 +7,7 @@
 //! endpoints and secrets" site-map action and the `js_recon` agent tool,
 //! and over fetched pages and their scripts in `webprobe-headless jsrecon`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An endpoint a script or page names.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -253,12 +253,21 @@ const FILLED_IN: &str = "1";
 /// minifier uses the same few for everything.
 const SHORT_NAME_FOR: usize = 2_000;
 
+/// The longest address that is put together. `x = x + "/a"` over and over
+/// makes each one longer than the last, and no server takes them.
+const LONGEST_BUILT: usize = 2_048;
+/// How many addresses one script gives, and how many bytes of bases are kept
+/// for them.
+const MOST_BUILT: usize = 10_000;
+const MOST_BASES: usize = 8 * 1024 * 1024;
+
 /// The addresses `text` puts together from a base and the rest, or with a
 /// value in the middle, with [`FILLED_IN`] for each value:
 /// `` `${API}/users/${id}` ``, `this.host + "/search?q=" + term`. The base is
 /// what its name was last given before that: `const API = "/api/v1"`. A base
-/// that is not known is taken for the site's own address.
-fn built_urls(text: &str) -> Vec<String> {
+/// that is not known is taken for the site's own address. One that starts with
+/// the name of another host is left out: the script fills that name in.
+fn built_urls(text: &str) -> BTreeSet<String> {
     use std::sync::LazyLock;
     static BASE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
@@ -282,50 +291,85 @@ fn built_urls(text: &str) -> Vec<String> {
     fn last_name(expression: &str) -> &str {
         expression.rsplit('.').next().unwrap_or(expression)
     }
-    let mut bases: BTreeMap<&str, Vec<(usize, String)>> = BTreeMap::new();
-    let known = |bases: &BTreeMap<&str, Vec<(usize, String)>>, expression: &str, at: usize| {
+    /// What each name was given and where; None for more than is kept.
+    type Bases<'a> = BTreeMap<&'a str, Vec<(usize, Option<String>)>>;
+    /// The base `expression` stands for at `at`, empty when it is not known.
+    /// None when it is known and was more than is kept.
+    fn known<'b>(bases: &'b Bases, expression: &str, at: usize) -> Option<(bool, &'b str)> {
         let name = last_name(expression);
-        let given = bases.get(name)?;
-        let (since, base) = &given[given.partition_point(|(p, _)| *p < at).checked_sub(1)?];
-        (name.len() > 2 || at - since < SHORT_NAME_FOR).then(|| base.clone())
+        let last = bases.get(name).and_then(|given| {
+            let before = given.partition_point(|(p, _)| *p < at);
+            given.get(before.checked_sub(1)?)
+        });
+        match last {
+            Some((since, base)) if name.len() > 2 || at - since < SHORT_NAME_FOR => {
+                Some((true, base.as_deref()?))
+            }
+            _ => Some((false, "")),
+        }
+    }
+    let join = |base: &str, rest: &str| {
+        let base = base.trim_end_matches('/');
+        (base.len() + rest.len() <= LONGEST_BUILT).then(|| format!("{base}{rest}"))
     };
-    let join = |base: &str, rest: &str| format!("{}{rest}", base.trim_end_matches('/'));
+    let mut bases = Bases::new();
+    let mut kept = 0;
     for c in BASE.captures_iter(text) {
         let (Some(name), Some(value)) = (c.get(1), c.get(4)) else {
             continue;
         };
         let on = c.get(2).or_else(|| c.get(3));
-        let base = on.and_then(|on| known(&bases, on.as_str(), on.start()));
-        let value = join(&base.unwrap_or_default(), value.as_str());
+        let base = on.map_or(Some((false, "")), |on| {
+            known(&bases, on.as_str(), on.start())
+        });
+        let value = base
+            .and_then(|(_, base)| join(base, value.as_str()))
+            .filter(|value| kept + value.len() <= MOST_BASES);
+        kept += value.as_ref().map_or(0, String::len);
         bases
             .entry(name.as_str())
             .or_default()
             .push((name.start(), value));
     }
-    let mut out = Vec::new();
+    let mut out = BTreeSet::new();
+    let mut add = |url: Option<String>| {
+        if let Some(url) = url.filter(|url| !url.starts_with("//")) {
+            out.insert(url);
+        }
+        out.len() < MOST_BUILT
+    };
     for c in TEMPLATE.captures_iter(text) {
         let (Some(whole), Some(rest)) = (c.get(0), c.get(2)) else {
             continue;
         };
-        let base = (c.get(1)).and_then(|on| known(&bases, on.as_str(), whole.start()));
-        if base.is_none() && c.get(1).is_none() && !rest.as_str().contains("${") {
+        if c.get(1).is_none() && !rest.as_str().contains("${") {
             continue;
         }
+        let base = c.get(1).map_or(Some((false, "")), |on| {
+            known(&bases, on.as_str(), whole.start())
+        });
+        let Some((_, base)) = base else { continue };
         let rest = VALUE.replace_all(rest.as_str(), FILLED_IN);
-        out.push(join(&base.unwrap_or_default(), &rest));
+        if !add(join(base, &rest)) {
+            return out;
+        }
     }
     for c in JOINED.captures_iter(text) {
         let (Some(on), Some(rest)) = (c.get(1), c.get(2)) else {
             continue;
         };
-        let Some(base) = known(&bases, on.as_str(), on.start()) else {
+        let Some((true, base)) = known(&bases, on.as_str(), on.start()) else {
             continue;
         };
-        let mut url = join(&base, rest.as_str());
-        if c.get(3).is_some() && url.ends_with(['/', '=']) {
-            url.push_str(FILLED_IN);
+        let url = join(base, rest.as_str()).map(|mut url| {
+            if c.get(3).is_some() && url.ends_with(['/', '=']) {
+                url.push_str(FILLED_IN);
+            }
+            url
+        });
+        if !add(url) {
+            return out;
         }
-        out.push(url);
     }
     out
 }
@@ -484,6 +528,41 @@ mod tests {
             !got.iter().any(|g| g.contains("of") || g == "/1"),
             "{got:?}"
         );
+    }
+
+    /// Each step of `x = x + "/a"` is one longer than the last: kept whole,
+    /// a few MB of them came to hundreds of GB.
+    #[test]
+    fn a_base_that_grows_with_every_line_is_given_up() {
+        let script = format!("x=\"/api\";{}", "x=x+\"/a\";".repeat(300_000));
+        let got = built_urls(&script);
+        assert!(got.contains("/api/a/a"));
+        assert!(got.iter().all(|url| url.len() <= LONGEST_BUILT));
+        // A name whose value was given up is not taken for the site itself.
+        assert!(!got.contains("/a"), "{:?}", got.first());
+        // One long base that is used again and again.
+        let long = format!("/{}", "b".repeat(LONGEST_BUILT - 100));
+        let uses: String = (0..100_000).map(|n| format!("f(base+\"/{n}\");")).collect();
+        let got = built_urls(&format!("base=\"{long}\";{uses}"));
+        assert_eq!(got.len(), MOST_BUILT);
+        // Many long bases are kept up to a limit.
+        let names: String = (0..5_000)
+            .map(|n| format!("n{n}k=base+\"/x\";f(n{n}k+\"/{n}\");"))
+            .collect();
+        let got = built_urls(&format!("base=\"{long}\";{names}"));
+        let held = MOST_BASES / long.len();
+        assert!(got.contains(&format!("{long}/x/7")));
+        assert!(
+            (held - 100..=held + 1).contains(&got.len()),
+            "{}",
+            got.len()
+        );
+    }
+
+    #[test]
+    fn a_host_that_the_script_fills_in_is_no_address() {
+        let got = endpoints_in(r#"load(`//${cdn}/app/main`); load(`/${lang}/app/main`);"#);
+        assert_eq!(got, ["/1/app/main"]);
     }
 
     /// A minifier gives the same letter to one thing after another.

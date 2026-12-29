@@ -5041,6 +5041,60 @@ fn a_stored_breakout_does_not_hide_the_style_position() {
     }
 }
 
+/// #1459: the same page with two fields that share its store. The breakout
+/// stored through the first must not hide the style position of the second.
+#[test]
+fn a_breakout_stored_by_one_field_does_not_hide_another_fields_style_position() {
+    let log = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = super::tests::lab_serve(listener, move |method, _, raw| {
+        let mut log = log.lock();
+        let body = if method == "POST" {
+            let sent = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            for (_, value) in sent.split('&').filter_map(|pair| pair.split_once('=')) {
+                log.push(webprobe_support::util::url_decode(value));
+            }
+            "saved".to_string()
+        } else {
+            let rules: Vec<String> = log.iter().map(|c| format!("p{{color:{c};}}")).collect();
+            format!(
+                "<html><head><style>{}</style></head></html>",
+                rules.concat()
+            )
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let shared = Shared::in_memory();
+    let stored = &shared.scan.run().stored;
+    let mut add = |method: &str, path: &str, body: &str| {
+        let entry = guestbook_entry(port, method, path, body);
+        stored.add_item(webprobe_stored::stored::Item {
+            req: String::from_utf8_lossy(&entry.req_raw).into_owned(),
+            entry,
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+        })
+    };
+    let form = add("POST", "/theme", "c=red&d=blue");
+    let page = add("GET", "/page", "");
+    for (name, value) in [("c", "red"), ("d", "blue")] {
+        let token = stored.token(form, &InsertionPoint::new(IpKind::Body, name, value));
+        assert_eq!(stored.observe(page, b"", token.as_bytes()).len(), 1);
+    }
+    checks::run_stored_stage(&shared, 0);
+    for name in ["CSS injection (stored)", "Cross-site scripting (stored)"] {
+        let found = issues_named(&shared, name);
+        for field in ["c", "d"] {
+            let of_field = |i: &&ScanIssue| i.insertion_point.split(' ').next() == Some(field);
+            assert_eq!(found.iter().filter(of_field).count(), 1, "{name}: {field}");
+        }
+    }
+}
+
 /// Stage A4's stored open redirection: input stored by POST /comment
 /// becomes the Location of GET /go. A retrieval page that only shows the
 /// input (GET /list) is not a redirect.

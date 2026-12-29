@@ -888,6 +888,15 @@ pub fn pool_state(shared: &crate::net::Shared) -> PoolStateSlot {
     shared.tool_state.get_or_insert()
 }
 
+/// One request that has no answer yet, for as long as this lives.
+struct Unanswered<'a>(&'a PoolState);
+
+impl Drop for Unanswered<'_> {
+    fn drop(&mut self) {
+        (self.0.unanswered).fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl PoolState {
     pub fn options(&self) -> PoolOptions {
         self.options
@@ -920,6 +929,13 @@ impl PoolState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe(Instant::now(), status, &options);
+    }
+
+    /// Count a request that goes out until the result is dropped, by a panic
+    /// in the send too.
+    fn goes_out(&self) -> Unanswered<'_> {
+        (self.unanswered).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Unanswered(self)
     }
 
     /// How many of the pool's requests wait for their answers.
@@ -1185,15 +1201,13 @@ pub(crate) fn pooled_timed(
         return Default::default();
     };
     let pool = run_pool_state(shared);
-    pool.unanswered
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let out = pool.goes_out();
     let up = if https {
         crate::net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {
         crate::net::send_raw_with(shared, ctx, host, port, raw, None)
     };
-    pool.unanswered
-        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    drop(out);
     let took = started.elapsed();
     // A page that answers every request with "too many" tells a check
     // nothing: such a request counts as failed for `scanner.error_handling`,
@@ -1388,6 +1402,18 @@ mod tests {
         ))
         .unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_send_that_panics_is_not_waited_for() {
+        let pool = PoolState::default();
+        let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _out = pool.goes_out();
+            assert_eq!(pool.unanswered(), 1);
+            panic!("a send that fails");
+        }));
+        assert!(sent.is_err());
+        assert_eq!(pool.unanswered(), 0);
     }
 
     #[test]

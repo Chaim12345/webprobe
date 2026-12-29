@@ -94,9 +94,12 @@ pub(super) fn probe(cx: &ScanCtx, ip: &InsertionPoint) -> bool {
     );
     // "Or true" on a request that writes would write to every record.
     let method = cx.req.split(' ').next().unwrap_or("");
-    let writes =
-        !matches!(method, "GET" | "POST" | "HEAD") || nosql_checks::write_path(&cx.entry.path);
-    if !value_point || writes {
+    let writes = || {
+        !matches!(method, "GET" | "POST" | "HEAD")
+            || nosql_checks::write_path(&cx.entry.path)
+            || crate::scan::graphql_writes(cx.req.as_bytes())
+    };
+    if !value_point || writes() {
         return false;
     }
     let Some(original) = cx.baseline.resp.as_deref() else {

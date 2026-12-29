@@ -641,6 +641,23 @@ pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, Strin
     pooled_for(shared, oob_slots(shared, req_raw))
 }
 
+/// The payloads `prepared` for a request before it became `req_raw`, given to
+/// the slots it has now: a payload is only an address until it is sent. Slots
+/// that are new get theirs from the pool.
+pub fn refit_oob(
+    shared: &Shared,
+    req_raw: &[u8],
+    prepared: Vec<(String, String, String)>,
+) -> Vec<(String, String, String)> {
+    let mut slots = oob_slots(shared, req_raw);
+    let new = slots.split_off(prepared.len().min(slots.len()));
+    let mut out: Vec<_> = (slots.into_iter().zip(prepared))
+        .map(|(slot, (_, token, dns))| (slot, token, dns))
+        .collect();
+    out.extend(pooled_for(shared, new));
+    out
+}
+
 /// One pooled payload for each of `slots`, as far as the pool goes.
 fn pooled_for(shared: &Shared, slots: Vec<String>) -> Vec<(String, String, String)> {
     if slots.is_empty() {

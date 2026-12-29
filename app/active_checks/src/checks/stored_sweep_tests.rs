@@ -37,7 +37,8 @@ fn site(together: usize) -> (u16, Arc<Mutex<Seen>>) {
                     g.asked.push(target.clone());
                     g.open += 1;
                     g.most = g.most.max(g.open);
-                    if let Some((_, value)) = target.split_once("note=") {
+                    let value = target.split_once("note=");
+                    if let Some((_, value)) = value.or(target.split_once("/save/")) {
                         g.slot = value.to_string();
                     }
                 }
@@ -91,7 +92,10 @@ fn batch(port: u16, limit: usize, paths: &[&str]) -> Arc<Shared> {
     }
     let first = run.stored.item(0).unwrap();
     let points = audit_points(&first.req, &Default::default());
-    let point = points.iter().find(|p| p.name == "note").unwrap();
+    // `/save?note=old` or `/save/old`.
+    let point = (points.iter())
+        .find(|p| p.name == "note" || p.value == "old")
+        .unwrap();
     let token = run.stored.token(0, point);
     let planted = inject_payload(&first.req, point, &token);
     run.stored.note_injection(&token, planted.as_bytes(), None);
@@ -129,6 +133,20 @@ fn a_page_that_writes_the_value_waits_for_those_that_read_it() {
     assert_eq!(asked[3..], ["/save?note=old", "/other?note=older"]);
 }
 
+/// So does one that stores a part of its path, which no query string shows.
+#[test]
+fn a_page_that_writes_from_its_path_waits_as_well() {
+    let (port, seen) = site(2);
+    let shared = batch(port, 10, &["/save/old", "/a", "/b"]);
+    sweep_retrievals(&shared, 0);
+    assert_eq!(found_on(&shared), ["/a", "/b"]);
+    // Its token is known to come back now, whichever token was put back last.
+    sweep_once(&shared, 0, None);
+    let asked = seen.lock().unwrap().asked.clone();
+    assert!(asked[0].starts_with("/save/zwq7"), "{asked:?}");
+    assert_eq!((&*asked[3], &*asked[6]), ("/save/old", "/save/old"));
+}
+
 #[test]
 fn a_request_limit_holds_for_the_pages_of_a_sweep() {
     for limit in [1, 2] {
@@ -145,6 +163,6 @@ fn a_stopped_scan_reads_no_page() {
     let (port, seen) = site(1);
     let shared = batch(port, 10, &["/save?note=old", "/a", "/b"]);
     shared.scan.run().stop.store(true, Ordering::SeqCst);
-    sweep_once(&shared, 0);
+    sweep_once(&shared, 0, None);
     assert_eq!(seen.lock().unwrap().asked, Vec::<String>::new());
 }
