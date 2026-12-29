@@ -224,6 +224,11 @@ pub trait ResponseSink {
     /// Streaming: what arrived so far was handed over and the reader is
     /// about to wait for more (a moment to show it).
     fn flush(&mut self) {}
+    /// The streamed response as a whole, once, from a sink that kept it: what
+    /// the extension handlers, the cookie jar and the Logger then get.
+    fn take_whole(&mut self) -> Option<Vec<u8>> {
+        None
+    }
     /// True once this sink has taken a response as a streaming one, or a
     /// request body from its sender: what it was given has gone on, so the
     /// exchange cannot be made again behind its back.
@@ -551,11 +556,6 @@ impl<'a> LiveSink<'a> {
         }
     }
 
-    /// The whole streamed response, when the response was streaming.
-    pub fn into_response(self) -> Option<Vec<u8>> {
-        self.streaming.then_some(self.shown)
-    }
-
     /// True when bytes past [`LIVE_MAX`] were dropped.
     pub fn cut(&self) -> bool {
         self.cut
@@ -583,6 +583,10 @@ impl ResponseSink for LiveSink<'_> {
     }
     fn streamed(&self) -> bool {
         self.streaming
+    }
+    fn take_whole(&mut self) -> Option<Vec<u8>> {
+        let kept = self.streaming && !self.shown.is_empty();
+        kept.then(|| std::mem::take(&mut self.shown))
     }
     fn payload(&mut self, bytes: &[u8]) {
         let room = LIVE_MAX.saturating_sub(self.shown.len());

@@ -15,6 +15,8 @@ pub struct Outgoing<'a> {
     annotations: Annotations,
     /// Its credentials come from the settings.
     pub(super) preempted: bool,
+    /// The request before the settings' credentials were added to it.
+    without_credentials: Option<Cow<'a, [u8]>>,
 }
 
 impl Outgoing<'_> {
@@ -25,7 +27,16 @@ impl Outgoing<'_> {
             tool: self.tool,
             annotations: self.annotations,
             preempted: self.preempted,
+            without_credentials: (self.without_credentials)
+                .map(|request| Cow::Owned(request.into_owned())),
         }
+    }
+
+    /// Send `authed` from here on: the request with credentials that the user
+    /// did not write into it.
+    pub(super) fn add_credentials(&mut self, authed: Vec<u8>) {
+        let before = std::mem::replace(&mut self.request, Cow::Owned(authed));
+        self.without_credentials.get_or_insert(before);
     }
 }
 
@@ -41,8 +52,7 @@ fn not_sent(why: String) -> Upstream {
 /// credentials a server is known to want. Err: the request must not be sent,
 /// and this is its outcome, logged where it belongs in the Logger.
 ///
-/// `caller_sink`: the caller reads the response as it arrives, and runs the
-/// extension handlers itself (Repeater, the Proxy).
+/// `caller_sink`: the caller reads the response as it arrives.
 pub fn before_send<'a>(
     shared: &Shared,
     ctx: &SendContext,
@@ -87,29 +97,32 @@ pub fn before_send<'a>(
             let handled = Some(HandledExchange {
                 request: owned,
                 annotations,
+                without_credentials: None,
             });
             return Err(Upstream { handled, ..up }.into());
         }
         request = Cow::Owned(owned);
     }
-    // Platform authentication: a server that asked for Basic before gets
-    // the credential from the start.
-    if let Some(fresh) = super::api_auth::preemptive(shared, ctx, host, &request) {
-        request = Cow::Owned(fresh);
-    }
-    let mut preempted = false;
-    if !ctx.as_written
-        && let Some(authed) = super::platform_auth::preemptive(shared, host, port, https, &request)
-    {
-        request = Cow::Owned(authed);
-        preempted = true;
-    }
-    Ok(Outgoing {
+    let mut out = Outgoing {
         request,
         tool,
         annotations,
-        preempted,
-    })
+        preempted: false,
+        without_credentials: None,
+    };
+    // Platform authentication: a server that asked for Basic before gets
+    // the credential from the start.
+    if let Some(fresh) = super::api_auth::preemptive(shared, ctx, host, &out.request) {
+        out.add_credentials(fresh);
+    }
+    if !ctx.as_written
+        && let Some(authed) =
+            super::platform_auth::preemptive(shared, host, port, https, &out.request)
+    {
+        out.add_credentials(authed);
+        out.preempted = true;
+    }
+    Ok(out)
 }
 
 /// What follows the last response to `out`, or its failure: the question for
@@ -134,6 +147,7 @@ pub fn after_receive(
         up.handled = Some(HandledExchange {
             request: request.to_vec(),
             annotations: std::mem::take(annotations),
+            without_credentials: (out.without_credentials.take()).map(Cow::into_owned),
         });
     }
     jar_response(shared, ctx, host, request, up);

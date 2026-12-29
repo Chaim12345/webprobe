@@ -223,7 +223,8 @@ pub struct FollowResult {
 
 /// One send. A streaming response (Settings > Network > HTTP > Streaming
 /// responses) is shown as it arrives through `progress` and comes back
-/// whole when it ends, is cancelled or goes idle for 10 minutes.
+/// whole when it ends, is cancelled or goes idle for 10 minutes. `bytes`
+/// becomes the request that was sent.
 fn send_once(
     shared: &net::Shared,
     service: &Service,
@@ -232,29 +233,6 @@ fn send_once(
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> net::Upstream {
-    use webprobe_core::ext_host::{self, Annotations, HttpService};
-    // Snapshot without holding the registry while the extension runs.
-    let exts = ext_host::active_hooks(shared);
-    let svc = HttpService::new(&service.host, service.port, service.https);
-    let mut ann = Annotations::default();
-    // The exact bytes, also of what an extension made of them, go out and to
-    // the response handlers; only the editor is text.
-    if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, bytes, &mut ann) {
-        // A handler's spoof answers the send: nothing goes out and no
-        // response handler runs (Burp 2026.7).
-        if let Some(resp) = ann.spoofed_response.take() {
-            return net::Upstream {
-                resp: Some(resp),
-                error: None,
-                ..net::Upstream::default()
-            };
-        }
-        return net::Upstream {
-            resp: None,
-            error: Some("request dropped by extension".into()),
-            ..net::Upstream::default()
-        };
-    }
     let line = bytes.split(|b| *b == b'\n').next().unwrap_or_default();
     let line = String::from_utf8_lossy(line);
     let target = line.split_whitespace().nth(1).unwrap_or("/");
@@ -274,15 +252,11 @@ fn send_once(
             webprobe_core::streaming::LIVE_MAX >> 20
         ));
     }
-    if let Some(whole) = sink.into_response() {
-        up.resp = Some(whole);
-        up.error = None;
-    }
-    if let Some(resp) = up.resp.as_mut()
-        && !ext_host::run_http_response_hooks(&exts, "Repeater", &svc, bytes, resp, &mut ann)
-    {
-        up.resp = None;
-        up.error = Some("response dropped by extension".into());
+    // A redirection is made from the request as the session rules and the
+    // extensions left it. Credentials of the settings are added anew to each
+    // request: one that repeated them would look like the user's own.
+    if let Some(handled) = up.handled.take() {
+        *bytes = handled.without_credentials.unwrap_or(handled.request);
     }
     up
 }
