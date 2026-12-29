@@ -101,6 +101,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
             crate::confirm::Confirm::remove("Clear cookie jar", n, "cookie", "cookies")
         }) {
             jar.cookies.clear();
+            jar.expired.clear();
         }
     });
     let mut remove = None;
@@ -235,6 +236,9 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
         let mut live = app.shared.session.cookie_jar.lock();
         live.update_from = jar.update_from;
         live.apply_to = jar.apply_to;
+        if jar.expired.is_empty() {
+            live.expired.clear();
+        }
         if jar.cookies.len() != before.cookies.len() {
             live.cookies
                 .retain(|c| jar.cookies.contains(c) || !before.cookies.contains(c));

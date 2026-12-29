@@ -298,9 +298,22 @@ fn percent_encode_preset(s: &str) -> String {
     out
 }
 
+/// The names and values of the fields of a multipart body, files left out.
+fn multipart_values(body: &[u8], content_type: &str) -> Vec<(String, String)> {
+    webprobe_support::parameters::multipart_fields(body, content_type)
+        .into_iter()
+        .filter(|field| !field.is_file)
+        .map(|field| {
+            let value = String::from_utf8_lossy(&body[field.value]).into_owned();
+            (field.name, value)
+        })
+        .collect()
+}
+
 /// Where `name` sits in `request`, as Burp's macro parameter types name it,
 /// with its current value: the query string (`url`), a URL-encoded form body
-/// (`body_url_encoded`) or a JSON body member (`json`). None when the
+/// (`body_url_encoded`), a multipart body (`body_multipart`) or a JSON body
+/// member (`json`). None when the
 /// request does not carry it in any of those.
 pub fn param_location(request: &[u8], name: &str) -> Option<(&'static str, String)> {
     let parts = webprobe_support::util::parse_http(request);
@@ -328,6 +341,11 @@ pub fn param_location(request: &[u8], name: &str) -> Option<(&'static str, Strin
     let body = String::from_utf8_lossy(&request[head_len..]);
     if media == "application/x-www-form-urlencoded" {
         return pair_value(&body).map(|v| ("body_url_encoded", v));
+    }
+    if media.starts_with("multipart/") {
+        let values = multipart_values(&request[head_len..], &ct);
+        let of_name = values.into_iter().find(|(n, _)| n == name);
+        return of_name.map(|(_, value)| ("body_multipart", value));
     }
     if media == "application/json" || media.ends_with("+json") {
         let json: serde_json::Value = serde_json::from_str(&body).ok()?;
@@ -377,12 +395,17 @@ pub fn param_values(request: &[u8], name: &str) -> Vec<(&'static str, String)> {
     if let Some((_, query)) = target.and_then(|target| target.split_once('?')) {
         pairs("url", query);
     }
-    let kind = webprobe_support::util::get_header(&parts.headers, "Content-Type");
-    let kind = kind.unwrap_or_default().to_ascii_lowercase();
+    let content_type = webprobe_support::util::get_header(&parts.headers, "Content-Type");
+    let content_type = content_type.unwrap_or_default();
+    let kind = content_type.to_ascii_lowercase();
     let kind = kind.split(';').next().unwrap_or_default().trim();
     let body = String::from_utf8_lossy(&request[head_len..]);
     if kind == "application/x-www-form-urlencoded" {
         pairs("body_url_encoded", &body);
+    } else if kind.starts_with("multipart/") {
+        let values = multipart_values(&request[head_len..], &content_type);
+        let of_name = values.into_iter().filter(|(n, _)| n == name);
+        out.extend(of_name.map(|(_, value)| ("body_multipart", value)));
     } else if kind == "application/json" || kind.ends_with("+json") {
         match serde_json::from_str(&body) {
             Ok(json) => members(&json, name, &mut out),
@@ -395,8 +418,8 @@ pub fn param_values(request: &[u8], name: &str) -> Vec<(&'static str, String)> {
 }
 
 /// The parameters a macro step can set in `request`, in order and without
-/// repeats: the query string's, then a URL-encoded form body's or a JSON
-/// body's top-level members.
+/// repeats: the query string's, then a URL-encoded or multipart form body's
+/// or a JSON body's top-level members.
 pub fn param_names(request: &[u8]) -> Vec<String> {
     let parts = webprobe_support::util::parse_http(request);
     let head_len = parts.head_len.min(request.len());
@@ -427,6 +450,10 @@ pub fn param_names(request: &[u8]) -> Vec<String> {
     let body = String::from_utf8_lossy(&request[head_len..]);
     if media == "application/x-www-form-urlencoded" {
         pairs(body.trim());
+    } else if media.starts_with("multipart/") {
+        for (name, _) in multipart_values(&request[head_len..], &ct) {
+            add(&name);
+        }
     } else if (media == "application/json" || media.ends_with("+json"))
         && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&body)
     {
@@ -552,7 +579,9 @@ pub fn recorded_sources(request: &[u8], prior: &[Option<Answer>]) -> Vec<(String
 /// The value of `name` in a response: a Set-Cookie of that name, a form
 /// field (`name="x" ... value="v"` in either attribute order) or a JSON
 /// string or number member, as the browser or script that reads the page
-/// has it: entities and JSON escapes are undone.
+/// has it: entities and JSON escapes are undone. Failing these, a parameter of
+/// that name in the address the response redirects to, in the action of a form
+/// or in a link, as in Burp.
 pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
     let parts = webprobe_support::util::parse_http(response);
     for (k, v) in &parts.headers {
@@ -610,7 +639,33 @@ pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
             );
         }
     }
-    None
+    let redirect = webprobe_support::util::get_header(&parts.headers, "Location");
+    if let Some(value) = redirect.and_then(|to| value_in_address(&to, name)) {
+        return Some(value);
+    }
+    let tags = r#"(?is)<(form|a|area)\s(?:[^>"']|"[^"]*"|'[^']*')*>"#;
+    let tags = regex::Regex::new(tags).ok()?;
+    let in_tags = |attribute: &str, of_form: bool| {
+        (tags.captures_iter(&body))
+            .filter(|tag| tag[1].eq_ignore_ascii_case("form") == of_form)
+            .find_map(|tag| {
+                let attr = (attrs.captures_iter(tag.get(0)?.as_str()))
+                    .find(|attr| attr[1].eq_ignore_ascii_case(attribute))?;
+                let address = attr.get(2).or(attr.get(3)).or(attr.get(4))?.as_str();
+                value_in_address(&webprobe_support::util::html_decode(address), name)
+            })
+    };
+    in_tags("action", true).or_else(|| in_tags("href", false))
+}
+
+/// The value of the parameter `name` in the query of `address`.
+fn value_in_address(address: &str, name: &str) -> Option<String> {
+    let query = address.split('#').next()?.split_once('?')?.1;
+    let decoded = |text: &str| webprobe_support::util::url_decode(&text.replace('+', " "));
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (decoded(key) == name).then(|| decoded(value))
+    })
 }
 
 /// A derived value as Burp writes it into the request a session-handling
@@ -718,6 +773,17 @@ pub fn substitute_param(request: &[u8], name: &str, value: &str) -> Vec<u8> {
         } else {
             tracing::warn!(target: "webprobe", event_code = "macro.substitution.skipped", reason = "eligible request body is not UTF-8", "Macro parameter substitution skipped");
         }
+    }
+    if media_type.starts_with("multipart/") {
+        let mut changed = original_body.to_vec();
+        // From the last on, so that the places before stay as they are.
+        for field in (webprobe_support::parameters::multipart_fields(original_body, &ct).iter())
+            .rev()
+            .filter(|field| field.name == name && !field.is_file)
+        {
+            changed.splice(field.value.clone(), value.bytes());
+        }
+        body = std::borrow::Cow::Owned(changed);
     }
     let body_changed = body.as_ref() != original_body;
     let mut out = head_out.into_bytes();
@@ -971,6 +1037,61 @@ mod tests {
         assert_eq!(extract_value(json, "token").as_deref(), Some("abc\"d"));
         assert_eq!(extract_value(json, "id").as_deref(), Some("42"));
         assert_eq!(extract_value(json, "ok").as_deref(), Some("true"));
+    }
+
+    /// #2370: what the page itself does not hold is looked for in where it
+    /// leads.
+    #[test]
+    fn values_are_found_in_redirects_form_actions_and_links() {
+        let page = |head: &str, body: &str| format!("HTTP/1.1 200 OK\r\n{head}\r\n{body}");
+        let value = |page: String| extract_value(page.as_bytes(), "tok");
+        let redirect = "Location: /next?a=1&tok=x%2By+z#tok=no\r\n";
+        assert_eq!(value(page(redirect, "")).as_deref(), Some("x+y z"));
+        let link = "<a class=x href='/go?a=1&amp;tok=link'>go</a>";
+        let form = r#"<form method=post action="/save?tok=form">"#;
+        assert_eq!(value(page("", link)).as_deref(), Some("link"));
+        assert_eq!(
+            value(page("", &format!("{link}{form}"))).as_deref(),
+            Some("form")
+        );
+        assert_eq!(
+            value(page(
+                redirect,
+                &format!("{form}<input name=tok value=field>")
+            ))
+            .as_deref(),
+            Some("field"),
+            "the page's own field comes first"
+        );
+        for other in [
+            "<a href='/go?mytok=1'>",
+            "<a data-href='/go?tok=1'>",
+            "<abbr href='/go?tok=1'>",
+            "<a href='/tok=1'>",
+            "<a title=\"href='/go?tok=1'\">",
+        ] {
+            assert_eq!(value(page("", other)), None, "{other}");
+        }
+    }
+
+    /// #2370: a multipart form's fields are parameters, its files are not.
+    #[test]
+    fn a_multipart_field_can_be_derived_and_preset() {
+        let request = b"POST /up HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=XX\r\nContent-Length: 173\r\n\r\n--XX\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\nold\r\n--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\n\xff\x00csrf\r\n--XX--\r\n";
+        assert_eq!(param_names(request), ["csrf"]);
+        let held = ("body_multipart", "old".to_string());
+        assert_eq!(param_location(request, "csrf"), Some(held.clone()));
+        assert_eq!(param_values(request, "csrf"), [held]);
+        let changed = substitute_param(request, "csrf", "a b&c");
+        let parts = webprobe_support::util::parse_http(&changed);
+        let body = &changed[parts.head_len..];
+        // As it is, not URL-encoded, and the file's bytes are kept.
+        let has = |needle: &[u8]| webprobe_support::util::find_sub(body, needle).is_some();
+        assert!(has(b"name=\"csrf\"\r\n\r\na b&c\r\n--XX\r\n"));
+        assert!(has(b"\r\n\r\n\xff\x00csrf\r\n--XX--"));
+        let length = webprobe_support::util::get_header(&parts.headers, "Content-Length");
+        assert_eq!(length, Some(body.len().to_string()));
+        assert_eq!(substitute_param(request, "file", "x"), request);
     }
 
     /// #1855: the value goes out as the page's own form or script would send

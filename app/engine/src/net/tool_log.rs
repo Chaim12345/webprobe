@@ -176,7 +176,7 @@ pub(super) fn jar_cookies<'a>(
     request: &'a [u8],
 ) -> std::borrow::Cow<'a, [u8]> {
     let jar = shared.session.cookie_jar.lock();
-    if !jar.applies_to(tool) || jar.cookies.is_empty() {
+    if !jar.applies_to(tool) || jar.is_empty() {
         return request.into();
     }
     jar.apply_some(request, host, https, util::now_secs(), |name| {

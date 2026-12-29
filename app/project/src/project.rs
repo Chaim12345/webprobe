@@ -2896,6 +2896,7 @@ impl ProjectCookieJar {
                     expires: c.expires,
                 })
                 .collect(),
+            expired: Vec::new(),
             update_from: self.update_from.clone(),
             apply_to: self.apply_to.clone(),
         }
