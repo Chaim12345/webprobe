@@ -78,6 +78,10 @@ fn exchange_one_inner(
         };
         return (up, std::time::Duration::ZERO);
     }
+    // The checks have a text of a request that an extension built of other
+    // bytes; the bytes are what goes out.
+    let exact = shared.scan.binary_builds.raw_of(raw);
+    let raw = exact.as_deref().unwrap_or(raw);
     #[cfg(test)]
     if let Some(context) = crate::scan_lifecycle::captured() {
         // Check the inherited owner before entering legacy pause machinery.

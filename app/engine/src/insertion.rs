@@ -2074,14 +2074,11 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
         return compose_into_parent(req, parent, &content);
     }
     // The extension encodes for its own point. When it cannot build this
-    // request, or builds one that is not text, there is none: an empty one,
-    // which is not sent and gets no answer (`scan_send`). The original in its place would read
-    // as the answer to the payload.
+    // request there is none: an empty one, which is not sent and gets no
+    // answer (`scan_send`). The original in its place would read as the
+    // answer to the payload.
     if let IpKind::Extension(p) = &ip.kind {
-        let built = p.0.build(value.as_bytes());
-        return built
-            .and_then(|r| String::from_utf8(r).ok())
-            .unwrap_or_default();
+        return p.build_text(value.as_bytes()).unwrap_or_default();
     }
     let encoded = value;
     let parts = util::parse_http(req.as_bytes());
