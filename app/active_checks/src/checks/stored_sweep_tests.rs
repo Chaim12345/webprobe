@@ -150,9 +150,9 @@ fn a_stopped_scan_reads_no_page() {
 }
 
 /// #2259: a page the audit left out as a copy of others is looked at as well,
-/// once, and stays out of what counts as audited.
+/// once for each stored value, and stays out of what counts as audited.
 #[test]
-fn a_page_left_out_as_a_copy_is_looked_at_once() {
+fn a_page_left_out_as_a_copy_is_looked_at() {
     let (port, seen) = site(1);
     let shared = batch(port, 10, &["/save?note=old", "/a"]);
     let run = shared.scan.run();

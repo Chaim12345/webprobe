@@ -477,10 +477,14 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
     sweep_copies(shared, collect_gen);
 }
 
-/// The pages the audit left out as copies of others, each asked for once with
-/// every token put back: ten empty topics are one page until somebody writes in
-/// the seventh. They stay out of the rounds, where each page counts for every
-/// point.
+/// The most requests for copies when they are asked for after each point.
+const COPY_ROUNDS_BUDGET: usize = 500;
+
+/// The pages the audit left out as copies of others: ten empty topics are one
+/// page until somebody writes in the seventh. They are asked for after each
+/// token that is put back, since the next one may take its place, or once after
+/// all of them where that would be too many requests. They stay out of the
+/// rounds of the audited pages, which would get coarser with more of them.
 fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
     let run = shared.scan.run();
     let injections = run.stored.injections();
@@ -491,6 +495,7 @@ fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
     if copies.is_empty() {
         return;
     }
+    let each = injections.len().saturating_mul(copies.len()) <= COPY_ROUNDS_BUDGET;
     for (item, request) in &injections {
         if run.stop.load(Ordering::SeqCst) {
             return;
@@ -499,8 +504,13 @@ fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
             let _ = send_one(shared, item.https, &item.host, item.port, request);
             bump_progress(shared);
         }
+        if each {
+            look_at(shared, collect_gen, copies.clone());
+        }
     }
-    look_at(shared, collect_gen, copies);
+    if !each {
+        look_at(shared, collect_gen, copies);
+    }
 }
 
 fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
