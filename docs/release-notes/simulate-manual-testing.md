@@ -38,6 +38,10 @@ for the start and the end of a run.
 project: it prints the plan and sends nothing, and sends with `--send`
 (`docs/HEADLESS-API.md`).
 
+A plan picks from 5,000 different recorded requests at most. The window and
+the command say how many more there were; they are no longer counted as "the
+same as another".
+
 **Limits of the tool.** Parameters are those of the query string and of a
 form body; JSON, XML, multipart bodies, cookies and paths are not written
 into. A recorded request is sent as it was: the cookie jar and the session

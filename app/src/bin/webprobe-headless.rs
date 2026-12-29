@@ -4348,6 +4348,7 @@ fn simulate_cmd(mut args: Vec<String>) {
                 "left_out": {
                     "out_of_scope": out.out_of_scope, "other_method": out.other_method,
                     "no_parameter": out.no_parameter, "repeated": out.repeated,
+                    "over_limit": out.over_limit,
                     "unreadable": out.unreadable,
                 },
                 "sends": send,
@@ -4364,8 +4365,13 @@ fn simulate_cmd(mut args: Vec<String>) {
         }
     }
     eprintln!(
-        "webprobe-headless: simulate: left out: {} not in scope, {} with another method than GET, HEAD and OPTIONS, {} without a parameter, {} repeated, {} not readable",
-        out.out_of_scope, out.other_method, out.no_parameter, out.repeated, out.unreadable
+        "webprobe-headless: simulate: left out: {} not in scope, {} with another method than GET, HEAD and OPTIONS, {} without a parameter, {} repeated, {} not readable, {} more than a run picks from",
+        out.out_of_scope,
+        out.other_method,
+        out.no_parameter,
+        out.repeated,
+        out.unreadable,
+        out.over_limit
     );
     if plan.candidates.is_empty() {
         fail("nothing to send: no recorded request in scope has a parameter. The scope is the project's, or --scope-urls FILE".into());
