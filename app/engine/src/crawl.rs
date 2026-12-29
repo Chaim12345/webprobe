@@ -2596,10 +2596,16 @@ impl Cdp {
             if let Some((method, params)) = reply {
                 self.post(method, params);
             }
+            if self.dom_route.is_some() {
+                self.last_net = std::time::Instant::now();
+            }
             return;
         }
         // DOM does not collect crawl history; keep hostile event volume bounded.
         if self.dom_route.is_some() {
+            if v["method"] == "Page.loadEventFired" {
+                self.loaded_at = std::time::Instant::now();
+            }
             return;
         }
 
@@ -4906,9 +4912,32 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
       }
     });
   }
+  // Until when the page has something planned, for the probe to wait for: a
+  // timer, or an animation a script draws. Later than five seconds is not
+  // waited for. What repeats is watched for a while.
+  var clock = performance.now.bind(performance);
+  var planned = 0;
+  function plan(ms) {
+    ms = Number(ms) || 0;
+    if (ms <= 5000) { planned = Math.max(planned, clock() + ms + 300); }
+  }
+  window.__wpDomLeft = function () {
+    var moving = false;
+    try {
+      moving = document.getAnimations().some(function (a) {
+        return a.playState === "running" && isFinite(a.effect.getComputedTiming().endTime);
+      });
+    } catch (e) {}
+    return [moving ? 300 : Math.max(0, planned - clock()), window.length > 0];
+  };
+  if (typeof window.requestAnimationFrame === "function") {
+    var origFrame = window.requestAnimationFrame;
+    window.requestAnimationFrame = function () { plan(0); return origFrame.apply(window, arguments); };
+  }
   if (typeof window.setTimeout === "function") {
     var origSetTimeout = window.setTimeout;
     window.setTimeout = function (h, t) {
+      plan(t);
       if (typeof h === "string") { record("setTimeout", h); return origSetTimeout.call(window, h, t); }
       return origSetTimeout.apply(window, arguments);
     };
@@ -4916,6 +4945,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
   if (typeof window.setInterval === "function") {
     var origSetInterval = window.setInterval;
     window.setInterval = function (h, t) {
+      plan(2500);
       if (typeof h === "string") { record("setInterval", h); return origSetInterval.call(window, h, t); }
       return origSetInterval.apply(window, arguments);
     };
@@ -5008,7 +5038,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
   var qhProvenance = function (p) {
     return p === "location.hash" || p === "location.search" || p === "location.hash+location.search";
   };
-  window.setInterval(function () {
+  origSetInterval.call(window, function () {
     try {
       var now = Object.getOwnPropertyNames(Object.prototype);
       for (var i = 0; i < now.length; i++) {
@@ -5260,7 +5290,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
   // later jQuery copy on a page that defines the property itself) are
   // wrapped on the next tick. A tick over a fully wrapped copy is a few
   // property reads.
-  setInterval(wrapJQuery, 25);
+  origSetInterval.call(window, wrapJQuery, 25);
   // webdatabase.executeSql (burp.Zcwh's client-side SQL sink) is not
   // wrapped: openDatabase is gone from current Chromium.
   // Constructors need Reflect.construct (`new` semantics).
@@ -5473,6 +5503,39 @@ fn dom_page(
     }
 }
 
+/// How long a loaded page must have asked for nothing before it can count as
+/// done.
+const DOM_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+/// The end of a watch whatever the page does, such as load itself again.
+const DOM_WATCH_ENDS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the page opened at `started` has been watched for long enough: it
+/// has loaded and has nothing planned (`__wpDomLeft`), or its time is up. A
+/// slow server does not use up a page's time.
+fn watched_enough(
+    cdp: &mut Cdp,
+    started: std::time::Instant,
+    dynamic: crate::scan_config::DynamicJs,
+) -> bool {
+    if started.elapsed() >= DOM_WATCH_ENDS {
+        return true;
+    }
+    let answered = (cdp.dom_route.as_ref()).is_some_and(|r| r.document_response.is_some());
+    if !answered || cdp.loaded_at < started {
+        return cdp.last_net.max(started).elapsed() >= dynamic.longest_watch();
+    }
+    let loaded = cdp.loaded_at.elapsed();
+    if loaded >= dynamic.longest_watch() {
+        return true;
+    }
+    if loaded.min(cdp.last_net.elapsed()) < DOM_QUIET {
+        return false;
+    }
+    // What a frame has planned is not known here.
+    eval_json::<(f64, bool)>(cdp, "JSON.stringify(window.__wpDomLeft())")
+        .is_some_and(|(left, frames)| left <= 0.0 && (!frames || loaded >= dynamic.watch()))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
@@ -5566,6 +5629,7 @@ fn dom_probe_with_binary(
         Some((base, _)) => format!("{base}#{canary}"),
         None => format!("{url}#{canary}"),
     };
+    let started = std::time::Instant::now();
     cdp.call(
         "Page.navigate",
         serde_json::json!({
@@ -5585,11 +5649,8 @@ fn dom_probe_with_binary(
     let mut evaluation_failed = false;
     // scanner.javascript_analysis.max_dynamic_time_per_item caps the
     // watch.
-    let watch = crate::scan_config::run_config(shared)
-        .lock()
-        .dynamic_js
-        .watch();
-    for _ in 0..(watch.as_millis() / 100).max(1) {
+    let dynamic = crate::scan_config::run_config(shared).lock().dynamic_js;
+    loop {
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
@@ -5614,6 +5675,9 @@ fn dom_probe_with_binary(
                 evaluation_failed = true;
                 break;
             }
+        }
+        if watched_enough(&mut cdp, started, dynamic) {
+            break;
         }
     }
     let cancelled = shared.scan.run().stop.load(Ordering::SeqCst);
@@ -6481,6 +6545,75 @@ mod dom_route_tests {
             "confirmed snapshot must survive cancellation"
         );
         assert!(result.diagnostic.contains("confirmed"));
+    }
+
+    /// A page is watched for as long as it has something planned, not longer.
+    #[test]
+    fn a_dom_probe_waits_for_what_the_page_planned_against_live_browser() {
+        if chromium_binary().is_none() {
+            return;
+        }
+        const SINK: &str = "document.body.innerHTML = decodeURIComponent(location.hash)";
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut stream in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut raw = [0; 4096];
+                    let n = stream.read(&mut raw).unwrap_or(0);
+                    let asked = String::from_utf8_lossy(&raw[..n]).to_string();
+                    let script = match asked.split([' ', '?']).nth(1).unwrap_or_default() {
+                        "/now" => SINK.to_string(),
+                        "/timer" => format!("setTimeout(() => {{ {SINK} }}, 3500)"),
+                        "/chain" => format!(
+                            "setTimeout(() => fetch('/data').then(() => \
+                             setTimeout(() => {{ {SINK} }}, 1200)), 1200)"
+                        ),
+                        "/frames" => format!(
+                            "let n = 0; const f = () => {{ if (++n < 60) requestAnimationFrame(f); \
+                             else {{ {SINK} }} }}; requestAnimationFrame(f)"
+                        ),
+                        _ => String::new(),
+                    };
+                    let body = format!("<body><p>text</p><script>{script}</script></body>");
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        let shared = Shared::in_memory();
+        let _browser = dom_browser_hold(&shared, "127.0.0.1");
+        let mut quickest = std::time::Duration::MAX;
+        for page in ["now", "now", "timer", "chain", "frames"] {
+            let started = std::time::Instant::now();
+            let probe = dom_analysis_probe(
+                &shared,
+                &format!("http://127.0.0.1:{port}/{page}?__proto__[query]=query"),
+                "__proto__[hash]=hash",
+                "",
+                "127.0.0.1",
+                port,
+                false,
+                "",
+                || Ok(()),
+            )
+            .unwrap();
+            assert!(probe.complete, "{page}: {}", probe.diagnostic);
+            assert!(
+                (probe.hits.iter()).any(|h| h.sink == "element.innerHTML"),
+                "{page}: {:?}",
+                probe.hits
+            );
+            if page == "now" {
+                quickest = quickest.min(started.elapsed());
+            }
+        }
+        // Every page used to take more than five seconds.
+        assert!(quickest < std::time::Duration::from_secs(4), "{quickest:?}");
     }
 
     #[test]

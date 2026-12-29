@@ -189,10 +189,15 @@ impl DynamicJs {
         self.on && self.seconds > 0
     }
 
-    /// How long a probe watches the running page: WebProbe's 2.5 s, or
-    /// less when the per-item time is shorter.
+    /// How long a probe watches a page it cannot tell to be done: WebProbe's
+    /// 2.5 s, or less when the per-item time is shorter.
     pub fn watch(self) -> std::time::Duration {
         std::time::Duration::from_millis(2500).min(std::time::Duration::from_secs(self.seconds))
+    }
+
+    /// How long a loaded page is watched that still has something planned.
+    pub fn longest_watch(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.seconds.min(5))
     }
 }
 
