@@ -130,8 +130,10 @@ impl Identity {
     /// Whether every credential it names has a value. A project file keeps
     /// the names only.
     fn complete(&self) -> bool {
-        let shapes = !self.remove_params.is_empty() || self.rules.iter().any(|r| !r.reads());
-        (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in() || shapes)
+        // A changed parameter alone is none: a saved identity whose cookie is
+        // gone would then be sent with no session, and look refused.
+        let secret = self.rules.iter().any(ValueRule::is_secret);
+        (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in() || secret)
             && self.headers.iter().all(|h| !h.value.trim().is_empty())
             && !(self.rules.iter()).any(|r| r.is_secret() && r.expr.is_empty())
     }
@@ -324,26 +326,54 @@ impl Row {
 /// Credentials are dropped where it is serialized, so that no save path can
 /// forget to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "LoadedAuthz")]
 pub struct ProjectAuthz {
-    #[serde(default)]
     pub identities: Vec<Identity>,
     /// An expression (`log_expr`) true of an answer that refuses access;
     /// empty for none.
-    #[serde(default)]
     pub refused_if: String,
     /// An expression true of the proxied requests live replay takes; empty
     /// for all but the parts of a page (`live_filter`).
-    #[serde(default)]
     pub follow_if: String,
-    #[serde(default, deserialize_with = "shared_rows")]
     pub rows: Vec<Arc<Row>>,
 }
 
-fn shared_rows<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Arc<Row>>, D::Error> {
-    Ok(Vec::<Row>::deserialize(d)?
-        .into_iter()
-        .map(Arc::new)
-        .collect())
+/// A rule with a fixed value as a project file has it: beside the identities
+/// and not among their rules. A WebProbe that does not know this kind of rule
+/// could not open the project otherwise.
+#[derive(Serialize, Deserialize)]
+struct FixedValue {
+    identity: String,
+    rule: ValueRule,
+}
+
+/// The section as a project file has it.
+#[derive(Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+struct LoadedAuthz {
+    identities: Vec<Identity>,
+    fixed_values: Vec<FixedValue>,
+    refused_if: String,
+    follow_if: String,
+    rows: Vec<Row>,
+}
+
+impl From<LoadedAuthz> for ProjectAuthz {
+    fn from(mut loaded: LoadedAuthz) -> Self {
+        for fixed in loaded.fixed_values {
+            let mut owner = loaded.identities.iter_mut();
+            if let Some(owner) = owner.find(|i| i.name == fixed.identity) {
+                owner.rules.push(fixed.rule);
+            }
+        }
+        ProjectAuthz {
+            identities: loaded.identities,
+            refused_if: loaded.refused_if,
+            follow_if: loaded.follow_if,
+            rows: loaded.rows.into_iter().map(Arc::new).collect(),
+        }
+    }
 }
 
 impl Serialize for ProjectAuthz {
@@ -351,6 +381,8 @@ impl Serialize for ProjectAuthz {
         #[derive(Serialize)]
         struct Saved<'a> {
             identities: Vec<Identity>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            fixed_values: Vec<FixedValue>,
             refused_if: &'a str,
             #[serde(skip_serializing_if = "str::is_empty")]
             follow_if: &'a str,
@@ -363,6 +395,7 @@ impl Serialize for ProjectAuthz {
             }
         };
         let mut identities = self.identities.clone();
+        let mut fixed_values = Vec::new();
         for i in &mut identities {
             i.cookies.clear();
             i.headers.iter_mut().for_each(|h| h.value.clear());
@@ -371,6 +404,10 @@ impl Serialize for ProjectAuthz {
             }
             for rule in i.rules.iter_mut().filter(|r| r.is_secret()) {
                 rule.expr.clear();
+            }
+            for rule in i.rules.extract_if(.., |r| !r.reads()) {
+                let identity = i.name.clone();
+                fixed_values.push(FixedValue { identity, rule });
             }
         }
         let rows = self
@@ -387,6 +424,7 @@ impl Serialize for ProjectAuthz {
             .collect();
         Saved {
             identities,
+            fixed_values,
             refused_if: &self.refused_if,
             follow_if: &self.follow_if,
             rows,

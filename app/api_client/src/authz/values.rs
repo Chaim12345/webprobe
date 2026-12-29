@@ -15,7 +15,7 @@ use serde_json::Value;
 use webprobe_session::cookie_jar::CookieJar;
 use webprobe_support::util;
 
-use super::message::{REDACTED, is_credential_param, redacted};
+use super::message::{REDACTED, names_secret, redacted};
 use super::{AuthzError, Identity, header_name_is_valid, params};
 use crate::api_client::decoded_body;
 use crate::intruder_run::ExtractItem;
@@ -147,7 +147,7 @@ impl ValueRule {
     /// A fixed value whose parameter's name says that it is a credential. It
     /// is not saved in the project and is taken out of kept messages.
     pub(super) fn is_secret(&self) -> bool {
-        !self.reads() && is_credential_param(self.field())
+        !self.reads() && names_secret(self.field())
     }
 
     /// The fixed value as it is put into the request.
