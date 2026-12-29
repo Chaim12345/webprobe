@@ -473,6 +473,37 @@ pub static STORED_CHECKS: &[&dyn StoredCheck] = &[
 /// only when the retrieving item happens to be audited after the storing
 /// one; a page audited first is never asked again.
 pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
+    sweep_audited(shared, collect_gen);
+    sweep_copies(shared, collect_gen);
+}
+
+/// The pages the audit left out as copies of others, each asked for once with
+/// every token put back: ten empty topics are one page until somebody writes in
+/// the seventh. They stay out of the rounds, where each page counts for every
+/// point.
+fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
+    let run = shared.scan.run();
+    let injections = run.stored.injections();
+    if injections.is_empty() {
+        return;
+    }
+    let copies = run.stored.take_copies();
+    if copies.is_empty() {
+        return;
+    }
+    for (item, request) in &injections {
+        if run.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(item) = run.stored.item(*item) {
+            let _ = send_one(shared, item.https, &item.host, item.port, request);
+            bump_progress(shared);
+        }
+    }
+    look_at(shared, collect_gen, copies);
+}
+
+fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
     // A token was placed once, while its item was audited, and everything
     // the audit sent after it went into the same store. A page that shows
     // only its newest entries (a "latest comments" box, the first page of a
@@ -668,6 +699,16 @@ fn pages_at_once(shared: &Shared) -> usize {
 /// Those with parameters follow one at a time, since each may put its own
 /// value where the token is.
 fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
+    let items = shared.scan.run().stored.items();
+    look_at(shared, collect_gen, items.into_iter().enumerate().collect());
+}
+
+/// [`sweep_once`] for `pages`, each with its index in the store.
+fn look_at(
+    shared: &Arc<Shared>,
+    collect_gen: u64,
+    pages: Vec<(usize, webprobe_stored::stored::Item)>,
+) {
     let report = {
         let slot = crate::scan_config::run_config(shared);
         let config = slot.lock();
@@ -698,8 +739,7 @@ fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
             }
         }
     };
-    let (first, then): (Vec<_>, Vec<_>) = (shared.scan.run().stored.items().into_iter())
-        .enumerate()
+    let (first, then): (Vec<_>, Vec<_>) = (pages.into_iter())
         .filter(|(_, item)| retrievable(item))
         .partition(|(_, item)| plain(item));
     // Only answers that show a token are kept, and they are looked at in the

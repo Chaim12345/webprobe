@@ -64,6 +64,8 @@ mod site_graph_tests;
 #[cfg(test)]
 mod stopped_scan_tests;
 #[cfg(test)]
+mod stored_copies_tests;
+#[cfg(test)]
 mod target_health_tests;
 #[cfg(test)]
 mod tasks_tests;

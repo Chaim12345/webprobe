@@ -2601,6 +2601,18 @@ fn audit_items(
             r.javascript = r.javascript.and(r.passive);
         });
         if !attacked {
+            // #2259: what the audit stores may show on this one only.
+            if e.method == "GET" {
+                let req = String::from_utf8_lossy(&e.req_raw).into_owned();
+                let copy = webprobe_stored::stored::Item {
+                    req,
+                    host: e.host.clone(),
+                    port: e.port,
+                    https: e.https,
+                    entry: e,
+                };
+                shared.scan.run().stored.add_copy(copy);
+            }
             crate::tasks::audit_item_done(shared, task);
             return true;
         }
