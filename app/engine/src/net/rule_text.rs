@@ -6,6 +6,7 @@
 use std::sync::OnceLock;
 
 use webprobe_analysis::rules::Replacements;
+use webprobe_session::ws_rules::WsReplacements;
 
 use super::Shared;
 
@@ -19,9 +20,11 @@ pub struct NotMade(pub String);
 
 /// What net needs from the conversion tags.
 pub trait RuleText: Send + Sync {
-    /// Makes the replacements of the match and replace rules for requests;
-    /// None when the user has not switched tags on there.
+    /// Makes the replacements of the match and replace rules for requests
+    /// and responses; None when the user has not switched tags on there.
     fn replacements<'a>(&self, shared: &'a Shared) -> Option<Box<dyn Replacements + 'a>>;
+    /// The same for the rules for WebSocket messages, under the same switch.
+    fn ws_replacements<'a>(&self, shared: &'a Shared) -> Option<Box<dyn WsReplacements + 'a>>;
     /// The text a session rule sets, from `value` as the rule holds it and
     /// the request it is set on; an error says why it cannot be made. None
     /// when the user has not switched tags on for session rules: the value

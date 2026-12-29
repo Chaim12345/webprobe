@@ -26,10 +26,10 @@ pub(crate) fn switch(app: &App, ui: &mut Ui, tool: TagTool) {
             "Replace tags such as <@base64-encode>text</@base64-encode> when sending",
         ),
         TagTool::MatchReplace => (
-            "Expand conversion tags in the replacements of request rules",
+            "Expand conversion tags in the replacements of the rules",
             "Tags such as <@base64-encode>$1</@base64-encode> in a rule's replacement are \
-             converted. A regex group is converted as text; the message itself is never \
-             read for tags",
+             converted, in the rules for requests, responses and WebSocket messages. A regex \
+             group is converted as text; the message itself is never read for tags",
         ),
         TagTool::SessionRules => (
             "Expand conversion tags in the values rules set",

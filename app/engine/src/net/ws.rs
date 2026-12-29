@@ -690,11 +690,7 @@ fn ws_message(
     // WebSocket match and replace (Proxy settings), before interception as
     // for HTTP messages.
     if (!shared.ws.rules_in_scope_only.load(Ordering::SeqCst) || ws_in_scope(shared, host))
-        && let Some(new) = shared
-            .ws
-            .rules
-            .lock()
-            .apply(client_to_server, binary, &payload)
+        && let Some(new) = ws_rules_applied(shared, client_to_server, binary, &payload)
     {
         payload = new;
         changed = true;
@@ -816,6 +812,28 @@ fn ws_deliver(
     shared.ws.edited.lock().insert(hid);
     // One final frame, RSV bits clear, masked when it goes to the server.
     build_ws_frame(0x80 | opcode, &payload, client_to_server)
+}
+
+/// A message after the WebSocket match and replace rules; None when none of
+/// them changed it. With conversion tags switched on for the rules, the tags
+/// make the replacements.
+fn ws_rules_applied(
+    shared: &Shared,
+    to_server: bool,
+    binary: bool,
+    payload: &[u8],
+) -> Option<Vec<u8>> {
+    let held = shared.ws.rules.lock();
+    if held.is_empty() {
+        return None;
+    }
+    let Some(tags) = super::rule_text().and_then(|tags| tags.ws_replacements(shared)) else {
+        return held.apply(to_server, binary, payload);
+    };
+    // Tags can take a while: the other connections do not wait for them.
+    let rules = held.clone();
+    drop(held);
+    rules.apply_made(to_server, binary, payload, Some(&*tags))
 }
 
 /// Whether a WebSocket host is in the Target scope (either scheme).

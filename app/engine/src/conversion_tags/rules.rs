@@ -17,6 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use webprobe_analysis::rules::{Made, MrRule, MrScope, Replacements};
+use webprobe_session::ws_rules::{WsMade, WsReplacements, WsRule};
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
@@ -40,32 +41,25 @@ crate::net::tool_slot!(
 /// How a rule is named in the event log: its place in the list and its
 /// comment or, without one, the start of what it matches. Never its
 /// replacement: that is where the key of a signing rule is.
-fn rule_name(at: usize, rule: &MrRule) -> String {
+fn rule_name(list: &str, at: usize, comment: &str, match_: &str) -> String {
     let shown = |text: &str| -> String { text.chars().take(40).collect() };
-    if !rule.comment.is_empty() {
-        format!("request rule {} (\"{}\")", at + 1, shown(&rule.comment))
-    } else if !rule.match_.is_empty() {
-        format!(
-            "request rule {}, matching \"{}\"",
-            at + 1,
-            shown(&rule.match_)
-        )
+    if !comment.is_empty() {
+        format!("{list} rule {} (\"{}\")", at + 1, shown(comment))
+    } else if !match_.is_empty() {
+        format!("{list} rule {}, matching \"{}\"", at + 1, shown(match_))
     } else {
-        format!("request rule {}", at + 1)
+        format!("{list} rule {}", at + 1)
     }
 }
 
 /// Say once in the event log why a rule changed nothing.
-fn report(shared: &Shared, at: usize, rule: &MrRule, why: &str) {
+fn report(shared: &Shared, name: &str, match_: &str, replacement: &str, why: &str) {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (at, &rule.match_, &rule.replacement, why).hash(&mut hasher);
+    (name, match_, replacement, why).hash(&mut hasher);
     let slot: ReportedSlot = shared.tool_state.get_or_insert();
     let mut seen = slot.0.0.lock();
     if seen.len() < MAX_REPORTED && seen.insert(hasher.finish()) {
-        shared.log(&format!(
-            "Match and replace: {} changed nothing: {why}",
-            rule_name(at, rule)
-        ));
+        shared.log(&format!("Match and replace: {name} changed nothing: {why}"));
     }
 }
 
@@ -99,7 +93,15 @@ impl RuleTags<'_> {
             Some(kept) => {
                 kept.borrow_mut().get_or_insert_with(|| why.to_string());
             }
-            None => report(self.shared, at, rule, why),
+            None => {
+                let list = if rule.scope.is_request() {
+                    "request"
+                } else {
+                    "response"
+                };
+                let name = rule_name(list, at, &rule.comment, &rule.match_);
+                report(self.shared, &name, &rule.match_, &rule.replacement, why);
+            }
         }
     }
 }
@@ -143,11 +145,15 @@ impl Made for Read<'_> {
                 // Outside the body a line break is another line of the
                 // head: a tag must not make one out of text from elsewhere.
                 // A rule without a tag puts in what it always did.
-                let checked = self.rule.scope != MrScope::RequestBody && self.tagged.has_tag();
+                let in_body = matches!(
+                    self.rule.scope,
+                    MrScope::RequestBody | MrScope::ResponseBody
+                );
+                let checked = !in_body && self.tagged.has_tag();
                 if checked && line_breaks(&made) > line_breaks(self.rule.replacement.as_bytes()) {
                     Err(
                         "with its conversion tags expanded the replacement holds a line break, \
-                         which would add a line to the head of the request"
+                         which would add a line to the head of the message"
                             .to_string(),
                     )
                 } else {
@@ -159,7 +165,62 @@ impl Made for Read<'_> {
     }
 }
 
-/// What makes the replacements of the request rules for one message; None
+/// A WebSocket rule's replacement with its tags read.
+struct WsRead<'a> {
+    tags: &'a RuleTags<'a>,
+    tagged: Tagged<'a>,
+    at: usize,
+    rule: &'a WsRule,
+}
+
+impl RuleTags<'_> {
+    fn ws_report(&self, at: usize, rule: &WsRule, why: &str) {
+        let name = rule_name("WebSocket", at, &rule.comment, &rule.string_match);
+        let (match_, replacement) = (&rule.string_match, &rule.string_replace);
+        report(self.shared, &name, match_, replacement, why);
+    }
+}
+
+impl WsReplacements for RuleTags<'_> {
+    fn read<'a>(&'a self, at: usize, rule: &'a WsRule) -> Option<Box<dyn WsMade + 'a>> {
+        match parse_with(rule.string_replace.as_bytes(), &self.library) {
+            Ok(tagged) => Some(Box::new(WsRead {
+                tags: self,
+                tagged,
+                at,
+                rule,
+            })),
+            Err(why) => {
+                self.ws_report(at, rule, &why.to_string());
+                None
+            }
+        }
+    }
+}
+
+impl WsMade for WsRead<'_> {
+    fn make(&self, text: bool, fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>> {
+        let made = self
+            .tagged
+            .expand_filled(fill, &mut self.tags.budget.borrow_mut())
+            .map_err(|why| why.to_string())
+            .and_then(|made| {
+                // A peer closes the connection over a text message that is
+                // not UTF-8.
+                if text && std::str::from_utf8(&made).is_err() {
+                    Err("its conversion tags give bytes that are not text, \
+                         and the message is a text message"
+                        .to_string())
+                } else {
+                    Ok(made)
+                }
+            });
+        made.map_err(|why| self.tags.ws_report(self.at, self.rule, &why))
+            .ok()
+    }
+}
+
+/// What makes the replacements of the rules for one message; None
 /// unless the user switched conversion tags on for match and replace.
 pub fn rule_tags(shared: &Shared) -> Option<RuleTags<'_>> {
     switched_on(shared, TagTool::MatchReplace).then(|| RuleTags {
@@ -303,6 +364,10 @@ struct Registered;
 impl RuleText for Registered {
     fn replacements<'a>(&self, shared: &'a Shared) -> Option<Box<dyn Replacements + 'a>> {
         rule_tags(shared).map(|tags| Box::new(tags) as Box<dyn Replacements + 'a>)
+    }
+
+    fn ws_replacements<'a>(&self, shared: &'a Shared) -> Option<Box<dyn WsReplacements + 'a>> {
+        rule_tags(shared).map(|tags| Box::new(tags) as Box<dyn WsReplacements + 'a>)
     }
 
     fn session_value(

@@ -54,8 +54,9 @@ pub struct ToolSettings {
     /// `misc.intruder_expand_conversion_tags`.
     pub repeater_expand_tags: bool,
     pub intruder_expand_tags: bool,
-    /// The same for the replacements of the match and replace rules for
-    /// requests, and for the values session rules set:
+    /// The same for the replacements of the match and replace rules (for
+    /// requests, responses and WebSocket messages), and for the values
+    /// session rules set:
     /// `misc.match_replace_expand_conversion_tags` and
     /// `misc.session_rules_expand_conversion_tags`.
     pub match_replace_expand_tags: bool,

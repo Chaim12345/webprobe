@@ -486,7 +486,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
                     "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
                     "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
-                    "match_replace_expand_tags": bool_prop("The replacements of the match and replace rules for requests expand conversion tags; a regex group is converted as text and the message is never read for tags (off by default)"),
+                    "match_replace_expand_tags": bool_prop("The replacements of the match and replace rules (for requests, responses and WebSocket messages) expand conversion tags; a regex group is converted as text and the message is never read for tags (off by default)"),
                     "session_rules_expand_tags": bool_prop("The values session rules set (header, cookie, parameter) expand conversion tags, for every tool a rule is for; {name} and {request:body|method|path|header:Name|param:name} are filled in as text (off by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] leaves none out), e.g. active.csrf"},
                 }),

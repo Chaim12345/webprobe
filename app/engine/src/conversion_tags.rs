@@ -179,13 +179,16 @@ fn text_of(input: &[u8], range: Range<usize>) -> String {
     String::from_utf8_lossy(&input[range]).into_owned()
 }
 
-/// What a name means: a Decoder operation first, then a tag with
-/// arguments, then one of the user's.
+/// What a name means: one of the user's tags, a Decoder operation or a tag
+/// with arguments. A user's tag cannot have a built-in name; one that has it
+/// all the same (an older project, made before that tag was built in) is
+/// refused with that reason, and not quietly taken for the other.
 fn kind_of(name: &str, library: &Library) -> Option<Kind> {
-    decoder_ops::parse_op(name)
-        .map(Kind::Decoder)
+    library
+        .find(name)
+        .map(Kind::Custom)
+        .or_else(|| decoder_ops::parse_op(name).map(Kind::Decoder))
         .or_else(|| ops::find(name).map(Kind::BuiltIn))
-        .or_else(|| library.find(name).map(Kind::Custom))
 }
 
 fn is_bare_byte(b: u8) -> bool {
@@ -987,7 +990,8 @@ pub fn wrap(op: Op, text: &str) -> String {
 pub enum TagTool {
     Repeater,
     Intruder,
-    /// The replacements of the match and replace rules for requests.
+    /// The replacements of the match and replace rules: for requests,
+    /// responses and WebSocket messages.
     MatchReplace,
     /// The values session rules set: a header, a cookie, a parameter.
     SessionRules,

@@ -76,6 +76,24 @@ impl WsRule {
     }
 }
 
+/// Another way to make the text a rule puts in a message than taking its
+/// replacement as written: the engine's conversion tags.
+pub trait WsReplacements {
+    /// Read the replacement of `rule`, which is number `at` (from 0) in its
+    /// list. Asked once for a message the rule matches. `None` when the
+    /// replacement cannot be read: the rule then changes nothing.
+    fn read<'a>(&'a self, at: usize, rule: &'a WsRule) -> Option<Box<dyn WsMade + 'a>>;
+}
+
+/// A replacement that was read, made once for each match.
+pub trait WsMade {
+    /// The replacement as it goes into the message, which is text when
+    /// `text`. `fill` writes one run of the replacement's plain text with
+    /// the groups of a regex match filled in. `None` when the text cannot be
+    /// made: the rule then changes nothing.
+    fn make(&self, text: bool, fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>>;
+}
+
 /// The rule list with each regex compiled once (once as text and once as
 /// bytes), when the table is edited. Messages never compile a pattern.
 #[derive(Clone, Default)]
@@ -142,9 +160,27 @@ impl CompiledWsRules {
     /// when any rule changed it. An empty match adds the replacement at the
     /// end, as Burp's HTTP rules add a header.
     pub fn apply(&self, to_server: bool, binary: bool, payload: &[u8]) -> Option<Vec<u8>> {
+        self.apply_made(to_server, binary, payload, None)
+    }
+
+    /// As [`apply`](Self::apply), with the replacements made by `made` when
+    /// there is one.
+    pub fn apply_made(
+        &self,
+        to_server: bool,
+        binary: bool,
+        payload: &[u8],
+        made: Option<&dyn WsReplacements>,
+    ) -> Option<Vec<u8>> {
         let mut cur = payload.to_vec();
         for (i, r) in self.rules.iter().enumerate() {
             if !r.enabled || !r.applies_to(to_server) {
+                continue;
+            }
+            if let Some(made) = made {
+                if let Some(next) = self.replaced(i, binary, &cur, made) {
+                    cur = next;
+                }
                 continue;
             }
             cur = if r.string_match.is_empty() {
@@ -171,6 +207,69 @@ impl CompiledWsRules {
             };
         }
         (cur != payload).then_some(cur)
+    }
+
+    /// `payload` after rule `i`, its replacements made by `made`; `None`
+    /// when the rule matches nothing or a replacement cannot be made.
+    fn replaced(
+        &self,
+        i: usize,
+        binary: bool,
+        payload: &[u8],
+        made: &dyn WsReplacements,
+    ) -> Option<Vec<u8>> {
+        let rule = &self.rules[i];
+        let text = !binary && std::str::from_utf8(payload).is_ok();
+        let as_written = |run: &[u8], out: &mut Vec<u8>| out.extend_from_slice(run);
+        if rule.string_match.is_empty() {
+            let mut out = payload.to_vec();
+            out.extend_from_slice(&made.read(i, rule)?.make(text, &as_written)?);
+            return Some(out);
+        }
+        if rule.is_simple_match {
+            let needle = rule.string_match.as_bytes();
+            if !payload.windows(needle.len()).any(|w| w == needle) {
+                return None;
+            }
+            let with = made.read(i, rule)?.make(text, &as_written)?;
+            return Some(replace_bytes(payload, needle, &with));
+        }
+        // The text regex gives the matches of a text message (its classes
+        // are Unicode ones); both take the replacement's groups as bytes.
+        let mut out = Vec::with_capacity(payload.len());
+        let mut end = 0;
+        let mut read = None;
+        let mut put = |start: usize, to: usize, fill: &dyn Fn(&[u8], &mut Vec<u8>)| {
+            if read.is_none() {
+                read = Some(made.read(i, rule)?);
+            }
+            out.extend_from_slice(&payload[end..start]);
+            out.extend_from_slice(&read.as_ref()?.make(text, fill)?);
+            end = to;
+            Some(())
+        };
+        match std::str::from_utf8(payload).ok().filter(|_| text) {
+            Some(payload) => {
+                for caps in self.text[i].as_ref()?.captures_iter(payload) {
+                    let all = caps.get(0)?;
+                    put(all.start(), all.end(), &|run, out| {
+                        let mut filled = String::new();
+                        caps.expand(&String::from_utf8_lossy(run), &mut filled);
+                        out.extend_from_slice(filled.as_bytes());
+                    })?;
+                }
+            }
+            None => {
+                for caps in self.binary[i].as_ref()?.captures_iter(payload) {
+                    let all = caps.get(0)?;
+                    put(all.start(), all.end(), &|run, out| caps.expand(run, out))?;
+                }
+            }
+        }
+        read.is_some().then(|| {
+            out.extend_from_slice(&payload[end..]);
+            out
+        })
     }
 }
 

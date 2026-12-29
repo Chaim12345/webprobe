@@ -769,3 +769,116 @@ fn the_projects_tags_are_read_from_a_file_without_running_and_used_by_a_send() {
     let old: ToolSettings = serde_json::from_str(r#"{"repeater_expand_tags":true}"#).unwrap();
     assert!(old.custom_tags.is_empty() && old.repeater_expand_tags);
 }
+
+/// RFC 4648, sections 5, 6 and 10; the escapes are RFC 8259's, section 7.
+#[test]
+fn the_web_encodings_match_their_standards() {
+    for (plain, encoded) in [
+        ("", ""),
+        ("f", "MY======"),
+        ("fo", "MZXQ===="),
+        ("foo", "MZXW6==="),
+        ("foob", "MZXW6YQ="),
+        ("fooba", "MZXW6YTB"),
+        ("foobar", "MZXW6YTBOI======"),
+    ] {
+        let to = format!("<@base32-encode>{plain}</@base32-encode>");
+        assert_eq!(out(&to), encoded);
+        for form in [
+            encoded.to_string(),
+            encoded.trim_end_matches('=').to_string(),
+            encoded.to_lowercase(),
+        ] {
+            let from = format!("<@base32-decode>{form}</@base32-decode>");
+            assert_eq!(out(&from), plain, "{form}");
+        }
+    }
+    // The two digits the alphabets differ in, and no padding.
+    let odd = "<@ascii-hex-decode>fbefff61</@ascii-hex-decode>";
+    assert_eq!(
+        out(&format!("<@base64url-encode>{odd}</@base64url-encode>")),
+        "--__YQ"
+    );
+    for form in ["--__YQ", "++//YQ==", " --//YQ "] {
+        let from = format!(
+            "<@ascii-hex-encode><@base64url-decode>{form}</@base64url-decode></@ascii-hex-encode>"
+        );
+        let want = out(&format!("<@ascii-hex-encode>{odd}</@ascii-hex-encode>"));
+        assert_eq!(out(&from), want, "{form}");
+    }
+    assert_eq!(
+        out("<@url-encode-component>a-Z_0.~ &=%/\u{e9}</@url-encode-component>"),
+        "a-Z_0.~%20%26%3D%25%2F%C3%A9"
+    );
+    assert_eq!(
+        out("<@json-escape>a\"b\\c\r\n</@json-escape>"),
+        r#"a\"b\\c\r\n"#
+    );
+    assert_eq!(
+        out(r#"<@json-unescape>\u0061\"\ud83d\ude00\/</@json-unescape>"#),
+        "a\"\u{1f600}/"
+    );
+    assert_eq!(
+        out("<@unicode-escape>a<\u{1f600}</@unicode-escape>"),
+        r"\u0061\u003c\ud83d\ude00"
+    );
+    assert_eq!(out("<@reverse>abc\u{e9}</@reverse>"), "\u{e9}cba");
+}
+
+/// RFC 1951, section 3.2.6: "a" in one block of fixed codes is 4b 04 00.
+/// RFC 1950 puts a header and an Adler-32 around it.
+#[test]
+fn deflate_is_the_format_that_was_asked_for() {
+    assert_eq!(bytes("<@deflate>a</@deflate>"), [0x4b, 0x04, 0x00]);
+    assert_eq!(bytes("<@deflate(raw)>a</@deflate>"), [0x4b, 0x04, 0x00]);
+    assert_eq!(
+        bytes("<@deflate(zlib)>a</@deflate>"),
+        [0x78, 0x9c, 0x4b, 0x04, 0x00, 0x00, 0x62, 0x00, 0x62]
+    );
+    for format in ["raw", "zlib"] {
+        assert_eq!(
+            out(&format!(
+                "<@inflate({format})><@deflate({format})>SAMLRequest</@deflate></@inflate>"
+            )),
+            "SAMLRequest"
+        );
+    }
+    // A few bytes that become more than all the tags may give.
+    let bomb = "<@inflate><@deflate><@repeat(17000000)>a</@repeat></@deflate></@inflate>";
+    assert!(reason(bomb).contains("limit"));
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&vec![0; ops::MAX_OUTPUT + 1]).unwrap();
+    let inflate = &ops::BUILT_IN[ops::find("inflate").unwrap()];
+    let refused = (inflate.run)(&[], &z.finish().unwrap()).unwrap_err();
+    assert!(refused.0.contains("limit"), "{refused:?}");
+}
+
+#[test]
+fn text_an_encoding_cannot_read_is_refused() {
+    for bad in [
+        // One digit too many, a digit outside the alphabet, padding inside.
+        "<@base32-decode>A</@base32-decode>",
+        "<@base32-decode>M1</@base32-decode>",
+        "<@base32-decode>MY==MY==</@base32-decode>",
+        "<@base64url-decode>a*b</@base64url-decode>",
+        "<@json-unescape>a\"b</@json-unescape>",
+        r"<@json-unescape>\ud83d</@json-unescape>",
+        "<@json-escape><@ascii-hex-decode>ff</@ascii-hex-decode></@json-escape>",
+        "<@inflate>not deflated</@inflate>",
+        "<@inflate(zlib)><@deflate(raw)>a</@deflate></@inflate>",
+        "<@deflate(gzip)>a</@deflate>",
+        "<@reverse(1)>a</@reverse>",
+    ] {
+        assert!(expand(bad.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+/// A project from before `reverse` was built in may define it. Its requests
+/// must not quietly mean something else.
+#[test]
+fn a_users_tag_whose_name_became_built_in_is_refused_and_not_replaced() {
+    let library = Library::new(&[tag("reverse", &[], "[$input]")]);
+    let e = with(&library, "<@reverse>abc</@reverse>").unwrap_err();
+    assert!(e.contains("<@reverse> is a built-in tag"), "{e}");
+    assert_eq!(out("<@reverse>abc</@reverse>"), "cba");
+}
