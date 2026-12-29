@@ -568,7 +568,7 @@ final class Ui {
                 .as(burp.api.montoya.ui.contextmenu.WebSocketMessage.class);
     }
 
-    private static Object registerEditors(Object provider, Kind kind) {
+    static Object registerEditors(Object provider, Kind kind) {
         kind.registered.add(provider);
         pushState();
         return Api.registration(() -> { kind.registered.remove(provider); evictEditor(new Slot(provider, kind)); pushState(); });
