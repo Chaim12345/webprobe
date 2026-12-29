@@ -1684,6 +1684,7 @@ crate::table::copy_menu(ui);
                 if let Some(id) = clicked {
                     let held = ui.input(|i| i.modifiers);
                     app.log.multi.click(&rows[..], id, held.command, held.shift);
+                    app.log.sel = app.log.multi.after_click(&rows[..], id);
                 }
                 if drafting {
                     app.log.note_draft = draft;
@@ -2112,10 +2113,10 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         if ui
                             .add_enabled(app.org.sel.is_some(), egui::Button::new("Delete"))
                             .clicked()
-                            && let Some(id) = app.org.sel {
-                                let ids = app.org.multi.targets(&app.org.order(), id);
-                                crate::undo::delete_organizer_items(app, &ids);
-                            }
+                        {
+                            let ids = app.org.to_delete(&app.org.order());
+                            crate::undo::delete_organizer_items(app, &ids);
+                        }
                     });
                 });
                 let tabs: &[&str] = if is_inbox {
@@ -2434,9 +2435,8 @@ crate::table::copy_menu(ui);
                             let order = app.org.order();
                             app.org.multi.retain_visible(&order);
                             if let Some(id) = pick {
-                                app.org.sel = pick;
                                 let held = ui.input(|i| i.modifiers);
-                                app.org.multi.click(&order, id, held.command, held.shift);
+                                app.org.click(&order, id, held.command, held.shift);
                             }
                             // Extension hotkeys of the Organizer entries:
                             // on the selected item, while no text field

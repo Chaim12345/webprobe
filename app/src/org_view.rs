@@ -80,6 +80,21 @@ impl OrgView {
         self.rows.rows().iter().map(|(item, _)| item.id).collect()
     }
 
+    /// A click on row `id` of the Contents table, whose rows are `order`.
+    pub fn click(&mut self, order: &[u64], id: u64, ctrl: bool, shift: bool) {
+        self.multi.click(order, id, ctrl, shift);
+        self.sel = self.multi.after_click(order, id);
+    }
+
+    /// The items Delete takes: the selected ones among the rows, `order`,
+    /// and none that a filter hides.
+    pub fn to_delete(&self, order: &[u64]) -> Vec<u64> {
+        let Some(sel) = self.sel.filter(|id| order.contains(id)) else {
+            return Vec::new();
+        };
+        self.multi.targets(order, sel)
+    }
+
     /// What the Contents table shows now, at the Organizer's `revision`.
     pub fn key(&self, revision: u64, status: Option<crate::organizer::Status>) -> OrgKey {
         OrgKey {
@@ -146,6 +161,27 @@ impl Default for OrgView {
 mod tests {
     use super::*;
     use crate::organizer::{Organizer, Status};
+
+    /// Delete takes what is selected: not the row that a Ctrl+click has just
+    /// taken out, and not one that a filter hides.
+    #[test]
+    fn delete_takes_only_the_selected_rows() {
+        let order = [1, 2, 3, 4];
+        let mut view = OrgView::default();
+        assert!(view.to_delete(&order).is_empty());
+        for id in [1, 3, 4] {
+            view.click(&order, id, true, false);
+        }
+        assert_eq!(view.to_delete(&order), [1, 3, 4]);
+        view.click(&order, 3, true, false);
+        assert_eq!(view.to_delete(&order), [1, 4]);
+        view.click(&order, 4, true, false);
+        assert_eq!((view.sel, view.to_delete(&order)), (Some(1), vec![1]));
+        assert!(view.to_delete(&[2, 3]).is_empty(), "its row is hidden");
+        view.click(&order, 1, true, false);
+        assert_eq!(view.sel, None);
+        assert!(view.to_delete(&order).is_empty());
+    }
 
     /// #2104: the table and the CSV export ask [`OrgKey::keeps`].
     #[test]
