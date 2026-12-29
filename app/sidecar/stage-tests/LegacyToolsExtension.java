@@ -17,6 +17,7 @@ import java.io.File;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 
@@ -98,7 +99,8 @@ public class LegacyToolsExtension implements BurpExtension, IBurpExtender {
         });
         say(cb, "marked issue", () -> {
             IHttpRequestResponse seen = cb.getProxyHistory()[0];
-            cb.addScanIssue(new MarkedIssue(cb.applyMarkers(seen, List.of(new int[] { 4, 9 }), List.of(new int[] { 9, 12 }, new int[] { 38, 40 }))));
+            // A point that cannot tell its payload's offsets answers null.
+            cb.addScanIssue(new MarkedIssue(cb.applyMarkers(seen, Arrays.asList(new int[] { 4, 9 }, null), List.of(new int[] { 9, 12 }, new int[] { 38, 40 }))));
             IHttpRequestResponse back = cb.getScanIssues("http://marked.test/")[0].getHttpMessages()[0];
             IHttpRequestResponseWithMarkers m = (IHttpRequestResponseWithMarkers) back;
             StringBuilder s = new StringBuilder();

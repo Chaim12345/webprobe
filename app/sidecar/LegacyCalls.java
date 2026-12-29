@@ -50,7 +50,7 @@ final class LegacyCalls {
          .on("sendToIntruder", a -> {
              if (a.length < 5 || a[4] == null) { Engine.intruder().sendToIntruder(request(a)); return null; }
              List<Range> at = new ArrayList<>();
-             for (Object p : (List<?>) a[4]) at.add(Ui.range(((int[]) p)[0], ((int[]) p)[1]));
+             for (Object p : (List<?>) a[4]) if (p instanceof int[] r && r.length > 1) at.add(Ui.range(r[0], r[1]));
              Engine.intruder().sendToIntruder(request(a).httpService(), Engine.template(Messages.bytes((byte[]) a[3]), at));
              return null;
          })
@@ -115,7 +115,7 @@ final class LegacyCalls {
         String iface = "burp.IHttpRequestResponseWithMarkers";
         List<Marker> out = new ArrayList<>();
         if (Legacy.cls(iface).isInstance(message) && of(iface, message, side) instanceof List<?> l)
-            for (Object p : l) out.add(new Ui.MarkerV(Ui.range(((int[]) p)[0], ((int[]) p)[1])));
+            for (Object p : l) if (p instanceof int[] at && at.length > 1) out.add(new Ui.MarkerV(Ui.range(at[0], at[1])));
         return out;
     }
 
