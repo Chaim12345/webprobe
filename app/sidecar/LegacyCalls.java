@@ -11,6 +11,7 @@ import burp.api.montoya.collaborator.Interaction;
 import burp.api.montoya.collaborator.PayloadOption;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.core.Marker;
 import burp.api.montoya.core.Range;
 import burp.api.montoya.core.Registration;
 import burp.api.montoya.http.HttpMode;
@@ -83,9 +84,7 @@ final class LegacyCalls {
              return null;
          })
          .on("setProxyInterceptionEnabled", a -> { Wire.call("proxy.intercept", "{\"on\":" + a[0] + "}"); return null; })
-         .on("applyMarkers", a -> Legacy.proxy("burp.IHttpRequestResponseWithMarkers", Legacy.messageTable(Legacy.unpack(a[0]))
-                 .on("getRequestMarkers", x -> a[1] == null ? List.of() : a[1])
-                 .on("getResponseMarkers", x -> a[2] == null ? List.of() : a[2])))
+         .on("applyMarkers", a -> marked(a[0], a[1], a[2]))
          .on("saveConfigAsJson", a -> Bridge.exportOptions("suite.project-options", a))
          .on("loadConfigFromJson", a -> { Bridge.importOptions("suite.import-project-options", a[0]); return null; })
          // (service, headers, body[, force HTTP/2[, connection id]]).
@@ -98,6 +97,26 @@ final class LegacyCalls {
              HttpRequestResponse got = Bridge.sendWith(HttpRequest.http2Request(Messages.service(Legacy.svcOf(a[0])), headers, body), opts);
              return got.response() == null ? new byte[0] : Messages.rawOf(got.response());
          });
+    }
+
+    /** A copy of an old message with {start, end} pairs marked on each side. */
+    static Object marked(Object message, Object request, Object response) {
+        return Legacy.proxy("burp.IHttpRequestResponseWithMarkers", Legacy.messageTable(Legacy.unpack(message))
+                .on("getRequestMarkers", a -> request == null ? List.of() : request)
+                .on("getResponseMarkers", a -> response == null ? List.of() : response));
+    }
+
+    static List<int[]> pairs(List<Marker> l) {
+        return l == null ? List.of() : l.stream().map(m -> new int[] { m.range().startIndexInclusive(), m.range().endIndexExclusive() }).toList();
+    }
+
+    /** What an old message has marked on one side. */
+    static List<Marker> markers(Object message, String side) {
+        String iface = "burp.IHttpRequestResponseWithMarkers";
+        List<Marker> out = new ArrayList<>();
+        if (Legacy.cls(iface).isInstance(message) && of(iface, message, side) instanceof List<?> l)
+            for (Object p : l) out.add(new Ui.MarkerV(Ui.range(((int[]) p)[0], ((int[]) p)[1])));
+        return out;
     }
 
     static void hooks(Api.Obj o) {

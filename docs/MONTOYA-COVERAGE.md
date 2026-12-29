@@ -108,7 +108,7 @@ The names are those of the interface; what is not in a row throws, as any unsupp
 | `getProxyHistory`, `getSiteMap`, `addToSiteMap` | full | a comment or highlight set on a listed item is set on its row. The site map prefix is compared as text and with case; it may name the scheme's own port |
 | `getScanIssues`, `addScanIssue`, `generateScanReport`, `doActiveScan`, `doPassiveScan` | full | the issues carry their own type number |
 | `getCookieJarContents`, `updateCookieJar` | full | goes by domain and name; a null value removes the cookie |
-| `setProxyInterceptionEnabled`, `applyMarkers`, scope calls | full | the markers are kept on the object and not drawn in an issue's messages |
+| `setProxyInterceptionEnabled`, `applyMarkers`, scope calls | full | markers on an issue's messages are highlighted in the issue and its report |
 | `saveConfigAsJson`, `loadConfigFromJson` | as `burpSuite` above | the project options export and import. Before, one setting was answered, with a fixed value |
 | `makeHttpRequest`, `makeHttp2Request` | full | the "force HTTP/1" and "force HTTP/2" arguments are followed; a connection id is accepted and not pinned, as in the http row |
 | `sendToSpider`, `saveConfig`, `loadConfig`, `saveState`, `restoreState`, `registerMenuItem` | not planned | withdrawn from the API long ago |
