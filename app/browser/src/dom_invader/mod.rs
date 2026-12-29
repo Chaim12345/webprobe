@@ -72,7 +72,7 @@ pub fn new_canary() -> String {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// A place the page can read that holds the canary.
     Source,
@@ -158,7 +158,7 @@ pub const GADGET_NAMES: &[&str] = &[
 pub const GADGET_MARK: &str = "-gadget-";
 
 /// One place the canary was seen.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Finding {
     pub kind: Kind,
     /// The source or sink, as in [`SOURCES`] and [`SINKS`].
@@ -177,7 +177,7 @@ pub struct Finding {
 }
 
 /// What a web message carried.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DataKind {
     /// A string.
     #[default]
@@ -189,7 +189,7 @@ pub enum DataKind {
 }
 
 /// Which parts of a message the page's handlers read.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Read {
     pub data: bool,
     /// Where the message comes from. A handler that uses the data without
@@ -199,7 +199,8 @@ pub struct Read {
 }
 
 /// A web message a watched document got (`postMessage`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Message {
     /// The name [`resend`] knows the message by.
     pub key: u64,
@@ -224,7 +225,8 @@ pub struct Message {
 }
 
 /// One page loaded in a tab, with what was found on it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Visit {
     pub id: u64,
     /// The address in the tab's address bar.
@@ -250,7 +252,8 @@ pub struct Visit {
 }
 
 /// Everything found since the start or the last [`clear`], newest page last.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Results {
     pub visits: VecDeque<Visit>,
     #[cfg(unix)]
@@ -440,6 +443,40 @@ pub fn revision(shared: &Shared) -> u64 {
 pub fn results(shared: &Shared) -> Results {
     slot(shared).results.lock().clone()
 }
+
+/// The results as a value that can be kept in a file: what [`restore`]
+/// takes. Null when there are none, so that nothing is written for a
+/// project that never used DOM Invader.
+pub fn saved(shared: &Shared) -> serde_json::Value {
+    let slot = slot(shared);
+    let results = slot.results.lock();
+    if results.visits.is_empty() {
+        return serde_json::Value::Null;
+    }
+    serde_json::to_value(&*results).unwrap_or_default()
+}
+
+/// Put back results that [`saved`] gave, in place of those there are. A
+/// value that does not read (another version's, or a changed file) leaves
+/// none. Messages that were saved cannot be sent again: their documents
+/// are gone.
+pub fn restore(shared: &Shared, saved: &serde_json::Value) {
+    let slot = slot(shared);
+    let mut read: Results = serde_json::from_value(saved.clone()).unwrap_or_default();
+    while read.visits.len() > MAX_VISITS_KEPT {
+        read.visits.pop_front();
+    }
+    // A new page must not take the number of one that was saved.
+    #[cfg(unix)]
+    {
+        read.next_id = read.visits.iter().map(|v| v.id).max().unwrap_or(0);
+    }
+    *slot.results.lock() = read;
+    slot.revision.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The pages [`restore`] takes at most, as many as are kept while running.
+const MAX_VISITS_KEPT: usize = 200;
 
 /// Forget all results.
 pub fn clear(shared: &Shared) {

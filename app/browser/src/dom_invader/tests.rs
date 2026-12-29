@@ -807,6 +807,48 @@ fn a_document_that_comes_back_is_still_its_checked_self() {
     assert_eq!(all.iter().map(|row| row.1).sum::<usize>(), 0, "{all:?}");
 }
 
+/// The results can be kept as a value and put back: the first half of
+/// keeping them in the project file.
+#[test]
+fn results_come_back_from_their_saved_value() {
+    let mut bench = Bench::new();
+    assert!(saved(&bench.shared).is_null(), "nothing to keep");
+    let page = "http://in.test/page";
+    bench.load(page);
+    bench.script_reports(&message("sink", "eval", "canary77 a", page));
+    let got = json!({"k": "message", "i": 1, "v": "hi", "l": 2, "t": "text",
+        "g": "http://in.test", "r": "this window", "w": 1, "h": 1, "u": page});
+    bench.script_reports(&got.to_string());
+    let kept = saved(&bench.shared);
+    let before = results(&bench.shared);
+
+    let other = Shared::in_memory();
+    restore(&other, &kept);
+    let back = results(&other);
+    assert_eq!(back.visits, before.visits);
+    assert_eq!(back.visits[0].findings[0].value, "canary77 a");
+    assert_eq!(back.visits[0].messages[0].data, "hi");
+    // A file of an older version has fewer fields; one that does not read
+    // leaves no results.
+    let older = json!({"visits": [{"id": 4, "url": page}]});
+    restore(&other, &older);
+    assert_eq!(results(&other).visits[0].url, page);
+    assert!(results(&other).visits[0].findings.is_empty());
+    restore(&other, &json!({"visits": "no"}));
+    assert!(results(&other).visits.is_empty());
+    // A page that is loaded after results were put back gets a new number.
+    restore(&bench.shared, &older);
+    bench.load("http://in.test/next");
+    bench.script_reports(&message(
+        "sink",
+        "eval",
+        "canary77 b",
+        "http://in.test/next",
+    ));
+    let ids: Vec<u64> = results(&bench.shared).visits.iter().map(|v| v.id).collect();
+    assert_eq!(ids, [4, 5]);
+}
+
 #[test]
 fn a_page_that_floods_is_no_longer_listened_to() {
     let mut bench = Bench::new();

@@ -16,5 +16,6 @@ workspace = true
 # `crate::browser_launch` paths through a re-export in main.rs.
 [dependencies]
 rand.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 webprobe-core = { path = "../core" }
