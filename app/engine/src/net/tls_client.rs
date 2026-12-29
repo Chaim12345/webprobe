@@ -4,7 +4,7 @@
 use super::*;
 
 /// Client certificate rule for upstream mTLS: presented when `host_pattern`
-/// matches the upstream host (exact name or `*.example.com` wildcard).
+/// matches the upstream host, with `*` and `?` as in the upstream proxy rules.
 #[derive(Clone, Default)]
 pub struct ClientCertRule {
     pub host_pattern: String,
@@ -373,7 +373,8 @@ impl ClientCertRule {
     }
 }
 
-/// Exact host match or `*.suffix` wildcard (wildcard covers exactly one label).
+/// Exact host match or `*.suffix` wildcard (wildcard covers exactly one
+/// label), for TLS pass through.
 pub fn host_matches(pattern: &str, host: &str) -> bool {
     if pattern.eq_ignore_ascii_case(host) {
         return true;
@@ -651,7 +652,7 @@ pub fn client_cert_rule_for(shared: &Shared, host: &str) -> Option<ClientCertRul
         .client_certs
         .lock()
         .iter()
-        .find(|r| host_matches(&r.host_pattern, host))
+        .find(|r| webprobe_upstream::upstream::host_matches(&r.host_pattern, host))
         .cloned()
 }
 

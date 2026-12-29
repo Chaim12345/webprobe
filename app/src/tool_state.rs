@@ -489,6 +489,8 @@ pub struct SequencerState {
     pub selector: String,
     pub manual: String,
     pub samples: Vec<Vec<u8>>,
+    /// Tokens left out of `samples` for their length.
+    pub ignored: usize,
     /// `samples` came from a live capture, not from Manual load.
     pub samples_live: bool,
     /// The captured tokens, while `samples` holds those of Manual load.
@@ -531,6 +533,7 @@ impl Default for SequencerState {
             selector: String::new(),
             manual: String::new(),
             samples: Vec::new(),
+            ignored: 0,
             samples_live: false,
             captured: Vec::new(),
             stats: None,

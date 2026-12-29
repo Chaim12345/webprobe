@@ -2010,7 +2010,7 @@ fn project_options_of(app: &App) -> (serde_json::Value, Vec<String>) {
         let rules = app.shared.ws.rules.lock().rules().to_vec();
         proxy.insert(
             "ws_match_replace_rules".to_string(),
-            serde_json::to_value(rules).unwrap_or_else(|_| serde_json::json!([])),
+            webprobe_core::burp_config::ws_rules_to_options(&rules),
         );
         proxy.insert(
             "http_history_display_filter".to_string(),

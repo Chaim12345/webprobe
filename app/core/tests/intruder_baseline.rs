@@ -258,9 +258,9 @@ fn effectful_methods_skip_the_baseline_and_send_only_attack_rows() {
 
 #[test]
 fn failed_baseline_is_reported_and_payload_still_runs_after_its_send() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener); // Both requests fail fast with connection refused.
+    // Both requests fail fast with connection refused. A port that was just
+    // given back can be another test's by then.
+    let port = 1;
     let text = format!("GET /?q=§base§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let parsed = intruder::Template::parse(&text).unwrap();
     let specs = intruder::resolve_specs(

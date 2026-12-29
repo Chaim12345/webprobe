@@ -3,14 +3,16 @@
 //! default none; "Only apply to in-scope items" is
 //! `proxy.ws_match_replace_disable_out_of_scope`, default off). A rule
 //! applies to messages in one direction; its match is a literal string or a
-//! regex. Text messages are matched as text; binary messages, and text
+//! regex, and case does not count in either. Text messages are matched as text; binary messages, and text
 //! messages that are not UTF-8, byte for byte (a literal as its UTF-8 bytes,
 //! a regex over the bytes), so no payload goes through a lossy text
 //! conversion.
 
 use serde::{Deserialize, Serialize};
+use webprobe_support::util::java_replacement;
 
-/// One rule, under Burp's JSON key names.
+/// One rule, under the JSON key names of older Burp versions, which project
+/// files have.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WsRule {
     pub enabled: bool,
@@ -76,7 +78,7 @@ impl WsRule {
     }
 }
 
-/// The rule list with each regex compiled once (once as text and once as
+/// The rule list with each match compiled once (an expression as text and as
 /// bytes), when the table is edited. Messages never compile a pattern.
 #[derive(Clone, Default)]
 pub struct CompiledWsRules {
@@ -87,21 +89,34 @@ pub struct CompiledWsRules {
 
 impl CompiledWsRules {
     pub fn new(rules: Vec<WsRule>) -> Self {
-        let compile = |r: &WsRule| !r.is_simple_match && !r.string_match.is_empty();
+        // As in the HTTP rules, case does not count and `.` matches a line
+        // end, unless the pattern says otherwise.
         let text = rules
             .iter()
             .map(|r| {
-                compile(r)
-                    .then(|| regex::Regex::new(&r.string_match).ok())
-                    .flatten()
+                if r.is_simple_match || r.string_match.is_empty() {
+                    return None;
+                }
+                regex::RegexBuilder::new(&r.string_match)
+                    .case_insensitive(true)
+                    .dot_matches_new_line(true)
+                    .build()
+                    .ok()
             })
             .collect();
         let binary = rules
             .iter()
             .map(|r| {
-                compile(r)
-                    .then(|| regex::bytes::Regex::new(&r.string_match).ok())
-                    .flatten()
+                let literal = r.is_simple_match.then(|| regex::escape(&r.string_match));
+                if r.string_match.is_empty() {
+                    return None;
+                }
+                regex::bytes::RegexBuilder::new(literal.as_ref().unwrap_or(&r.string_match))
+                    .unicode(!r.is_simple_match)
+                    .case_insensitive(true)
+                    .dot_matches_new_line(true)
+                    .build()
+                    .ok()
             })
             .collect();
         Self {
@@ -119,9 +134,8 @@ impl CompiledWsRules {
     /// message as it is, so whoever shows the rules has to say so.
     pub fn pattern_is_valid(&self, i: usize) -> bool {
         self.rules.get(i).is_none_or(|r| {
-            r.is_simple_match
-                || r.string_match.is_empty()
-                || (self.text[i].is_some() && self.binary[i].is_some())
+            r.string_match.is_empty()
+                || self.binary[i].is_some() && (r.is_simple_match || self.text[i].is_some())
         })
     }
 
@@ -152,20 +166,28 @@ impl CompiledWsRules {
                 v.extend_from_slice(r.string_replace.as_bytes());
                 v
             } else if r.is_simple_match {
-                replace_bytes(&cur, r.string_match.as_bytes(), r.string_replace.as_bytes())
-            } else if binary || std::str::from_utf8(&cur).is_err() {
                 match &self.binary[i] {
                     Some(re) => re
-                        .replace_all(&cur, r.string_replace.as_bytes())
+                        .replace_all(&cur, regex::bytes::NoExpand(r.string_replace.as_bytes()))
                         .into_owned(),
+                    None => cur,
+                }
+            } else if binary || std::str::from_utf8(&cur).is_err() {
+                match &self.binary[i] {
+                    Some(re) => {
+                        let with = java_replacement(&r.string_replace, re.captures_len());
+                        re.replace_all(&cur, with.as_bytes()).into_owned()
+                    }
                     None => cur,
                 }
             } else {
                 match &self.text[i] {
-                    Some(re) => re
-                        .replace_all(&String::from_utf8_lossy(&cur), r.string_replace.as_str())
-                        .into_owned()
-                        .into_bytes(),
+                    Some(re) => {
+                        let with = java_replacement(&r.string_replace, re.captures_len());
+                        re.replace_all(&String::from_utf8_lossy(&cur), with.as_str())
+                            .into_owned()
+                            .into_bytes()
+                    }
                     None => cur,
                 }
             };
@@ -192,21 +214,6 @@ impl From<Vec<WsRule>> for CompiledWsRules {
 /// [`CompiledWsRules`]).
 pub fn apply(rules: &[WsRule], to_server: bool, binary: bool, payload: &[u8]) -> Option<Vec<u8>> {
     CompiledWsRules::new(rules.to_vec()).apply(to_server, binary, payload)
-}
-
-fn replace_bytes(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(hay.len());
-    let mut i = 0;
-    while i < hay.len() {
-        if hay[i..].starts_with(needle) {
-            out.extend_from_slice(with);
-            i += needle.len();
-        } else {
-            out.push(hay[i]);
-            i += 1;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -265,6 +272,29 @@ mod tests {
             "comment",
         ] {
             assert!(v.get(k).is_some(), "{k}");
+        }
+    }
+
+    /// #2367, #2368: read as Burp reads them.
+    #[test]
+    fn case_line_ends_and_groups_are_read_as_in_the_http_rules() {
+        let regex = |m: &str, with: &str| WsRule {
+            is_simple_match: false,
+            ..WsRule::new(true, m, with)
+        };
+        for binary in [false, true] {
+            let run = |rule: WsRule, payload: &str| {
+                let out = apply(&[rule], true, binary, payload.as_bytes());
+                out.map(|out| String::from_utf8(out).unwrap())
+            };
+            let some = |text: &str| Some(text.to_string());
+            assert_eq!(
+                run(WsRule::new(true, "Token", "$1"), "a tOKEN b"),
+                some("a $1 b")
+            );
+            assert_eq!(run(regex("(ID)=1", "$1abc"), "id=1;"), some("idabc;"));
+            assert_eq!(run(regex("<A>.*</A>", "-"), "<a>\r\n1\n</a>"), some("-"));
+            assert_eq!(run(regex("(?-i)ID", "-"), "id"), None);
         }
     }
 
