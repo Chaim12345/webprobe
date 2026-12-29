@@ -2839,7 +2839,7 @@ fn host_matching_exact_and_wildcard() {
 /// #2361: the certificate goes wherever its rule says, as an upstream proxy.
 #[test]
 fn a_client_certificate_rule_has_the_wildcards_of_the_upstream_rules() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let presented = |pattern: &str, host: &str| {
         *shared.egress.client_certs.lock() = vec![ClientCertRule {
             host_pattern: pattern.into(),
