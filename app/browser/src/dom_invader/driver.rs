@@ -404,14 +404,13 @@ impl Driver {
             return;
         }
         let url = (params["targetInfo"]["url"].as_str().unwrap_or("")).to_string();
-        // A tab the browser opened on an address ("Open link in new tab")
-        // has asked for its document already, before anything could be set
-        // up. That document is not watched, and it is not asked for a
-        // second time: a link may work only once. The page's row says so.
-        let missed = kind == "page"
-            && params["waitingForDebugger"] == true
-            && url.starts_with("http")
-            && self.in_scope(without_fragment(&url));
+        // A tab that shows a page already has loaded it before anything
+        // could be set up: it was open when DOM Invader was switched on, or
+        // the browser opened it on an address ("Open link in new tab").
+        // That document is not watched, and it is not asked for a second
+        // time: a link may work only once. The page's row says so.
+        let missed =
+            kind == "page" && url.starts_with("http") && self.in_scope(without_fragment(&url));
         // A frame that got a process of its own: its request was held in
         // the page's session, and its document starts here.
         let frame = params["targetInfo"]["targetId"].as_str().unwrap_or("");
@@ -447,7 +446,16 @@ impl Driver {
         self.call(session, "Runtime.runIfWaitingForDebugger", json!({}));
         if missed {
             let slot = self.slot.clone();
-            slot.results.lock().visit(None, &url).missed = true;
+            let row = {
+                let mut results = slot.results.lock();
+                let visit = results.visit(None, &url);
+                visit.missed = true;
+                visit.id
+            };
+            // What this page still sends is counted on the same row.
+            if let Some(state) = session.and_then(|id| self.sessions.get_mut(id)) {
+                state.visit = Some(row);
+            }
             slot.revision.fetch_add(1, Ordering::Relaxed);
         }
     }

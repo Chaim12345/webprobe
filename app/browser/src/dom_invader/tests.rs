@@ -207,7 +207,8 @@ fn a_new_tab_is_set_up_before_it_runs() {
 
 /// "Open link in new tab": the browser has asked for the document before
 /// the tab could be set up. It is not asked for again (a link may work only
-/// once); the page is listed as one that was missed.
+/// once); the page is listed as one that was missed. So is a page that was
+/// open when DOM Invader was switched on.
 #[test]
 fn a_tab_that_opens_on_an_address_is_not_sent_there_again() {
     let mut bench = Bench::new();
@@ -223,9 +224,22 @@ fn a_tab_that_opens_on_an_address_is_not_sent_there_again() {
         "{methods:?}"
     );
     let all = results(&bench.shared);
-    assert_eq!(all.visits.len(), 1, "only the one in scope is listed");
-    assert_eq!(all.visits[0].url, "http://in.test/reset?token=1#x");
-    assert!(all.visits[0].missed && all.visits[0].findings.is_empty());
+    let listed: Vec<&str> = all.visits.iter().map(|v| v.url.as_str()).collect();
+    assert_eq!(
+        listed,
+        [
+            "http://in.test/reset?token=1#x",
+            "http://in.test/open-before"
+        ],
+        "only those in scope"
+    );
+    assert!(all.visits.iter().all(|v| v.missed && v.findings.is_empty()));
+    // What such a page sends by itself is counted on its own row.
+    let call = json!({"name": bench.driver.names().binding.clone(), "payload": "x",
+        "executionContextId": 1});
+    bench.event(Some("V"), "Runtime.bindingCalled", call);
+    let all = results(&bench.shared);
+    assert_eq!((all.visits.len(), all.visits[1].forged), (2, 1));
 }
 
 #[test]

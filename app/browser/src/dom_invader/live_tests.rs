@@ -184,6 +184,11 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     };
     set(&shared, on);
 
+    // The page that was open before is listed as not watched.
+    wait_for("the row of the page that was open", || {
+        (results(&shared).visits.iter()).any(|v| shows(v, "/in/before") && v.missed)
+    });
+
     // The page that was open before can find the reporting function. What it
     // sends with it is counted and is not a result.
     wait_for("the forged calls", || {
