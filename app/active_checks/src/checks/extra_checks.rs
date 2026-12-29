@@ -254,7 +254,7 @@ pub(super) fn body_fields(raw: &str) -> Option<(bool, Vec<(String, String)>)> {
 }
 
 /// `raw` with body field `name` set to `value` (form or JSON object).
-fn with_body_field(raw: &str, json: bool, name: &str, value: &str) -> Option<String> {
+pub(super) fn with_body_field(raw: &str, json: bool, name: &str, value: &str) -> Option<String> {
     let (head, body) = raw.split_once("\r\n\r\n")?;
     let body = if json {
         let mut v: serde_json::Value = serde_json::from_str(body).ok()?;

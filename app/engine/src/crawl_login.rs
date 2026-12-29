@@ -128,6 +128,14 @@ pub(crate) fn registered(shared: &Shared) -> Option<LoginCredentials> {
         .cloned()
 }
 
+/// The account the scan signs in with: the one it was given, else the one it
+/// signed up for.
+pub fn own_account(shared: &Shared) -> Option<LoginCredentials> {
+    let given = crate::scan_config::run_config(shared);
+    let given = given.lock().crawl.login.clone();
+    given.or_else(|| registered(shared))
+}
+
 pub(crate) fn keep_account(shared: &Shared, creds: LoginCredentials) {
     accounts(shared)
         .lock()

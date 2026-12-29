@@ -15,7 +15,10 @@
 //!   scanner's clock. A login can wait for its turn, so the token's time is
 //!   compared with the whole span between sending and answer.
 //! - Session fixation: a login sent with a made-up cookie value, and that
-//!   value then opens the user's page.
+//!   value then opens the user's page. Many applications refuse a value they
+//!   did not issue but keep one they gave to a visitor, so that is tried as
+//!   well: the cookies of a visitor open a page after the login that they did
+//!   not open before.
 //! - Session not invalidated after logout: the sibling logout (same path
 //!   with `logout`, or `action=logout`) expires the cookie, yet the old
 //!   value still opens the user's page.
@@ -346,17 +349,17 @@ impl RequestCheck for SessionManagement {
         if cx.stopped() || !cx.runs(self.issue()) || !cx.entry.method.eq_ignore_ascii_case("POST") {
             return;
         }
-        let Some((_, fields)) = body_fields(&cx.req) else {
+        let Some((json, fields)) = body_fields(&cx.req) else {
             return;
         };
         let user = fields
             .iter()
             .find(|(k, v)| !v.is_empty() && reset_user_field(k))
-            .map(|(_, v)| v.clone());
-        let has_pw = fields
+            .cloned();
+        let password = fields
             .iter()
-            .any(|(k, v)| !v.is_empty() && password_field(k));
-        let (Some(user), true) = (user, has_pw) else {
+            .find(|(k, v)| !v.is_empty() && password_field(k));
+        let (Some((user_field, mut user)), Some((password, _))) = (user, password) else {
             return;
         };
         let target = target_of(&cx.req);
@@ -368,25 +371,149 @@ impl RequestCheck for SessionManagement {
         if !cx.state().openapi_hosts.lock().insert(key) {
             return;
         }
+        // The form as crawled holds made-up values. The scan's own account,
+        // when it has one, gets a login that succeeds.
+        let mut own = cx.clone();
+        if let Some(account) = crate::crawl_login::own_account(&cx.shared)
+            && let Some(req) = with_body_field(&cx.req, json, &user_field, &account.username)
+            && let Some(req) = with_body_field(&req, json, password, &account.password)
+        {
+            own.req = req;
+            user = account.username;
+        }
+        if !self.audit(&own, &user, &target) {
+            visitors_session_kept(&own, &target);
+        }
+    }
+}
+
+/// Cookies a server gives a visitor at `target`, as a Cookie header has them.
+fn visitors_cookies(send: &dyn Fn(&str) -> Option<Vec<u8>>, page: &str) -> Option<String> {
+    let cookies: Vec<String> = set_cookies(&send(page)?)
+        .into_iter()
+        .filter(|(_, value, expired)| !expired && !value.is_empty())
+        .map(|(name, value, _)| format!("{name}={value}"))
+        .collect();
+    (!cookies.is_empty()).then(|| cookies.join("; "))
+}
+
+/// A page for signed-in users only: it is shown, and does not ask for a
+/// password.
+fn is_shown(resp: &[u8]) -> bool {
+    let p = util::parse_http(resp);
+    let body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).to_ascii_lowercase();
+    let asks = ["type=\"password\"", "type='password'", "type=password"];
+    p.status.trim().starts_with('2') && !asks.iter().any(|field| body.contains(field))
+}
+
+/// The path a login's answer leads to, on the same host.
+fn landing(resp: &[u8], host: &str) -> Option<String> {
+    let to = util::get_header(&util::parse_http(resp).headers, "Location")?;
+    let path = match to.split_once("://") {
+        Some((_, rest)) => {
+            let (authority, _) = rest.split_once('/')?;
+            if !authority.eq_ignore_ascii_case(host) {
+                return None;
+            }
+            &rest[authority.len()..]
+        }
+        None => to.as_str(),
+    };
+    let path = path.split('#').next().unwrap_or(path);
+    (path.starts_with('/') && !path.starts_with("//")).then(|| path.to_string())
+}
+
+/// Session fixation with cookies the server gave to a visitor. The login is
+/// sent with them; when they, unchanged, then open the page it leads to, the
+/// session was kept. The page must be closed to them before the login, and to
+/// another visitor's cookies after it.
+fn visitors_session_kept(cx: &ScanCtx, target: &str) {
+    // As written: a session rule would sign the visitor in.
+    let ctx = crate::net::SendContext::capture().for_session();
+    let send = |raw: String| -> Option<Vec<u8>> {
+        (!cx.stopped()).then(|| cx.exchange_with(raw.as_bytes(), &ctx).resp)?
+    };
+    let get = |page: &str, cookies: Option<&str>| {
+        let cookies = cookies.and_then(|c| c.split_once('='));
+        send(aimed(&cx.req, "GET", page, cookies, None))
+    };
+    let login = |cookies: &str| {
+        let request = aimed(&cx.req, "POST", target, cookies.split_once('='), None);
+        send(request.clone()).map(|resp| (request, resp))
+    };
+    let visitor = || visitors_cookies(&|page| get(page, None), target);
+    let shown = |page: &str, cookies: &str| get(page, Some(cookies)).map(|r| is_shown(&r));
+    // Where a login leads.
+    let Some(first) = visitor() else { return };
+    let Some((_, answer)) = login(&first) else {
+        return;
+    };
+    let Some(page) = landing(&answer, &cx.host_hdr) else {
+        return;
+    };
+    if shown(&page, &first) != Some(true) {
+        return;
+    }
+    // From the start with a new visitor, and one who does not sign in.
+    let (Some(victim), Some(other)) = (visitor(), visitor()) else {
+        return;
+    };
+    if victim == other || shown(&page, &victim) != Some(false) {
+        return;
+    }
+    let Some((request, answer)) = login(&victim) else {
+        return;
+    };
+    let after = get(&page, Some(&victim));
+    if !after.as_deref().is_some_and(is_shown) || shown(&page, &other) != Some(false) {
+        return;
+    }
+    let h = util::html_encode;
+    let names: Vec<&str> = victim
+        .split("; ")
+        .filter_map(|c| c.split('=').next())
+        .collect();
+    let mut i = mk(
+        "high",
+        SESSION_FIXATION_ISSUE,
+        &cx.entry,
+        format!(
+            "The application does not give a new session when a user signs in. A visitor was given the cookie <b>{}</b>, which did not open <b>{}</b>. The login was sent with it, and the same unchanged value then opened that page. Another visitor's cookie still did not. An attacker who gets a victim to use a session the attacker knows takes it over once the victim logs in.",
+            h(&names.join(", ")),
+            h(&page)
+        ),
+    );
+    i.confidence = "Firm".into();
+    let open = aimed(&cx.req, "GET", &page, victim.split_once('='), None);
+    cx.report(vec![i.with_evidence(vec![
+        ScanEvidence::new(request.as_bytes(), Some(&answer)),
+        ScanEvidence::new(open.as_bytes(), after.as_deref()),
+    ])]);
+}
+
+impl SessionManagement {
+    /// The checks that need the session of a login that names `user`. Whether
+    /// session fixation was reported.
+    fn audit(&self, cx: &ScanCtx, user: &str, target: &str) -> bool {
         // A fresh login: its session cookie.
         let login = |cookie: Option<(&str, &str)>| -> Option<(Vec<u8>, Issued)> {
             let t0 = now_us();
-            let r = cx.send(aimed(&cx.req, "POST", &target, cookie, None).as_bytes())?;
+            let r = cx.send(aimed(&cx.req, "POST", target, cookie, None).as_bytes())?;
             Some((r, (t0, now_us())))
         };
         let Some((first, _)) = login(None) else {
-            return;
+            return false;
         };
         // Most logins redirect to the signed-in page. A refused one may do so
         // too; the page below tells whether the session is signed in.
         if !util::parse_http(&first).status.starts_with(['2', '3']) {
-            return;
+            return false;
         }
         let Some((name, value, _)) = set_cookies(&first)
             .into_iter()
             .find(|(_, v, e)| !e && v.len() >= 3)
         else {
-            return;
+            return false;
         };
         // The page that shows the user to this session, and only to it.
         let get = |path: &str, val: &str| {
@@ -396,13 +523,13 @@ impl RequestCheck for SessionManagement {
             r.as_deref().is_some_and(|r| {
                 let p = util::parse_http(r);
                 p.status.starts_with('2')
-                    && String::from_utf8_lossy(&r[p.head_len.min(r.len())..]).contains(&user)
+                    && String::from_utf8_lossy(&r[p.head_len.min(r.len())..]).contains(user)
             })
         };
         let made_up = util::rnd_id(32).to_ascii_lowercase();
         let mut pages: Vec<String> = ["me", "profile", "home", "account", "dashboard"]
             .iter()
-            .flat_map(|w| siblings(&target, w))
+            .flat_map(|w| siblings(target, w))
             .collect();
         let dir = target
             .split('?')
@@ -429,9 +556,10 @@ impl RequestCheck for SessionManagement {
             !cx.stopped() && names_user(&get(p, &value)) && !names_user(&get(p, &made_up))
         });
         let Some(page) = page else {
-            return;
+            return false;
         };
         let mut issues = Vec::new();
+        let mut fixation = false;
         let h = util::html_encode;
 
         // Predictable token.
@@ -442,7 +570,7 @@ impl RequestCheck for SessionManagement {
                 break;
             }
             let Some((r, t)) = login(None) else {
-                return;
+                return false;
             };
             if let Some((_, v, _)) = set_cookies(&r)
                 .into_iter()
@@ -511,6 +639,7 @@ impl RequestCheck for SessionManagement {
                 .into_iter()
                 .any(|(n, v, _)| n == name && v != planted);
             if !reissued && names_user(&get(&page, &planted)) {
+                fixation = true;
                 let mut i = mk(
                     "high",
                     SESSION_FIXATION_ISSUE,
@@ -522,7 +651,7 @@ impl RequestCheck for SessionManagement {
                 );
                 i.confidence = "Firm".into();
                 issues.push(i.with_evidence(vec![ScanEvidence::new(
-                    aimed(&cx.req, "POST", &target, Some((&name, &planted)), None).as_bytes(),
+                    aimed(&cx.req, "POST", target, Some((&name, &planted)), None).as_bytes(),
                     Some(&r),
                 )]));
             }
@@ -535,7 +664,7 @@ impl RequestCheck for SessionManagement {
                 .find(|(n, _, e)| *n == name && !e)
             && names_user(&get(&page, &live))
         {
-            for out in siblings(&target, "logout") {
+            for out in siblings(target, "logout") {
                 let req = aimed(&cx.req, "POST", &out, Some((&name, &live)), Some(""));
                 let Some(resp) = cx.send(req.as_bytes()) else {
                     continue;
@@ -568,6 +697,7 @@ impl RequestCheck for SessionManagement {
         if !issues.is_empty() {
             cx.report(issues);
         }
+        fixation
     }
 }
 
@@ -624,6 +754,106 @@ mod tests {
         SessionManagement.run(&cx);
         let issues = shared.issues.lock();
         issues.iter().map(|i| i.name.clone()).collect()
+    }
+
+    /// Whether fixation is reported on a server like express-session: it takes
+    /// only ids it issued, and answers a login with a redirect to a page that
+    /// does not name the user. `renews`: a login gets a new id. `open`: the page
+    /// is for everybody. The crawled form holds made-up values; `account` is
+    /// whether the scan has one of its own.
+    fn visitor_kept(renews: bool, open: bool, account: bool) -> bool {
+        use std::collections::HashMap;
+        use webprobe_support::sync::Mutex;
+        let sessions = Mutex::new(HashMap::<String, bool>::new());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |method, path, raw| {
+            let mut sessions = sessions.lock();
+            let known = raw
+                .split("Cookie: sid=")
+                .nth(1)
+                .and_then(|c| c.split("\r\n").next())
+                .filter(|id| sessions.contains_key(*id))
+                .map(str::to_string);
+            let mut new = None;
+            let mut issue = |sessions: &mut HashMap<String, bool>| {
+                let id = util::rnd_id(32);
+                sessions.insert(id.clone(), false);
+                new = Some(id.clone());
+                id
+            };
+            let mut id = known.unwrap_or_else(|| issue(&mut sessions));
+            let (status, to) = if method == "POST" {
+                if raw.ends_with("username=alice&password=secret") {
+                    if renews {
+                        id = issue(&mut sessions);
+                    }
+                    sessions.insert(id, true);
+                    ("302 Found", "/start")
+                } else {
+                    ("302 Found", "/login?failed=1")
+                }
+            } else if path == "/start" && !open && !sessions[&id] {
+                ("302 Found", "/login")
+            } else {
+                ("200 OK", "")
+            };
+            let cookie = new.map(|id| format!("Set-Cookie: sid={id}; Path=/\r\n"));
+            let body = if path.starts_with("/login") {
+                "<input type=\"password\" name=\"password\">"
+            } else {
+                "Your savings"
+            };
+            format!(
+                "HTTP/1.1 {status}\r\n{}Location: {to}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                cookie.unwrap_or_default(),
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        (shared.scan_cfg.extra_checks).store(true, std::sync::atomic::Ordering::SeqCst);
+        if account {
+            let config = crate::scan_config::run_config(&shared);
+            config.lock().crawl.login = Some(crate::crawl_login::LoginCredentials {
+                username: "alice".into(),
+                password: "secret".into(),
+            });
+        }
+        let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+        cx.entry.method = "POST".into();
+        cx.entry.path = "/login".into();
+        let body = "username=qgSuJuFS&password=madeup";
+        cx.req = format!(
+            "POST /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        cx.parts = util::parse_http(cx.req.as_bytes());
+        SessionManagement.run(&cx);
+        let issues = shared.issues.lock();
+        issues.iter().any(|i| i.name == SESSION_FIXATION_ISSUE)
+    }
+
+    #[test]
+    fn a_visitors_session_that_a_login_keeps_is_reported() {
+        assert!(visitor_kept(false, false, true));
+    }
+
+    #[test]
+    fn a_new_session_an_open_page_or_a_failed_login_is_not() {
+        assert!(!visitor_kept(true, false, true));
+        assert!(!visitor_kept(false, true, true));
+        assert!(!visitor_kept(false, false, false));
+    }
+
+    #[test]
+    fn a_landing_page_is_on_the_same_host() {
+        let to = |l: &str| {
+            let r = format!("HTTP/1.1 302 Found\r\nLocation: {l}\r\n\r\n");
+            landing(r.as_bytes(), "a.test:81")
+        };
+        assert_eq!(to("/home?x=1#top").as_deref(), Some("/home?x=1"));
+        assert_eq!(to("http://a.test:81/home").as_deref(), Some("/home"));
+        assert_eq!(to("http://b.test/home"), None);
+        assert_eq!(to("//b.test/home"), None);
     }
 
     /// #2183: a counter that other checks also move. The first two gaps are
