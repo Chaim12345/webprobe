@@ -2989,8 +2989,9 @@ const TIMERS_JS: &str = r#"(() => {
 /// instead of following them, then fires the events that inline `on*`
 /// handlers listen for (mouseover, focus, change, keyup, ...) and the
 /// input events of every visible field. Clicks and submits are left to the
-/// click and form passes. Returns the recorded URLs as JSON; the requests
-/// the handlers send are captured by DevTools like any other.
+/// click and form passes. Returns the recorded URLs and how many events were
+/// fired as JSON; the requests the handlers send are captured by DevTools like
+/// any other.
 const EVENTS_JS: &str = r#"(() => {
   const urls = [];
   const note = u => { try { if (u) urls.push(new URL(String(u), location.href).href); } catch (e) {} };
@@ -3027,7 +3028,7 @@ const EVENTS_JS: &str = r#"(() => {
     }
     for (const type of ['focus', 'input', 'keyup', 'change', 'blur']) fire(el, type);
   }
-  return JSON.stringify(urls);
+  return JSON.stringify([urls, fired]);
 })()"#;
 
 /// A place a crawl has yet to go to, and how it came to know it (#2099).
@@ -3989,28 +3990,8 @@ fn crawl_in<P: CrawlPage>(
                     queue.offer(&l, depth + 1, Way::Script, &here);
                 }
             }
-            // Extended crawl (WebProbe only): fire the page's inline event
-            // handlers and field events, as crawlergo does; the URLs they
-            // open or push join the queue, the requests they send are
-            // captured, and the page is reloaded so the form and click
-            // passes start from a clean page.
-            if limits.extended_links {
-                let opened: Vec<String> = eval_json(cdp, EVENTS_JS).unwrap_or_default();
-                cdp.settle(1000, false);
-                cdp.collect_bodies(&origin);
-                let revealed: Vec<String> = eval_json(cdp, LINKS_JS).unwrap_or_default();
-                for l in opened.into_iter().chain(revealed) {
-                    queue.offer(&l, depth + 1, Way::Script, &here);
-                }
-                if cdp
-                    .call("Page.navigate", serde_json::json!({"url": url}))
-                    .is_ok()
-                {
-                    cdp.settle(1500, true);
-                }
-            }
-            // Forms: submitted like Burp's crawler (filled and as-is), once per
-            // action + method + field set.
+            // What the form and click passes below go through, read while the
+            // page is as it loaded. Each of them loads it anew by itself.
             let r = cdp.call(
                 "Runtime.evaluate",
                 serde_json::json!({"expression": FORMS_JS.replace("SUBMITS", SUBMITS_JS), "returnByValue": true}),
@@ -4024,6 +4005,26 @@ fn crawl_in<P: CrawlPage>(
                 })
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
+            let sigs: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+            // Extended crawl (WebProbe only): fire the page's inline event
+            // handlers and field events, as crawlergo does; the URLs they
+            // open or push join the queue, and the requests they send are
+            // captured. A page that listens for nothing is not waited for.
+            if limits.extended_links {
+                let (opened, fired): (Vec<String>, usize) =
+                    eval_json(cdp, EVENTS_JS).unwrap_or_default();
+                let mut revealed = Vec::new();
+                if fired > 0 {
+                    cdp.settle(1000, false);
+                    cdp.collect_bodies(&origin);
+                    revealed = eval_json(cdp, LINKS_JS).unwrap_or_default();
+                }
+                for l in opened.into_iter().chain(revealed) {
+                    queue.offer(&l, depth + 1, Way::Script, &here);
+                }
+            }
+            // Forms: submitted like Burp's crawler (filled and as-is), once per
+            // action + method + field set.
             for f in specs {
                 if stopped() {
                     break;
@@ -4105,7 +4106,6 @@ fn crawl_in<P: CrawlPage>(
             // (by tag + label, across the whole crawl) is clicked on a fresh
             // load of the page; the requests it triggers are captured, and the
             // route and links it reveals join the queue.
-            let sigs: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
             // Each path is the clicks that lead to a control from a fresh
             // load of the page: what was there at load first, then what
             // those clicks revealed.
