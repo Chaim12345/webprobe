@@ -62,9 +62,11 @@ pub(super) fn rules_select(
         https: service.secure,
         listener_port: listener,
         cookies: types::cookies_sent(&parts.headers),
-        parameters: (wanted(Kind::ParamName) || wanted(Kind::ParamValue))
-            .then(|| webprobe_support::parameters::named_values(req))
-            .unwrap_or_default(),
+        parameters: if wanted(Kind::ParamName) || wanted(Kind::ParamValue) {
+            webprobe_support::parameters::named_values(req)
+        } else {
+            Vec::new()
+        },
         ..Default::default()
     };
     rules.should_intercept(&facts)

@@ -627,9 +627,11 @@ impl CompiledResponseInterceptRules {
             https: asked.https,
             listener_port: asked.listener_port,
             cookies: cookies_set(&p.headers),
-            parameters: (wanted(Kind::ParamName) || wanted(Kind::ParamValue))
-                .then(|| webprobe_support::parameters::named_values(asked.request))
-                .unwrap_or_default(),
+            parameters: if wanted(Kind::ParamName) || wanted(Kind::ParamValue) {
+                webprobe_support::parameters::named_values(asked.request)
+            } else {
+                Vec::new()
+            },
         })
     }
 }
