@@ -4,7 +4,7 @@ use super::*;
 
 /// A GET for `url` of app.test over TLS, as what a response answers.
 #[cfg(test)]
-fn asked(url: &str, state: ReqState) -> Asked<'_> {
+fn get_of(url: &str, state: ReqState) -> Asked<'_> {
     Asked {
         host: "app.test",
         port: 443,
@@ -31,7 +31,7 @@ fn response_rules_follow_burps_defaults() {
             held,
             ..Default::default()
         };
-        r.hold(&shared, resp.as_bytes(), &asked(url, st))
+        r.hold(&shared, resp.as_bytes(), &get_of(url, st))
     };
     assert!(!hold(&r, "text/html", "200", false), "off by default");
     r.update(|r| r.enabled = true);
@@ -532,7 +532,7 @@ fn the_response_to_a_held_request_is_held_when_the_user_asked() {
             let worker = scope.spawn(|| {
                 let resp = resp.clone();
                 let alive = || true;
-                intercept_response(&shared, resp, &asked(url, st), None, &alive)
+                intercept_response(&shared, resp, &get_of(url, st), None, &alive)
             });
             while !worker.is_finished() {
                 asked |= intercept_release_all(&shared, false) > 0;
@@ -586,7 +586,7 @@ fn interception_rules_look_at_all_burps_do() {
         host: "127.0.0.1",
         listener_port: 8081,
         request,
-        ..asked("https://127.0.0.1:8443/a.php?item=7", ReqState::default())
+        ..get_of("https://127.0.0.1:8443/a.php?item=7", ReqState::default())
     };
     let holds = |rule: InterceptRule| {
         let rules = ResponseInterceptRules {
@@ -627,7 +627,7 @@ fn leaving_out_responses_like_a_held_one_adds_a_rule_that_does_it() {
             enabled: true,
             rules: vec![leave_out_rule(&service, &shown, like).unwrap()],
         };
-        let asked = asked("https://app.test/", ReqState::default());
+        let asked = get_of("https://app.test/", ReqState::default());
         CompiledResponseInterceptRules::new(rules).hold(&shared, resp, &asked)
     };
     assert!(!held(LeaveOut::Host, &shown));
