@@ -240,8 +240,118 @@ pub fn endpoints_in(text: &str) -> Vec<String> {
         .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
         .filter(|v| !noise(v))
         .collect();
+    out.extend(built_urls(text).into_iter().filter(|v| !noise(v)));
     out.sort();
     out.dedup();
+    out
+}
+
+/// What stands for a value a script fills in: the id of a first record.
+const FILLED_IN: &str = "1";
+
+/// How far a name of one or two letters keeps the value it was given: a
+/// minifier uses the same few for everything.
+const SHORT_NAME_FOR: usize = 2_000;
+
+/// The longest address that is put together. A script can add to a name again
+/// and again (`a = a + "/x"`), and each turn keeps all of the turns before it.
+const BUILT_LENGTH: usize = 2_000;
+
+/// The most bytes that one script's bases and addresses may take together.
+const BUILT_BYTES: usize = 1 << 20;
+
+/// The addresses `text` puts together from a base and the rest, or with a
+/// value in the middle, with [`FILLED_IN`] for each value:
+/// `` `${API}/users/${id}` ``, `this.host + "/search?q=" + term`. The base is
+/// what its name was last given before that: `const API = "/api/v1"`. A base
+/// that is not known is taken for the site's own address.
+fn built_urls(text: &str) -> Vec<String> {
+    use std::sync::LazyLock;
+    static BASE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"([A-Za-z_$][\w$]*)\s*[=:]\s*(?:([A-Za-z_$][\w$.]*)\s*\+\s*)?["'`](?:\$\{([\w$.]+)\})?(/[\w\-./~%]*|https?://[^"'`\s<>{}$]+)["'`]"#,
+        )
+        .expect("base pattern")
+    });
+    static TEMPLATE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"`(?:\$\{([^{}`]{1,80})\})?(/(?:[\w\-./~%?=&@:,+]|\$\{[^{}`]{1,80}\})*)`",
+        )
+        .expect("template pattern")
+    });
+    static JOINED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"([A-Za-z_$][\w$.]*)\s*\+\s*["'`](/[\w\-./~%?=&@:,]*)["'`](\s*\+)?"#)
+            .expect("joined pattern")
+    });
+    static VALUE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\$\{[^{}`]*\}").expect("value pattern"));
+
+    fn last_name(expression: &str) -> &str {
+        expression.rsplit('.').next().unwrap_or(expression)
+    }
+    type Bases<'a> = BTreeMap<&'a str, Vec<(usize, Option<String>)>>;
+    let mut bases = Bases::new();
+    let known = |bases: &Bases, expression: &str, at: usize| {
+        let name = last_name(expression);
+        let given = bases.get(name)?;
+        let (since, base) = &given[given.partition_point(|(p, _)| *p < at).checked_sub(1)?];
+        let kept = name.len() > 2 || at - since < SHORT_NAME_FOR;
+        kept.then(|| base.clone())
+    };
+    let room = std::cell::Cell::new(BUILT_BYTES);
+    let join = |base: &str, rest: &str| {
+        let base = base.trim_end_matches('/');
+        let length = base.len() + rest.len();
+        let left = room.get().checked_sub(length)?;
+        (length <= BUILT_LENGTH).then(|| {
+            room.set(left);
+            format!("{base}{rest}")
+        })
+    };
+    for c in BASE.captures_iter(text) {
+        let (Some(name), Some(value)) = (c.get(1), c.get(4)) else {
+            continue;
+        };
+        let on = c.get(2).or_else(|| c.get(3));
+        let base = on.and_then(|on| known(&bases, on.as_str(), on.start()));
+        // A name whose value got too long stays without one: from there on it
+        // is neither what it was before nor the site's own address.
+        let value = base
+            .unwrap_or_else(|| Some(String::new()))
+            .and_then(|base| join(&base, value.as_str()));
+        bases
+            .entry(name.as_str())
+            .or_default()
+            .push((name.start(), value));
+    }
+    let mut out = Vec::new();
+    for c in TEMPLATE.captures_iter(text) {
+        let (Some(whole), Some(rest)) = (c.get(0), c.get(2)) else {
+            continue;
+        };
+        let base = (c.get(1)).and_then(|on| known(&bases, on.as_str(), whole.start()));
+        if base.is_none() && c.get(1).is_none() && !rest.as_str().contains("${") {
+            continue;
+        }
+        let rest = VALUE.replace_all(rest.as_str(), FILLED_IN);
+        let base = base.unwrap_or_else(|| Some(String::new()));
+        out.extend(base.and_then(|base| join(&base, &rest)));
+    }
+    for c in JOINED.captures_iter(text) {
+        let (Some(on), Some(rest)) = (c.get(1), c.get(2)) else {
+            continue;
+        };
+        let Some(base) = known(&bases, on.as_str(), on.start()).flatten() else {
+            continue;
+        };
+        let Some(mut url) = join(&base, rest.as_str()) else {
+            continue;
+        };
+        if c.get(3).is_some() && url.ends_with(['/', '=']) {
+            url.push_str(FILLED_IN);
+        }
+        out.push(url);
+    }
     out
 }
 
@@ -368,6 +478,62 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    /// Each turn of this used to keep all of the turns before it.
+    #[test]
+    fn a_script_that_adds_to_a_name_again_and_again_costs_no_more_than_its_size() {
+        let script = "path = path + \"/abcdefgh\";".repeat(4_000);
+        let built = built_urls(&script);
+        assert!(built.iter().all(|url| url.len() <= 2_000));
+        let bytes: usize = built.iter().map(String::len).sum();
+        assert!(bytes < 1_000_000, "{bytes}");
+        // What comes after it is still read.
+        let more = format!("{script}const api = \"/api\"; get(api + \"/users\");");
+        assert!(built_urls(&more).contains(&"/api/users".to_string()));
+    }
+
+    #[test]
+    fn addresses_a_script_puts_together_are_found() {
+        let got = endpoints_in(
+            r#"class Track{http=x(H);hostServer=E.hostServer;host=this.hostServer+`/rest/track-order`;
+            find(t){return t=encodeURIComponent(t),this.http.get(`${this.host}/${t}`)}}
+            class Reviews{host=this.hostServer+`/rest/products`;
+            get(t){return this.http.get(`${this.host}/${t}/reviews`)}
+            like(t){return this.http.post(this.host+`/reviews`,{id:t})}
+            search(t){return this.http.get(`${this.hostServer}/rest/products/search?q=${t}`)}}
+            const API = "/api/v1", USERS = API + "/users";
+            fetch(`${USERS}/${user.id}/orders?page=${page}&size=20`);
+            axios.get(API + "/items/" + id); fetch(`/teams/${team}`);
+            const text = `${count} of ${total}`, half = `${a}/${b}`;"#,
+        );
+        for want in [
+            "/rest/track-order/1",
+            "/rest/products/1/reviews",
+            "/rest/products/reviews",
+            "/rest/products/search?q=1",
+            "/api/v1/users/1/orders?page=1&size=20",
+            "/api/v1/items/1",
+            "/teams/1",
+        ] {
+            assert!(got.iter().any(|g| g == want), "{want} not in {got:?}");
+        }
+        assert!(
+            !got.iter().any(|g| g.contains("of") || g == "/1"),
+            "{got:?}"
+        );
+    }
+
+    /// A minifier gives the same letter to one thing after another.
+    #[test]
+    fn a_short_name_keeps_its_value_only_nearby() {
+        let near = r#"let e="/api";f(`${e}/users/${i}`);"#;
+        assert!(endpoints_in(near).contains(&"/api/users/1".to_string()));
+        let far = format!(
+            r#"let e="/api";{}f(`${{e}}/users/${{i}}`);"#,
+            " ".repeat(3_000)
+        );
+        assert!(!endpoints_in(&far).contains(&"/api/users/1".to_string()));
     }
 
     #[test]
