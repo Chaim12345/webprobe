@@ -78,33 +78,43 @@ impl StoredCheck for TemplateInjectionStored {
         true
     }
     fn run(&self, cx: &PairCtx) {
-        if !crate::scan_config::run_extra_checks(&cx.shared) || !cx.retrieval_is_safe() {
-            return;
-        }
         let pair = &cx.pair;
         let ip = &pair.point;
-        let show = |payload: &str| -> Option<(String, [ScanEvidence; 2])> {
+        // A form that leads on to the page with its value: that page comes
+        // with the answer to the request that stores it.
+        let leads_there = pair.retrieval.req == pair.item.req;
+        if !crate::scan_config::run_extra_checks(&cx.shared)
+            || !(leads_there || cx.retrieval_is_safe())
+        {
+            return;
+        }
+        let show = |payload: &str| -> Option<(String, Vec<ScanEvidence>)> {
             if cx.stopped() {
                 return None;
             }
             let injected = inject_payload(&pair.item.req, ip, payload);
-            let (req, resp) = cx
-                .send_following(&pair.item, &injected)
-                .into_iter()
-                .last()?;
-            let stored = cx.record_exchange(req.as_bytes(), resp.as_deref())?;
-            if cx.stopped() {
-                return None;
+            let mut chain = cx.send_following(&pair.item, &injected);
+            let (req, mut resp) = chain.pop()?;
+            let mut exchanges = vec![cx.record_exchange(req.as_bytes(), resp.as_deref())?];
+            if leads_there {
+                // Without a redirect the value is only reflected.
+                let (req, resp) = chain.first()?;
+                exchanges.insert(0, cx.record_exchange(req.as_bytes(), resp.as_deref())?);
+            } else {
+                if cx.stopped() {
+                    return None;
+                }
+                let (req, shown) = cx
+                    .send_following(&pair.retrieval, &pair.retrieval.req)
+                    .into_iter()
+                    .next()?;
+                exchanges.push(cx.record_exchange(req.as_bytes(), shown.as_deref())?);
+                resp = shown;
             }
-            let (req, resp) = cx
-                .send_following(&pair.retrieval, &pair.retrieval.req)
-                .into_iter()
-                .next()?;
-            let shown = cx.record_exchange(req.as_bytes(), resp.as_deref())?;
             let page = resp?;
             let head = util::parse_http(&page).head_len.min(page.len());
             let body = String::from_utf8_lossy(&page[head..]).into_owned();
-            Some((body, [stored, shown]))
+            Some((body, exchanges))
         };
         for (open, close) in MARKS {
             let sums = [Sum::new(), Sum::new()];

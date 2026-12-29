@@ -4442,6 +4442,12 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                     comments.lock().push(c);
                 }
                 Some("<html><body>thanks</body></html>".to_string())
+            } else if head.starts_with("POST /welcome") {
+                // Stored as above, and the answer leads to the page.
+                if let Some(c) = field("c=") {
+                    comments.lock().push(c);
+                }
+                None
             } else if head.starts_with("POST /prefs") {
                 // Every submission replaces the one stored value with c,
                 // whichever field the scanner changed.
@@ -4590,7 +4596,11 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
             // open-redirection lab).
             let go = head
                 .starts_with("GET /go")
-                .then(|| comments.lock().last().cloned().unwrap_or_default());
+                .then(|| comments.lock().last().cloned().unwrap_or_default())
+                .or_else(|| {
+                    head.starts_with("POST /welcome")
+                        .then(|| "/greeting".to_string())
+                });
             let resp = match page {
                 Some(b) => format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
@@ -5039,6 +5049,10 @@ fn stage_a4_finds_stored_open_redirection() {
 fn stage_a4_finds_stored_template_injection() {
     let name = "Server-side template injection";
     let run = |retrieval: &str, extra: bool| {
+        // The form itself is the page: its answer redirects to the greeting.
+        let own = retrieval == "/welcome";
+        let (method, body) = if own { ("POST", "c=hi") } else { ("GET", "") };
+        let store = if own { retrieval } else { "/comment" };
         let (port, hits) = guestbook(false);
         let shared = Shared::in_memory();
         shared.scan_cfg.extra_checks.store(extra, Ordering::SeqCst);
@@ -5053,9 +5067,9 @@ fn stage_a4_finds_stored_template_injection() {
             }
         };
         let pair = webprobe_stored::stored::Pair {
-            item: item("POST", "/comment", "c=hi"),
+            item: item("POST", store, "c=hi"),
             point: InsertionPoint::new(IpKind::Body, "c", "hi"),
-            retrieval: item("GET", retrieval, ""),
+            retrieval: item(method, retrieval, body),
             injection: (vec![], None),
             influence: false,
         };
@@ -5080,6 +5094,9 @@ fn stage_a4_finds_stored_template_injection() {
         h.detail
     );
     assert_eq!(h.evidence.len(), 4, "two expressions, stored and shown");
+    let (found, _) = run("/welcome", true);
+    assert_eq!(found.len(), 1, "a form that leads to the page");
+    assert_eq!(found[0].evidence.len(), 4);
     assert!(run("/list", true).0.is_empty(), "shown, not evaluated");
     assert_eq!(run("/greeting", false).1, 0, "one of WebProbe's own checks");
 }
