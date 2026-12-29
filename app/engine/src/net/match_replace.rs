@@ -245,11 +245,11 @@ pub struct IncomingRequestEdits {
     /// client as HTTP/1.0, a chunked body sent whole with its length, and
     /// the client's connection is closed.
     pub http10_to_client: bool,
-    /// `unpack_gzip_deflate_in_responses` (on): a gzip or deflate response
+    /// `unpack_gzip_deflate_in_responses` (on): a compressed response
     /// goes to the client unpacked, without its `Content-Encoding`, so
     /// rules, hooks and interception work on the readable body.
     pub unpack_responses: bool,
-    /// `unpack_gzip_deflate_in_requests` (off): a gzip or deflate request
+    /// `unpack_gzip_deflate_in_requests` (off): a compressed request
     /// body is unpacked before interception, rules and the server see it.
     pub unpack_requests: bool,
     /// `proxy.intercept_client_requests.do_intercept` (on): requests are
@@ -407,7 +407,18 @@ pub fn fix_request_newlines(req: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// The request with a gzip or deflate body unpacked: `Content-Encoding`
+/// Whether the proxy unpacks this `Content-Encoding`: each coding a browser
+/// may be answered with, as it asks for them all (#2359).
+pub(super) fn unpacks(coding: &str) -> bool {
+    coding.split(',').all(|c| {
+        matches!(
+            c.trim().to_ascii_lowercase().as_str(),
+            "gzip" | "x-gzip" | "deflate" | "br" | "zstd"
+        )
+    })
+}
+
+/// The request with a compressed body unpacked: `Content-Encoding`
 /// dropped, a chunked body joined, `Content-Length` set; every other
 /// header line is kept byte for byte. `None` when the request has no
 /// such coding or the body does not decode.
@@ -417,13 +428,7 @@ pub fn unpacked_request(req: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let coding = webprobe_support::util::get_header(&parts.headers, "Content-Encoding")?;
-    let known = coding.split(',').all(|c| {
-        matches!(
-            c.trim().to_ascii_lowercase().as_str(),
-            "gzip" | "x-gzip" | "deflate"
-        )
-    });
-    if !known {
+    if !unpacks(&coding) {
         return None;
     }
     let chunked = webprobe_support::util::get_header(&parts.headers, "Transfer-Encoding")
@@ -458,20 +463,14 @@ pub fn unpacked_request(req: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The response with a gzip or deflate body unpacked: `Content-Encoding`
+/// The response with a compressed body unpacked: `Content-Encoding`
 /// dropped, a chunked body joined, `Content-Length` set. `None` when the
 /// response has no such coding or the body does not decode to its end: the
 /// client is not to take a part for the whole.
 pub fn unpacked_response(resp: &[u8]) -> Option<Vec<u8>> {
     let parts = webprobe_support::util::parse_http(resp);
     let coding = webprobe_support::util::get_header(&parts.headers, "Content-Encoding")?;
-    let known = coding.split(',').all(|c| {
-        matches!(
-            c.trim().to_ascii_lowercase().as_str(),
-            "gzip" | "x-gzip" | "deflate"
-        )
-    });
-    if !known {
+    if !unpacks(&coding) {
         return None;
     }
     let (out, note) = webprobe_codec::codec::normalize_response_noting(resp);
@@ -734,6 +733,32 @@ mod incoming_request_edit_tests {
     }
 
     const REQ: &[u8] = b"GET http://a.example/ HTTP/1.1\r\nHost: a.example\r\nProxy-Connection: keep-alive\r\nproxy-authorization: Basic eA==\r\nAccept-Encoding: gzip, deflate, br, zstd, sdch, compress;q=0.5\r\nX-Proxy-Like: kept\r\n\r\nProxy-Body: kept";
+
+    /// #2359: the browser's Accept-Encoding goes to the server with these two
+    /// in it, so the rules must be able to read what comes back.
+    #[test]
+    fn brotli_and_zstd_are_unpacked_both_ways_and_a_cut_body_is_left_alone() {
+        let plain = b"<p>hello hello hello hello hello</p>";
+        let br: &[u8] = b"\x1b\x23\x00\xf8\x1d\xa9\x51\x9f\x3b\xa6\x92\x07\x0d\x2e\xd9\x40\xde\xca\xa7\xac\x04\xe1\xa7\x0e\x68\xe6\x58\x39\x12";
+        let zstd: &[u8] = b"\x28\xb5\x2f\xfd\x24\x24\x9d\x00\x00\x68\x3c\x70\x3e\x68\x65\x6c\x6c\x6f\x20\x3c\x2f\x70\x3e\x01\x00\xa9\xcb\x11\x0b\xe1\x4f\xbd";
+        for (coding, packed) in [("br", br), ("zstd", zstd)] {
+            let message = |first: &str, body: &[u8]| {
+                let head = format!(
+                    "{first}\r\nContent-Encoding: {coding}\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                [head.as_bytes(), body].concat()
+            };
+            let whole = message("HTTP/1.1 200 OK", packed);
+            let out = unpacked_response(&whole).expect(coding);
+            assert!(out.ends_with(plain), "{coding}");
+            assert!(!String::from_utf8_lossy(&out).contains("Content-Encoding"));
+            let sent = unpacked_request(&message("POST / HTTP/1.1", packed)).expect(coding);
+            assert!(sent.ends_with(plain), "{coding}");
+            let cut = message("HTTP/1.1 200 OK", &packed[..packed.len() / 2]);
+            assert!(unpacked_response(&cut).is_none(), "{coding}");
+        }
+    }
 
     #[test]
     fn a_gzip_response_is_unpacked_and_others_are_left_alone() {

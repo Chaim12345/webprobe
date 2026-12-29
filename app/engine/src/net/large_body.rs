@@ -160,10 +160,8 @@ impl Upload {
             return Err("a WebSocket upgrade");
         }
         let packed = header("Content-Encoding");
-        if edits.unpack_requests
-            && packed.is_some_and(|v| v.contains("gzip") || v.contains("deflate"))
-        {
-            return Err("unpacking gzip and deflate in requests");
+        if edits.unpack_requests && packed.is_some_and(|v| unpacks(&v)) {
+            return Err("unpacking compressed requests");
         }
         let ((host, port), https) = (origin.target(&parts), origin.https);
         let service = webprobe_support::ext::HttpService::new(&host, port, https);
