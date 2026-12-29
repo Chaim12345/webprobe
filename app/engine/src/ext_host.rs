@@ -7935,6 +7935,8 @@ mod tests {
                 launch: Default::default(),
             })
         });
+        // The corpus waits for this: it is registered now.
+        scope_changed(&shared);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
         while !sc.errors().iter().any(|l| l.contains("wscorpus end")) {
             assert!(
@@ -8010,6 +8012,8 @@ mod tests {
                 launch: Default::default(),
             })
         });
+        // The corpus waits for this: it is registered now.
+        scope_changed(&shared);
         // Nine exchanges through the proxy with pauses: longer than
         // `eventually` allows.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);

@@ -258,7 +258,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     if let Some(port) = selected_port.filter(|port| filled_for != Some(*port))
         && let Some(to) = app.shared.listen.redirects.lock().get(&port)
     {
-        (target, force_tls) = (format!("{}:{}", to.host, to.port), to.force_tls);
+        (target, force_tls) = (to.typed(), to.force_tls);
     }
     ui.horizontal(|ui| {
         ui.label(
@@ -271,6 +271,9 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                 .hint_text("host:port")
                 .desired_width(170.0)
                 .font(egui::TextStyle::Monospace),
+        )
+        .on_hover_text(
+            "host:port, or only a host or only :port. The part left out is as the client asked.",
         );
         ui.checkbox(&mut force_tls, "Force use of TLS")
             .on_hover_text(
@@ -281,7 +284,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             .on_disabled_hover_text("Select a listener first")
             .clicked()
         {
-            match (selected_port, parse_target(&target)) {
+            match (selected_port, parse_redirect(&target)) {
                 (Some(lp), Some((host, port))) => {
                     let to = net::Redirect {
                         host,
@@ -294,7 +297,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                     );
                     app.shared.listen.redirects.lock().insert(lp, to);
                 }
-                _ => feedback::toast(Level::Error, "Enter the target as host:port"),
+                _ => feedback::toast(Level::Error, "Enter host:port, only a host or only :port"),
             }
         }
         if ui
@@ -526,6 +529,22 @@ fn move_redirect(shared: &std::sync::Arc<net::Shared>, was: u16, now: Option<u16
     if let (Some(target), Some(now)) = (redirects.remove(&was), now) {
         redirects.insert(now, target);
     }
+}
+
+/// Where a redirect goes: `host:port`, `host` or `:port`.
+fn parse_redirect(text: &str) -> Option<(Option<String>, Option<u16>)> {
+    let text = text.trim();
+    let whole = !text.contains(':')
+        || text.starts_with('[') && text.ends_with(']')
+        || text.parse::<std::net::Ipv6Addr>().is_ok();
+    if whole {
+        return (!text.is_empty()).then(|| (Some(text.to_string()), None));
+    }
+    if let Some(port) = text.strip_prefix(':') {
+        let port = port.parse::<u16>().ok().filter(|p| *p > 0)?;
+        return Some((None, Some(port)));
+    }
+    parse_target(text).map(|(host, port)| (Some(host), Some(port)))
 }
 
 /// `host:port` of a redirect target.
@@ -1521,14 +1540,34 @@ mod ws_rule_column_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_redirect_is_typed_with_a_host_a_port_or_both() {
+        let host = |h: &str| Some(h.to_string());
+        for (text, parsed) in [
+            (" app.test:443 ", Some((host("app.test"), Some(443)))),
+            ("app.test", Some((host("app.test"), None))),
+            (":8443", Some((None, Some(8443)))),
+            ("[::1]:80", Some((host("[::1]"), Some(80)))),
+            ("[::1]", Some((host("[::1]"), None))),
+            ("::1", Some((host("::1"), None))),
+            ("", None),
+            (":", None),
+            (":0", None),
+            ("app.test:", None),
+            ("app.test:70000", None),
+        ] {
+            assert_eq!(super::parse_redirect(text), parsed, "{text}");
+        }
+    }
+
     /// #1883: the redirect of a listener that moves goes with it, and that of
     /// a removed one goes away.
     #[test]
     fn a_redirect_follows_its_listener() {
         let shared = crate::net::Shared::in_memory();
         let target = crate::net::Redirect {
-            host: "app.test".into(),
-            port: 443,
+            host: Some("app.test".into()),
+            port: Some(443),
             force_tls: true,
         };
         shared

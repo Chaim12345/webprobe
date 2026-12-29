@@ -142,17 +142,21 @@ fn scan_a_busy_server(each: std::time::Duration, delay: bool, afterwards: bool) 
     crate::test_checks();
     webprobe_core::register_runtime();
     let shared = crate::net::Shared::in_memory();
-    // When the server is done with what it has, and what it was sent so far.
+    // When the server is done with what it has, and what it was sent since
+    // the first attack.
     let busy = Arc::new(Mutex::new((Instant::now(), 0)));
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, move |_, target, _| {
         let now = Instant::now();
         let wait = {
             let mut busy = busy.lock().unwrap();
-            busy.1 += 1;
-            // The crawl is quick, and half a minute of work after it is
-            // enough to see what the scan does.
-            let works = afterwards || (40..240).contains(&busy.1);
+            let attack = target.starts_with("/item?id=") && target != "/item?id=1";
+            if attack || busy.1 > 0 {
+                busy.1 += 1;
+            }
+            // Quick until it is attacked, so that the scan learns how quick,
+            // and half a minute of work then is enough to see what it does.
+            let works = afterwards || (1..200).contains(&busy.1);
             let work = if works { each } else { each / 100 };
             busy.0 = busy.0.max(now) + work;
             busy.0 - now

@@ -317,7 +317,7 @@ pub fn sample_traffic_to(shared: &std::sync::Arc<net::Shared>, host: &str) {
 fn sample_route_is_local(shared: &net::Shared, listener_port: u16) -> Result<(), String> {
     let loopback = |h: &str| matches!(h, "127.0.0.1" | "localhost" | "::1" | "[::1]");
     if let Some(to) = shared.listen.redirects.lock().get(&listener_port).cloned()
-        && !loopback(&to.host)
+        && to.host.as_deref().is_some_and(|host| !loopback(host))
     {
         return Err(format!(
             "the listener on port {listener_port} redirects to {to}"

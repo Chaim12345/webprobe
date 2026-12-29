@@ -75,8 +75,8 @@ fn upgrade(shared: &Arc<Shared>, https: bool, force_tls: bool, port: u16) -> Vec
     shared.listen.redirects.lock().insert(
         address.port(),
         Redirect {
-            host: "localhost".into(),
-            port,
+            host: Some("localhost".into()),
+            port: Some(port),
             force_tls,
         },
     );

@@ -49,6 +49,9 @@ pub struct HistoryFilter {
     /// [`net::HistSource::ALL`] (all of them by default). A row whose
     /// source this build does not know is always shown.
     pub show_sources: [bool; net::HistSource::ALL.len()],
+    /// by_listener: only what came in on this proxy listener port; empty for
+    /// every one (#2366).
+    pub listener: String,
     /// by_method (#2104). [`Self::method`] is WebProbe's own text field.
     pub by_method: webprobe_core::method_filter::MethodFilter,
     /// The settings popup is open.
@@ -84,6 +87,7 @@ impl Default for HistoryFilter {
             hide_items: DEFAULT_HIDE_EXT.to_string(),
             hide_without_response: false,
             only_parameterized: false,
+            listener: String::new(),
             show_sources: [true; net::HistSource::ALL.len()],
             by_method: Default::default(),
             open: false,
@@ -242,6 +246,12 @@ impl HistoryFilter {
         if self.only_parameterized {
             parts.push("showing only parameterized requests".to_string());
         }
+        if !self.listener.trim().is_empty() {
+            parts.push(format!(
+                "showing only listener port {}",
+                self.listener.trim()
+            ));
+        }
         let sources: Vec<&str> = net::HistSource::ALL
             .iter()
             .zip(self.show_sources.iter())
@@ -331,6 +341,10 @@ impl HistoryFilter {
         if self.only_parameterized && !entry.params() {
             return false;
         }
+        let listener = self.listener.trim();
+        if !listener.is_empty() && entry.listener_port().to_string() != listener {
+            return false;
+        }
         self.shows_source(entry.source()) && self.by_method.shows(entry.method())
     }
 
@@ -345,7 +359,7 @@ impl HistoryFilter {
     /// A stable key over every input, for the view cache.
     pub fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
             self.text.trim(),
             self.regex,
             self.case_sensitive,
@@ -372,6 +386,7 @@ impl HistoryFilter {
             self.show_status,
             self.show_sources,
             self.by_method,
+            self.listener.trim(),
         )
     }
 
@@ -703,6 +718,14 @@ impl HistoryFilter {
                 for (i, source) in net::HistSource::ALL.iter().enumerate() {
                     ui.checkbox(&mut self.show_sources[i], source.label());
                 }
+                ui.add_space(8.0);
+                ui.label(RichText::new("Filter by listener").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.listener)
+                        .desired_width(64.0)
+                        .hint_text("port"),
+                )
+                .on_hover_text("Show only what came in on this proxy listener port.");
             });
             ui.add_space(16.0);
             ui.vertical(|ui| {
@@ -1790,6 +1813,7 @@ mod tests {
             hide_items: "tmp".into(),
             hide_without_response: true,
             only_parameterized: true,
+            listener: "8081".into(),
             show_sources: [false, true, false],
             by_method: webprobe_core::method_filter::MethodFilter {
                 show_get: false,
@@ -1810,6 +1834,7 @@ mod tests {
         assert!(!filter.regex && !filter.in_scope_only);
         assert!(!filter.case_sensitive && !filter.negative);
         assert!(!filter.hide_without_response && !filter.only_parameterized);
+        assert!(filter.listener.is_empty());
         assert!(filter.show_html && filter.show_script && filter.show_xml);
         assert!(filter.show_css && filter.show_other_text && filter.show_images);
         assert!(filter.show_flash && filter.show_other_binary);
@@ -1894,7 +1919,7 @@ impl HistoryFilter {
                 "show_items": ["asp", "aspx", "jsp", "php"],
                 "show_only_specific": false
             },
-            "by_listener": { "port": "" },
+            "by_listener": { "port": self.listener.trim() },
             "by_method": self.by_method.to_burp_options(),
             "by_mime_type": {
                 "show_css": self.show_css,
@@ -2005,14 +2030,11 @@ impl HistoryFilter {
             }
         }
         note_extensions("proxy.http_history_display_filter", v, notes);
-        if v.pointer("/by_listener/port")
+        if let Some(port) = v
+            .pointer("/by_listener/port")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|p| !p.is_empty())
         {
-            notes.push(
-                "proxy.http_history_display_filter.by_listener.port is not supported; ignored"
-                    .to_string(),
-            );
+            self.listener = port.trim().to_string();
         }
         if v.pointer("/filter_mode")
             .and_then(serde_json::Value::as_str)
@@ -2048,6 +2070,31 @@ mod burp_options_tests {
         assert_eq!(&f.to_burp_options(), burp);
         // A fresh WebProbe filter writes Burp's defaults.
         assert_eq!(&HistoryFilter::default().to_burp_options(), burp);
+    }
+
+    /// #2366: by the port of the proxy listener.
+    #[test]
+    fn rows_of_one_listener_can_be_shown_alone() {
+        let v = serde_json::json!({"by_listener": {"port": "8081"}});
+        let mut f = HistoryFilter::default();
+        let mut notes = Vec::new();
+        f.apply_burp_options(&v, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(f.to_burp_options()["by_listener"]["port"], "8081");
+        assert!(
+            f.summary().contains("listener port 8081"),
+            "{}",
+            f.summary()
+        );
+        let shared = crate::net::Shared::in_memory();
+        let row = |listener_port| crate::net::HistEntry {
+            listener_port,
+            ..Default::default()
+        };
+        assert!(f.matches(&row(8081), &shared));
+        assert!(!f.matches(&row(8080), &shared) && !f.matches(&row(0), &shared));
+        f.listener = " ".into();
+        assert!(f.matches(&row(8080), &shared));
     }
 
     #[test]

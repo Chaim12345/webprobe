@@ -594,7 +594,7 @@ impl Origin<'_> {
 
 pub fn upstream_target(shared: &Shared, listener: u16, host: &str, port: u16) -> (String, u16) {
     match shared.listen.redirects.lock().get(&listener) {
-        Some(to) => (to.host.clone(), to.port),
+        Some(to) => to.applied(host, port),
         None => (host.to_string(), port),
     }
 }

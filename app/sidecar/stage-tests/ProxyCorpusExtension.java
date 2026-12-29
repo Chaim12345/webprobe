@@ -22,7 +22,13 @@ public class ProxyCorpusExtension implements BurpExtension {
     @Override
     public void initialize(MontoyaApi api) {
         api.extension().setName("Proxy corpus");
+        // The test changes the scope once the extension is registered: before
+        // that, the proxy does not ask its handlers.
+        var registered = new java.util.concurrent.CountDownLatch(1);
+        api.scope().registerScopeChangeHandler(change -> registered.countDown());
         new Thread(() -> {
+            try { registered.await(60, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException e) { return; }
             // One message, lines joined by U+001E: the host keeps only an
             // extension's last 200 output lines.
             api.logging().logToError("pxcorpus " + String.join("\u001e", ProxyCorpus.run(api)));

@@ -75,29 +75,25 @@ impl ListenerExtras {
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty())
         };
-        let to_port = get_usize(entry, "redirect_to_port")
-            .and_then(|p| u16::try_from(p).ok())
-            .filter(|p| *p > 0);
+        let to_port = get_usize(entry, "redirect_to_port").filter(|p| *p > 0);
         let force_tls = get_bool(entry, "force_use_ssl") == Some(true);
-        let redirect = match (text("redirect_to_host"), to_port) {
-            (Some(host), Some(port)) => Some(Redirect {
-                host,
-                port,
-                force_tls,
-            }),
+        let redirect = match (text("redirect_to_host"), to_port.map(u16::try_from)) {
+            (_, Some(Err(_))) => {
+                note("`redirect_to_port` is no port; the redirect is not applied".into());
+                None
+            }
             (None, None) => {
                 if force_tls {
                     note("`force_use_ssl` is applied with a redirect only".into());
                 }
                 None
             }
-            _ => {
-                note(
-                    "a redirect needs `redirect_to_host` and `redirect_to_port`; it is not applied"
-                        .into(),
-                );
-                None
-            }
+            // Either can be set alone (#2365).
+            (host, port) => Some(Redirect {
+                host,
+                port: port.and_then(Result::ok),
+                force_tls,
+            }),
         };
         let mut password = String::new();
         let certificate = match entry.get("certificate_mode").and_then(Value::as_str) {
@@ -206,8 +202,12 @@ impl ListenerExtras {
             entry["custom_tls_protocols"] = json!(names);
         }
         if let Some(to) = &self.redirect {
-            entry["redirect_to_host"] = json!(to.host);
-            entry["redirect_to_port"] = json!(to.port);
+            if let Some(host) = &to.host {
+                entry["redirect_to_host"] = json!(host);
+            }
+            if let Some(port) = to.port {
+                entry["redirect_to_port"] = json!(port);
+            }
             entry["force_use_ssl"] = json!(to.force_tls);
         }
     }
@@ -331,6 +331,34 @@ mod tests {
     }
 
     #[test]
+    fn a_redirect_may_have_only_a_host_or_only_a_port() {
+        for (key, value, shown) in [
+            (
+                "redirect_to_host",
+                json!("to.test"),
+                "to.test, on the port asked for",
+            ),
+            (
+                "redirect_to_port",
+                json!(8443),
+                "port 8443 of the host asked for",
+            ),
+        ] {
+            let mut entry = json!({"listener_port": 9001, "listen_mode": "loopback_only"});
+            entry[key] = value.clone();
+            let (listener, notes) = read(json!([entry]));
+            assert!(notes.is_empty(), "{notes:?}");
+            let to = listener.extras[0].redirect.as_ref().unwrap();
+            assert_eq!(to.to_string(), shown);
+            let written = export_project_options(&listener, &HttpOptions::default());
+            let entry = &written["proxy"]["request_listeners"][0];
+            assert_eq!(entry[key], value);
+            let (again, _) = read(json!([entry]));
+            assert_eq!(again.extras, listener.extras);
+        }
+    }
+
+    #[test]
     fn what_a_listener_cannot_have_is_named() {
         let of = |more: Value| {
             let mut entry = json!({"listener_port": 9001, "listen_mode": "loopback_only"});
@@ -341,8 +369,10 @@ mod tests {
             (listener.extras, notes)
         };
         for (entry, named) in [
-            (json!({"redirect_to_host": "to.test"}), "redirect_to_port"),
-            (json!({"redirect_to_port": 80}), "redirect_to_host"),
+            (
+                json!({"redirect_to_host": "to.test", "redirect_to_port": 70000}),
+                "redirect_to_port",
+            ),
             (json!({"force_use_ssl": true}), "force_use_ssl"),
             (
                 json!({"certificate_mode": "fixed_host"}),

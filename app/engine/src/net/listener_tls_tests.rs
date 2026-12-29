@@ -284,8 +284,8 @@ fn a_redirect_can_force_tls_to_the_server() {
         let (to, origin) = tls_origin(answer);
         let (port, serving) = proxy(&shared, 1);
         let redirect = Redirect {
-            host: "127.0.0.1".into(),
-            port: to,
+            host: Some("127.0.0.1".into()),
+            port: Some(to),
             force_tls: true,
         };
         shared.listen.redirects.lock().insert(port, redirect);
