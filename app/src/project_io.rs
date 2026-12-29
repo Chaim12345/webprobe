@@ -829,6 +829,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             status_class: app.log.filter.status_class,
             mime: app.log.filter.mime.clone(),
             by_method: app.log.filter.methods,
+            ticks: app.log.filter.ticks,
             logging_on,
             capture,
             rules,
@@ -1908,6 +1909,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.log.filter.status_class = data.logger_filter.status_class;
     app.log.filter.mime = data.logger_filter.mime.clone();
     app.log.filter.methods = data.logger_filter.by_method;
+    app.log.filter.ticks = data.logger_filter.ticks;
     app.target.site_filter.text = data.site_filter.text.clone();
     app.target.site_filter.in_scope_only = data.site_filter.in_scope_only;
     app.target.site_filter.hide_unrequested = data.site_filter.hide_unrequested;

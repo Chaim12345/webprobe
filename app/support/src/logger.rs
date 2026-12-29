@@ -404,6 +404,33 @@ impl CaptureFilter {
     }
 }
 
+/// The view filter's ticks: Burp's "Filter by request type" and "Filter by
+/// annotation". None is on at first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LogTicks {
+    /// The scope is the project's: who has it asks, see [`LogQuery::matches`].
+    pub in_scope_only: bool,
+    pub hide_without_response: bool,
+    pub only_parameterized: bool,
+    pub only_notes: bool,
+    pub only_highlighted: bool,
+}
+
+impl LogTicks {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn matches(&self, e: &LogEntry) -> bool {
+        let has_params = || e.param_count.is_some_and(|n| n > 0) || e.path.contains('?');
+        !(self.hide_without_response && e.status.is_empty() && e.resp_len == 0)
+            && (!self.only_parameterized || has_params())
+            && (!self.only_notes || !e.note.is_empty())
+            && (!self.only_highlighted || e.highlight.is_some())
+    }
+}
+
 /// Filter applied to the log view. All set fields must match.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LogQuery {
@@ -417,6 +444,7 @@ pub struct LogQuery {
     pub mime: String,
     /// Burp's `by_method` ticks.
     pub methods: crate::method_filter::MethodFilter,
+    pub ticks: LogTicks,
 }
 
 impl LogQuery {
@@ -427,10 +455,12 @@ impl LogQuery {
             && self.status_class.is_none()
             && self.mime.trim().is_empty()
             && self.methods.is_all()
+            && self.ticks.is_empty()
     }
 
+    /// Whether `e` passes, but for the scope, which is not known here.
     fn matches(&self, e: &LogEntry) -> bool {
-        if !self.methods.shows(&e.method) {
+        if !self.methods.shows(&e.method) || !self.ticks.matches(e) {
             return false;
         }
         let text = self.text.trim();

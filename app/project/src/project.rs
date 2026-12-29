@@ -3038,6 +3038,12 @@ pub struct ProjectLoggerFilter {
     /// The "Filter by method" ticks (#2104); all on in an older project.
     #[serde(default)]
     pub by_method: webprobe_support::method_filter::MethodFilter,
+    /// "Filter by request type" and "Filter by annotation".
+    #[serde(
+        default,
+        skip_serializing_if = "webprobe_support::logger::LogTicks::is_empty"
+    )]
+    pub ticks: webprobe_support::logger::LogTicks,
 }
 
 impl Default for ProjectLoggerFilter {
@@ -3051,6 +3057,7 @@ impl Default for ProjectLoggerFilter {
             capture: None,
             rules: Default::default(),
             by_method: Default::default(),
+            ticks: Default::default(),
         }
     }
 }
@@ -6370,6 +6377,10 @@ mod tests {
                 tool: Some("Repeater".into()),
                 status_class: Some(4),
                 mime: "json".into(),
+                ticks: webprobe_support::logger::LogTicks {
+                    only_notes: true,
+                    ..Default::default()
+                },
                 logging_on: false,
                 capture: Some(webprobe_support::logger::CaptureFilter {
                     by_tool: webprobe_support::logger::CaptureTool {
