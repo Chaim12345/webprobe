@@ -781,6 +781,9 @@ pub fn next_message_id() -> u32 {
 pub struct HandledExchange {
     pub request: Vec<u8>,
     pub annotations: Annotations,
+    /// The request before credentials of the settings were added to it, when
+    /// some were: what a further request may be made from.
+    pub without_credentials: Option<Vec<u8>>,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].

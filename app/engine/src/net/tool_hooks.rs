@@ -2,8 +2,7 @@
 //! `HttpHandler` on the requests of every tool, not only the Proxy's
 //! (Burp 2026.7: Intruder, Scanner, Sequencer, Target, Repeater and the
 //! extensions' own sends all reach it, each with its tool source). The Proxy
-//! runs its handlers at the listener, and a sender that streams to its own
-//! sink (Repeater) runs them itself, so this covers the rest: after session
+//! runs its handlers at the listener, so this covers the rest: after session
 //! handling and before the request goes out, and on the response before the
 //! tool sees it.
 //!
@@ -19,7 +18,8 @@ use webprobe_support::ext::{Annotations, HttpService};
 /// handlers run elsewhere (the Proxy listener, a caller with its own sink)
 /// or not at all (session-handling macros).
 pub(crate) fn tool_for(ctx: &SendContext, caller_sink: bool) -> Option<&'static str> {
-    if caller_sink || ctx.in_session {
+    // Of the callers with a sink, only Repeater keeps the whole response.
+    if ctx.in_session || caller_sink && ctx.tool != Some("Repeater") {
         return None;
     }
     match ctx.tool {
