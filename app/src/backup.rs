@@ -91,6 +91,16 @@ pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
         scope.in_scope(&format!("https://{}/", w.host))
             || scope.in_scope(&format!("http://{}/", w.host))
     });
+    // A Comparer item is the user's; the request it came with is traffic.
+    for sent in &mut data.editors.comparer_sent {
+        *sent = sent.take().filter(|s| {
+            let request = webprobe_core::util::b64_decode(&s.request).unwrap_or_default();
+            let line = request.split(|b| *b == b'\n').next().unwrap_or_default();
+            let line = String::from_utf8_lossy(line);
+            let path = line.split_whitespace().nth(1).unwrap_or("/");
+            inside(s.https, &s.host, s.port, path)
+        });
+    }
     // Nobody can say whose traffic it is. The project itself keeps it.
     data.kept.clear();
 }

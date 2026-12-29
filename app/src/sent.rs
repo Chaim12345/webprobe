@@ -1,6 +1,8 @@
 //! A request and where it was sent, as an item that a tool hands to another
 //! one keeps it (the Comparer, #2094).
 
+use webprobe_core::project::ProjectSent;
+
 /// The request an item is, or is the response to, and where it was sent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sent {
@@ -38,6 +40,26 @@ impl Sent {
             true => format!("Response of {method} {url}"),
             false => format!("{method} {url}"),
         }
+    }
+
+    /// As a project file keeps it.
+    pub fn saved(&self) -> ProjectSent {
+        ProjectSent {
+            request: crate::util::b64_encode(&self.request),
+            host: self.host.clone(),
+            port: self.port,
+            https: self.https,
+        }
+    }
+
+    /// From a project file; `None` when the request in it cannot be read.
+    pub fn restored(saved: &ProjectSent) -> Option<Sent> {
+        Some(Sent {
+            request: crate::util::b64_decode(&saved.request).ok()?,
+            host: saved.host.clone(),
+            port: saved.port,
+            https: saved.https,
+        })
     }
 
     /// The request of a history entry, as the tools get it.

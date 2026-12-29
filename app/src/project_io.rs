@@ -796,6 +796,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             intruder_target: app.intr.target.clone(),
             comparer_items: app.comparer.items.clone(),
             comparer_raws: app.comparer.saved_raws(),
+            comparer_sent: app.comparer.saved_sent(),
             macro_name: app.shell.macro_ed.name.clone(),
             macro_request: app.shell.macro_ed.request.clone(),
             sequencer_manual: app.sequencer.manual.clone(),
@@ -1784,6 +1785,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.intr.target = ed.intruder_target.clone();
     app.comparer
         .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
+    app.comparer.restore_sent(&ed.comparer_sent);
     restore_comparer_view(app, &data.comparer_view);
     if !ed.macro_name.is_empty() {
         app.shell.macro_ed.name = ed.macro_name.clone();
