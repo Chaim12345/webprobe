@@ -438,6 +438,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             history: Default::default(),
             sni: app.repeater.sni.get(&r.id).cloned(),
             made_by: made.remove(&r.id),
+            text_tags: webprobe_core::conversion_tags::traffic::saved(&app.shared, r.id),
             // #1131: a WebSocket tab's target and upgrade request.
             ws: r
                 .ws
@@ -1224,6 +1225,7 @@ pub(crate) fn apply_project_with(
             })
             .inspect(|(id, r)| {
                 net::made_tabs::restore(&app.shared, *id, r.made_by.as_deref());
+                webprobe_core::conversion_tags::traffic::restore(&app.shared, *id, &r.text_tags);
             })
             .map(|(id, r)| net::RepTab {
                 id,

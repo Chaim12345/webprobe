@@ -7,6 +7,7 @@ use super::{
     ProjectData, ProjectOrganizerCollection, ProjectOrganizerItem, ProjectRepeater,
     ProjectRepeaterGroup, ProjectRepeaterHistory, ProjectWsTab,
 };
+use crate::conversion_tags::traffic;
 use crate::net::{RepHistoryEntry, RepTab, Shared, made_tabs};
 use webprobe_support::organizer::{Collection, OrganizerItem, Status};
 use webprobe_support::util::{b64_decode, b64_encode};
@@ -20,6 +21,7 @@ pub fn repeaters_of(shared: &Shared, responses: bool) -> Vec<ProjectRepeater> {
         .filter(|tab| tab.ws.is_some() || !(tab.host.is_empty() && tab.request.is_empty()))
         .map(|tab| ProjectRepeater {
             made_by: made_tabs::saved(shared, tab.id),
+            text_tags: traffic::saved(shared, tab.id),
             ..saved_tab(tab, responses)
         })
         .collect()
@@ -58,6 +60,7 @@ fn saved_tab(tab: &RepTab, responses: bool) -> ProjectRepeater {
             .collect(),
         sni: None,
         made_by: None,
+        text_tags: Vec::new(),
         ws: tab.ws.map(|_| ProjectWsTab {
             host: tab.host.clone(),
             port: tab.port,
@@ -124,6 +127,7 @@ fn session_tab(shared: &Shared, tab: &ProjectRepeater) -> Option<RepTab> {
     tab.restore_request_body();
     let id = shared.rep.new_tab_id();
     made_tabs::restore(shared, id, tab.made_by.as_deref());
+    traffic::restore(shared, id, &tab.text_tags);
     Some(RepTab {
         id,
         name: tab.name.clone(),

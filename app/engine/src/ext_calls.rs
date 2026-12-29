@@ -1621,6 +1621,7 @@ pub fn dispatch(
         "repeater.send" => {
             let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let id = shared.rep.new_tab_id();
+            crate::conversion_tags::traffic::came_with_traffic(shared, id, &req);
             let name = args["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| id.to_string());
             shared.repeaters.lock().push(crate::net::RepTab {
                 id,

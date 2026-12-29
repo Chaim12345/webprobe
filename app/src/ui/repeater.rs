@@ -1019,6 +1019,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             Some(h2),
             // #972: the tab's "Override SNI" name in the TLS ClientHello.
             sni,
+            Some(tab_id),
             follow,
             cookies,
             enforce_protocol,

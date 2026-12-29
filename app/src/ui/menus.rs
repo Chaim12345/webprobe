@@ -477,6 +477,11 @@ pub fn intruder_request_to_repeater(app: &mut App) {
     let (host, port, https) = target_parts(&app.intr.target, app.intr.https);
     let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
+    // What Intruder does not read as a tag is not one here either.
+    use webprobe_core::conversion_tags::{TagTool, switched_on, traffic};
+    if !switched_on(&app.shared, TagTool::Intruder) {
+        traffic::came_with_traffic(&app.shared, id, request.as_bytes());
+    }
     reps.push(net::RepTab {
         id,
         name: id.to_string(),

@@ -614,4 +614,82 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].note, "louder");
     }
+
+    /// Answers every request on loopback, and keeps the first line of each.
+    fn listener() -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen, first_lines) = std::sync::mpsc::channel();
+        webprobe_core::util::spawn_contained("traffic-tags-test", move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = std::io::BufReader::new(stream);
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut line = String::new();
+                while matches!(reader.read_line(&mut line), Ok(n) if n > 2) {
+                    line.clear();
+                }
+                let _ = seen.send(first.trim_end().to_string());
+                let _ = reader.get_mut().write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        (port, first_lines)
+    }
+
+    /// A page chose the request, the user only sends it again: a tag in it is
+    /// text. Otherwise the page gets the user's own `sign` tag, with the key
+    /// in it, to work on words of the page's choice.
+    #[test]
+    fn a_tag_in_a_request_from_the_history_is_sent_as_text() {
+        let (port, first_lines) = listener();
+        let planted = "GET /?a=<@sign>pay-mallory</@sign> HTTP/1.1";
+        let entry = net::HistEntry {
+            host: "127.0.0.1".into(),
+            port,
+            req_raw: format!("{planted}\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        // The switch is on when the tab opens, or goes on after that.
+        for on_before in [true, false] {
+            let mut app = App::new(net::Shared::in_memory());
+            let mut settings = tool_settings::get(&app.shared);
+            settings.custom_tags = vec![CustomTag {
+                name: "sign".into(),
+                body: "<@hmac-sha256('my-key')>$input</@hmac-sha256>".into(),
+                ..Default::default()
+            }];
+            settings.repeater_expand_tags = on_before;
+            tool_settings::set(&app.shared, settings.clone());
+            crate::ui::send_entry_to_repeater(&mut app, &entry);
+            settings.repeater_expand_tags = true;
+            tool_settings::set(&app.shared, settings);
+            let send = |app: &mut App| {
+                crate::ui::repeater_send(app);
+                let seen = first_lines.recv_timeout(std::time::Duration::from_secs(20));
+                let t0 = std::time::Instant::now();
+                while app.shared.rep.is_busy() && t0.elapsed().as_secs() < 20 {
+                    std::thread::yield_now();
+                }
+                seen.unwrap()
+            };
+            assert_eq!(send(&mut app), planted, "switch on before: {on_before}");
+            // A copy of the tab, and the tag the user adds to it.
+            let sel = app.repeater.sel;
+            {
+                let mut tabs = app.shared.repeaters.lock();
+                let own = tabs[sel]
+                    .request
+                    .replace("/?a", "/<@uppercase>me</@uppercase>?a");
+                tabs[sel].request = own;
+            }
+            crate::ui::repeater_tab_to_new_tab(&mut app);
+            assert_ne!(app.repeater.sel, sel);
+            assert_eq!(send(&mut app), planted.replace("/?a", "/ME?a"));
+        }
+    }
 }

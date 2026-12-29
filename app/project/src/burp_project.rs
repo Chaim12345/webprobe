@@ -1766,6 +1766,8 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
                 );
             }
         }
+        // Burp has no tags of ours: what looks like one is text.
+        let text_tags = crate::conversion_tags::traffic::names(request.as_bytes());
         data.repeaters.push(ProjectRepeater {
             name: tab.name.clone(),
             host: tab.service.host.clone(),
@@ -1778,6 +1780,7 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
             request_body_b64,
             history,
             sni: None,
+            text_tags,
             made_by: None,
             ws: None,
         });

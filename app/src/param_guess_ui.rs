@@ -275,6 +275,7 @@ fn to_repeater(app: &mut crate::App, target: &Target, location: ParamLocation, n
     let raw = pd::inject(&target.base, location, &[name], &["1".to_string()]);
     crate::util::remember_binary_body(&raw);
     let id = app.shared.rep.new_tab_id();
+    webprobe_core::conversion_tags::traffic::came_with_traffic(&app.shared, id, &raw);
     let mut tabs = app.shared.repeaters.lock();
     tabs.push(crate::repeater_ops::new_tab(
         id,
