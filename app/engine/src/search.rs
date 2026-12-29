@@ -11,6 +11,7 @@
 mod address;
 mod find;
 mod params;
+mod service;
 pub mod watch;
 
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod kind_tests;
 
 pub use address::Address;
 pub use params::ParamPlace;
+pub use service::SeenServices;
 
 use crate::net::{HistEntry, Listed, ScopeRules, Shared};
 use std::collections::HashSet;
@@ -970,8 +972,8 @@ impl Run<'_> {
 
     fn scanner(&mut self, shared: &Shared) {
         let ids: Vec<u64> = shared.issues.lock().iter().map(|i| i.id).collect();
-        // Looked up in the traffic once for each host and Host header.
-        let mut services = std::collections::HashMap::new();
+        // Read from the traffic when the first issue is found.
+        let mut services: Option<SeenServices> = None;
         for id in ids {
             // Evidence bodies are shared handles: the clone is cheap.
             let issue = shared.issues.lock().iter().find(|i| i.id == id).cloned();
@@ -1025,13 +1027,10 @@ impl Run<'_> {
                     }
                     if let Some((location, excerpt)) = verdict(&self.query.opts, found) {
                         let ev = issue.evidence.get(evidence);
-                        let request = ev.map_or(&[][..], |ev| &ev.request);
-                        let (port, https) = match &issue.base_url {
-                            Some(_) => evidence_service(shared, &issue, request),
-                            None => *services
-                                .entry((issue.host.clone(), host_header(request)))
-                                .or_insert_with(|| evidence_service(shared, &issue, request)),
-                        };
+                        let (port, https) = service::given(&issue).unwrap_or_else(|| {
+                            let seen = services.get_or_insert_with(|| SeenServices::of(shared));
+                            seen.likely(&issue, evidence)
+                        });
                         self.emit(SearchHit {
                             source: SearchSource::Scanner,
                             id,
@@ -1320,7 +1319,8 @@ pub fn evidence_entry(
 ) -> Option<HistEntry> {
     let ev = issue.evidence.get(n)?;
     let (method, path) = request_line(&ev.request);
-    let (port, https) = evidence_service(shared, issue, &ev.request);
+    let (port, https) =
+        service::given(issue).unwrap_or_else(|| SeenServices::of(shared).likely(issue, n));
     Some(HistEntry {
         id: issue.id,
         ts: issue.ts,
@@ -1335,48 +1335,6 @@ pub fn evidence_entry(
         resp_raw: ev.response.as_deref().map(|r| r.to_vec().into()),
         ..Default::default()
     })
-}
-
-fn host_header(request: &[u8]) -> Option<String> {
-    webprobe_support::util::get_header(&webprobe_support::util::parse_http(request).headers, "Host")
-}
-
-/// Port and TLS of an issue's request. The issue keeps neither: the port is
-/// that of the request's Host header, and the scheme that of the traffic seen
-/// there.
-fn evidence_service(
-    shared: &Shared,
-    issue: &webprobe_support::issues::ScanIssue,
-    request: &[u8],
-) -> (u16, bool) {
-    let given = (issue.base_url.as_deref())
-        .and_then(Address::parse)
-        .and_then(|base| base.service());
-    if let Some(service) = given {
-        return service;
-    }
-    let authority = host_header(request);
-    // A check may have put another host there.
-    let named = authority.and_then(|a| {
-        let (host, port) = crate::net::split_h_p(&a, 0);
-        host.eq_ignore_ascii_case(&issue.host).then_some(port)
-    });
-    let seen = |wanted: &dyn Fn(u16, bool) -> bool| {
-        [&shared.history, &shared.crawl.items]
-            .into_iter()
-            .find_map(|rows| {
-                let row = rows.newest(webprobe_session::history::Which::All, 1, |e| {
-                    e.host().eq_ignore_ascii_case(&issue.host) && wanted(e.port, e.https)
-                });
-                row.first().map(|e| (e.port, e.https))
-            })
-    };
-    match named {
-        Some(0) => seen(&|port, https| port == if https { 443 } else { 80 }),
-        Some(named) => seen(&|port, _| port == named).or(Some((named, named == 443))),
-        None => seen(&|_, _| true),
-    }
-    .unwrap_or((443, true))
 }
 
 /// The message behind a hit as a history entry (request and response

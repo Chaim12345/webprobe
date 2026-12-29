@@ -690,7 +690,9 @@ pub fn issue_detail(
                             );
                             ui.end_row();
                             key(ui, "Host:");
-                            ui.label(RichText::new(&issue.host).size(12.5).color(theme::ink()));
+                            let mut origins = app.detail.issue_origins.borrow_mut();
+                            let origin = origins.of(&app.shared, issue);
+                            ui.label(RichText::new(&*origin).size(12.5).color(theme::ink()));
                             ui.end_row();
                             key(ui, "Path:");
                             ui.label(RichText::new(&issue.path).size(12.5).color(theme::ink()));
