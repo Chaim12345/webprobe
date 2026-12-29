@@ -5062,7 +5062,7 @@ fn comparer_lists_large_items_by_their_start() {
     app.comparer.push_bytes(b"aaa");
     let ctx = egui::Context::default();
     let mut texts: Vec<String> = Vec::new();
-    app.comparer.table1.sort_col = 2;
+    app.comparer.table1.sort_col = 3;
     app.comparer.table1.sort_asc = true;
     for _ in 0..3 {
         let raw = egui::RawInput {
