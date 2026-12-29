@@ -275,7 +275,9 @@ fn a_stop_ends_the_crawl_and_the_browser_against_live_browser() {
 }
 
 /// A site whose pages are its paths' own. Its start page links to all but
-/// those under `/in/`.
+/// those under `/in/`. With what each engine asked for, and how long it
+/// usually was from one page to the next: a browser that starts slowly, or one
+/// page that took long, does not count.
 fn crawled_by_each_engine(
     pages: &'static [(&'static str, &'static str)],
 ) -> Vec<(&'static str, Duration, Vec<String>)> {
@@ -302,11 +304,22 @@ fn crawled_by_each_engine(
             .lock()
             .crawl
             .engine = engine.into();
-        let (origin, log) = site(page);
+        let times = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let asked = times.clone();
+        let (origin, log) = site(move |first: &str| {
+            let path = first.split(' ').nth(1).unwrap_or("");
+            if pages.iter().any(|(p, _)| *p == path) {
+                asked.lock().push(Instant::now());
+            }
+            page(first)
+        });
         let _browser = hold(&shared);
-        let began = Instant::now();
         browser_crawl(&shared, &format!("{origin}/")).unwrap();
-        out.push((engine, began.elapsed(), log.lock().clone()));
+        let times = times.lock().clone();
+        let mut between: Vec<Duration> = times.windows(2).map(|two| two[1] - two[0]).collect();
+        between.sort_unstable();
+        let usual = between.get(between.len() / 2).copied().unwrap_or_default();
+        out.push((engine, usual, log.lock().clone()));
     }
     out
 }
@@ -391,8 +404,8 @@ fn a_page_that_runs_nothing_is_not_waited_for() {
             assert!(asked, "{engine}, {path}: {log:?}");
         }
         assert!(
-            *took + Duration::from_secs(1) < *before,
-            "{engine}: {took:?} without scripts, {before:?} with"
+            *took + Duration::from_millis(200) < *before,
+            "{engine}: {took:?} a page without scripts, {before:?} with"
         );
     }
 }
