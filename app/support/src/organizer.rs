@@ -138,7 +138,7 @@ pub struct ItemColumns {
     pub host: String,
     pub path: String,
     pub query: String,
-    /// URL, body (form) and cookie parameters.
+    /// URL, body and cookie parameters.
     pub params: usize,
     /// Empty when there is no response.
     pub status_code: String,
@@ -151,7 +151,8 @@ fn count_pairs(text: &str, sep: char) -> usize {
         .count()
 }
 
-/// How many parameters `request` has: URL, body (form) and cookie ones.
+/// How many parameters `request` has: URL, body (form, JSON, XML, multipart)
+/// and cookie ones.
 pub fn parameter_count(request: &[u8]) -> usize {
     let req = crate::util::parse_http(request);
     let query = req.path.split_once('?').map_or("", |(_, query)| query);
@@ -165,16 +166,64 @@ fn count_parameters(headers: &[(String, String)], query: &str, body: &[u8]) -> u
         let named = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name));
         named.map(|(_, v)| v.as_str())
     };
-    let form = values("Content-Type").any(|v| {
-        v.to_ascii_lowercase()
-            .starts_with("application/x-www-form-urlencoded")
-    });
-    let in_body = match form {
-        true => count_pairs(String::from_utf8_lossy(body).trim(), '&'),
-        false => 0,
+    let kind = (values("Content-Type").next())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let text = || String::from_utf8_lossy(body);
+    let in_body = if body.trim_ascii().is_empty() {
+        0
+    } else if kind.starts_with("application/x-www-form-urlencoded") {
+        count_pairs(text().trim(), '&')
+    } else if kind.contains("json") {
+        serde_json::from_slice(body).map_or(0, |json| json_values(&json, false))
+    } else if kind.starts_with("multipart/") {
+        (text().lines())
+            .filter(|line| {
+                let line = line.to_ascii_lowercase();
+                line.starts_with("content-disposition:") && line.contains("name=")
+            })
+            .count()
+    } else if kind.contains("xml") {
+        xml_values(&text())
+    } else {
+        0
     };
     let in_cookies: usize = values("Cookie").map(|v| count_pairs(v, ';')).sum();
     count_pairs(query, '&') + in_body + in_cookies
+}
+
+/// The members of a JSON body that have a value of their own; a list of plain
+/// values is one.
+fn json_values(json: &serde_json::Value, named: bool) -> usize {
+    use serde_json::Value;
+    match json {
+        Value::Object(members) => members.values().map(|v| json_values(v, true)).sum(),
+        Value::Array(items) if items.iter().any(|v| v.is_object() || v.is_array()) => {
+            items.iter().map(|v| json_values(v, named)).sum()
+        }
+        _ => usize::from(named),
+    }
+}
+
+/// The attributes of an XML body, and its elements that hold text alone.
+fn xml_values(text: &str) -> usize {
+    let mut count = 0;
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        let Some(end) = rest.find('>') else { break };
+        let (tag, after) = (&rest[..end], &rest[end + 1..]);
+        rest = after;
+        if tag.starts_with(['?', '!', '/']) {
+            continue;
+        }
+        // name="value": each value has two quotes.
+        count += tag.matches("=\"").count() + tag.matches("='").count();
+        let content = after.split('<').next().unwrap_or_default();
+        let closes = after[content.len()..].starts_with("</");
+        count += usize::from(!tag.ends_with('/') && closes);
+    }
+    count
 }
 
 /// The text of a message, and its bytes when the text cannot hold them.
@@ -677,6 +726,30 @@ impl Default for Organizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_of_any_kind_has_its_parameters_counted() {
+        let count = |kind: &str, body: &str| {
+            let head =
+                format!("POST /a?x=1 HTTP/1.1\r\nCookie: s=1\r\nContent-Type: {kind}\r\n\r\n");
+            // Without the one in the URL and the cookie.
+            parameter_count(format!("{head}{body}").as_bytes()) - 2
+        };
+        assert_eq!(count("application/x-www-form-urlencoded", "a=1&b=2"), 2);
+        assert_eq!(count("application/json", r#"{"q":"x"}"#), 1);
+        let nested = r#"{"user":{"name":"a","age":1},"tags":["x","y"],"of":[{"id":1},{"id":2}]}"#;
+        assert_eq!(count("application/vnd.api+json; charset=utf-8", nested), 5);
+        assert_eq!(count("application/json", "{not json"), 0);
+        assert_eq!(count("application/json", "{}"), 0);
+        let xml = "<?xml version=\"1.0\"?><a id='1'><b>text</b><c/><d x=\"2\">y</d></a>";
+        assert_eq!(count("text/xml", xml), 4);
+        let part = |name: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\nv\r\n")
+        };
+        let parts = format!("{}{}--b--\r\n", part("a"), part("f"));
+        assert_eq!(count("multipart/form-data; boundary=b", &parts), 2);
+        assert_eq!(count("text/plain", "a=1"), 0);
+    }
 
     /// #1878: a message that is not text keeps its bytes, also in a copy.
     #[test]
