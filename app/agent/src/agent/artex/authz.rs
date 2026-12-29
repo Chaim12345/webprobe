@@ -3,12 +3,13 @@
 //! (REST, MCP, CLI): no agent role is offered them. No result carries a
 //! credential.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::authz::{self, NONE_LABEL, RunOptions, Verdict};
+use crate::authz::{self, NONE_LABEL, RunOptions, Verdict, follow};
 
 use super::model::{ToolCall, ToolSpec};
 use super::suite::{ToolError, ToolReply};
@@ -57,6 +58,19 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ).sends(),
         ToolSpec::new(
+            "authz_live",
+            "Live replay: test each proxied request as every identity and with no credential as it arrives, in the background until switched off; read the rows with authz_results. Only requests in the project's target scope and in this call's origins, and only GET, HEAD and OPTIONS unless include_state_changing is true. Without arguments it changes nothing and returns the state.",
+            schema(
+                json!({
+                    "enabled": {"type": "boolean", "description": "switch it on (it starts with the next proxied request) or off"},
+                    "paused": {"type": "boolean", "description": "hold what waits, or go on"},
+                    "include_state_changing": {"type": "boolean", "description": "with enabled true: also send POST, PUT, PATCH, DELETE and other methods (default false)"},
+                    "follow_if": {"type": "string", "description": "which proxied requests it takes, an expression as logger_rows takes them, e.g. path matches /^\\/api\\// AND NOT method == \"HEAD\"; empty: all but scripts, style sheets, fonts and pictures. Saved in the project."},
+                }),
+                &[],
+            ),
+        ).sends(),
+        ToolSpec::new(
             "authz_results",
             "The authorization matrix's rows: for each request the verdict per identity and with no credential, and the lowest identity that still gets the original answer. Pass evidence (an id from a row) for that request and response, credentials hidden.",
             schema(
@@ -78,6 +92,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
     let result = match call.name.as_str() {
         "authz_identities_set" => identities_set(ctx, args),
         "authz_run" => return Some(run(ctx, args)),
+        "authz_live" => live(ctx, args),
         "authz_results" => results(ctx, args),
         _ => return None,
     };
@@ -123,6 +138,69 @@ fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
         })
         .collect();
     Ok(json!({"identities": listed, "refused_if": section.refused_if}).to_string())
+}
+
+fn live(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
+    let failed = |e: authz::AuthzError| ToolError(e.to_string());
+    let flag = |name: &str| match args.get(name) {
+        None => Ok(None),
+        Some(v) => (v.as_bool().map(Some)).ok_or_else(|| ToolError(format!("{name} is a boolean"))),
+    };
+    let (enabled, paused) = (flag("enabled")?, flag("paused")?);
+    let include = flag("include_state_changing")?;
+    if include.is_some() && enabled != Some(true) {
+        return Err(ToolError(
+            "include_state_changing goes with enabled true".into(),
+        ));
+    }
+    if enabled == Some(true) {
+        if follow::status(ctx.shared).enabled {
+            return Err(ToolError(
+                "live replay is on already: switch it off first".into(),
+            ));
+        }
+        if !ctx.scope.has_includes() {
+            return Err(ToolError(
+                "name what may be replayed: pass it in origins".into(),
+            ));
+        }
+        if ctx.sends_left == 0 {
+            return Err(ToolError("denied: no sends are left for this call".into()));
+        }
+        authz::check_ready(ctx.shared).map_err(failed)?;
+    }
+    if let Some(rule) = args.get("follow_if") {
+        let rule = rule
+            .as_str()
+            .ok_or_else(|| ToolError("follow_if is an expression, as text".into()))?;
+        authz::set_follow_if(ctx.shared, rule).map_err(failed)?;
+    }
+    match enabled {
+        Some(true) => {
+            follow::set_include_state_changing(ctx.shared, include.unwrap_or(false));
+            let scope = ctx.scope.clone();
+            let only = Arc::new(move |url: &str| scope.in_scope_or_unscoped(url));
+            follow::enable_within(ctx.shared, only).map_err(failed)?;
+        }
+        Some(false) => follow::set_enabled(ctx.shared, false).map_err(failed)?,
+        None => {}
+    }
+    if let Some(paused) = paused {
+        follow::set_paused(ctx.shared, paused);
+    }
+    let now = follow::status(ctx.shared);
+    let section = authz::current(ctx.shared);
+    Ok(json!({
+        "enabled": now.enabled,
+        "paused": now.paused,
+        "include_state_changing": now.include_state_changing,
+        "follow_if": section.follow_if,
+        "waiting": now.queued,
+        "left_out_queue_full": now.dropped,
+        "left_out_by_filter": now.filtered,
+        "rows": section.rows.len(),
+    })
+    .to_string())
 }
 
 fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -288,7 +366,6 @@ fn results(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
 mod tests {
     use super::*;
     use crate::net::Shared;
-    use std::sync::Arc;
 
     fn call(shared: &Arc<Shared>, origins: &[String], name: &str, args: Value) -> (bool, String) {
         let out = super::super::catalog::call(shared, 1, "test", "goal", origins, name, args);
@@ -353,6 +430,47 @@ mod tests {
         );
         let (_, text) = call(&shared, &origins, "authz_results", json!({}));
         assert!(text.contains("refused_if"), "{text}");
+    }
+
+    #[test]
+    fn live_replay_is_switched_by_its_tool_and_keeps_to_the_origins() {
+        use crate::authz::site_tests::{Site, proxied, shared_for};
+        let site = Site::start();
+        let shared = shared_for(&site);
+        let origins = [format!("http://127.0.0.1:{}/", site.port)];
+        let live = |origins: &[String], args| call(&shared, origins, "authz_live", args);
+        let (ok, text) = live(&[], json!({"enabled": true}));
+        assert!(!ok && text.contains("pass it in origins"), "{text}");
+        let other = ["http://127.0.0.1:9/".to_string()];
+        assert!(live(&other, json!({"enabled": true})).0);
+        proxied(&shared, &site, "GET", "/public", 1);
+        assert!(follow::wait_idle(
+            &shared,
+            std::time::Duration::from_secs(20)
+        ));
+        assert!(site.seen().is_empty(), "not an origin of the call");
+        assert!(!live(&origins, json!({"enabled": true})).0, "it is on");
+        assert!(live(&[], json!({"enabled": false})).0);
+
+        let rule = "path == \"/admin\"";
+        let (ok, text) = live(&origins, json!({"enabled": true, "follow_if": rule}));
+        assert!(ok, "{text}");
+        proxied(&shared, &site, "GET", "/public", 2);
+        proxied(&shared, &site, "GET", "/admin", 3);
+        assert!(follow::wait_idle(
+            &shared,
+            std::time::Duration::from_secs(20)
+        ));
+        let (_, text) = live(&[], json!({}));
+        let now: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (&now["rows"], &now["left_out_by_filter"]),
+            (&json!(1), &json!(1))
+        );
+        assert_eq!(now["follow_if"], rule);
+        assert!(!live(&origins, json!({"follow_if": "path =="})).0);
+        assert!(live(&[], json!({"enabled": false})).0);
+        assert!(!follow::status(&shared).enabled);
     }
 
     #[test]

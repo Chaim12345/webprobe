@@ -102,3 +102,118 @@ fn the_refusal_rule_decides_the_verdict_and_is_kept_in_the_project() {
     let (_, out, _) = authz(&dir.0, &["--refused-if", ""]);
     assert!(out.contains("No credential=unclear(200)"), "{out}");
 }
+
+/// A proxy that is ended also when a check fails.
+struct Proxy(std::process::Child);
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn proxy(dir: &Path, port: &str, more: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"));
+    command
+        .args(["proxy", "--port", port, "--project"])
+        .arg(dir.join("live.wpdb"))
+        .args(more)
+        .env("WEBPROBE_DATA_DIR", dir.join("data"))
+        .env("HOME", dir)
+        .env_remove("WEBPROBE_EXT_JAR")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn a_headless_proxy_tests_what_it_sees_and_saves_the_rows() {
+    use std::io::BufRead;
+    let dir = Dir(std::env::temp_dir().join(format!("wp-authz-live-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let site = site();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port().to_string();
+    drop(free);
+    let file = |name: &str, text: String| {
+        let path = dir.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let identities = file(
+        "who.json",
+        r#"[{"name": "member", "cookies": "sid=member-secret"}]"#.into(),
+    );
+    let scope = file("scope.txt", format!("http://127.0.0.1:{site}/\n"));
+
+    // Refused at the start: the option alone, no scope, a wrong rule.
+    let refused = |more: &[&str]| {
+        let out = proxy(&dir.0, &port, more)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let said = refused(&["--live-filter", "status == 200"]);
+    assert!(said.contains("--live-filter needs --authz-live"), "{said}");
+    let said = refused(&["--authz-live"]);
+    assert!(said.contains("the target scope is empty"), "{said}");
+    let said = refused(&[
+        "--authz-live",
+        "--scope-urls",
+        &scope,
+        "--live-filter",
+        "path =",
+    ]);
+    assert!(said.contains("the live replay filter"), "{said}");
+
+    let options = [
+        "--authz-live",
+        "--identities",
+        &identities,
+        "--scope-urls",
+        &scope,
+        "--refused-if",
+        "response.body contains \"access denied\"",
+        "--live-filter",
+        "NOT path contains \"skip\"",
+    ];
+    let mut child = proxy(&dir.0, &port, &options)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap());
+    let input = child.stdin.take();
+    let mut running = Proxy(child);
+    let mut said = String::new();
+    while !said.contains("proxy listening") {
+        assert!(lines.read_line(&mut said).unwrap() > 0, "it ended: {said}");
+    }
+    for path in ["/accounts", "/skip"] {
+        let mut s = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let host = format!("127.0.0.1:{site}");
+        let request = format!(
+            "GET http://{host}{path} HTTP/1.1\r\nHost: {host}\r\nCookie: sid=admin\r\nConnection: close\r\n\r\n"
+        );
+        s.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        assert!(answer.contains(GRANTED), "{answer}");
+    }
+    // The end of its input ends the run, after what waits is replayed.
+    drop(input);
+    lines.read_to_string(&mut said).unwrap();
+    assert!(running.0.wait().unwrap().success(), "{said}");
+    let rows: Vec<&str> = said.lines().filter(|l| l.starts_with("authz: ")).collect();
+    assert_eq!(rows.len(), 1, "{said}");
+    assert!(
+        rows[0].contains("/accounts [200]  member=enforced(200)  No credential=enforced(200)"),
+        "{said}"
+    );
+    assert!(!said.contains("member-secret"), "{said}");
+    let saved = project::load(&dir.0.join("live.wpdb")).unwrap();
+    assert_eq!(saved.authz.rows.len(), 1);
+    assert_eq!(saved.authz.follow_if, "NOT path contains \"skip\"");
+}
