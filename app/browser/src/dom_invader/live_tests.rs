@@ -61,6 +61,20 @@ if (location.pathname === '/in/back1') {
   });
 }
 if (location.pathname === '/in/back2') { setTimeout(function () { history.back(); }, 300); }
+// Back and then forward: the second page is left, kept alive, and shown
+// again with the Forward button.
+if (location.pathname === '/in/fwd1') {
+  window.addEventListener('pageshow', function () {
+    if (sessionStorage.getItem('fwd')) { setTimeout(function () { history.forward(); }, 300); }
+    else { sessionStorage.setItem('fwd', '1'); setTimeout(function () { location = '/in/fwd2'; }, 300); }
+  });
+}
+if (location.pathname === '/in/fwd2') {
+  window.addEventListener('pageshow', function (e) {
+    if (sessionStorage.getItem('fwd') === '2') { document.getElementById('a').innerHTML = 'forward ' + e.persisted + ' canary77'; }
+    else { sessionStorage.setItem('fwd', '2'); setTimeout(function () { history.back(); }, 300); }
+  });
+}
 if (location.pathname === '/in/merge') {
   new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
   var options = {};
@@ -399,6 +413,21 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     assert!(
         (results(&shared).visits.iter()).all(|v| !shows(v, "/in/back2") || !came_back(v)),
         "not on the row of the page it came back from"
+    );
+
+    // The Forward button does the same for the page that was left by Back.
+    open_tab(&shared, &format!("{origin}/in/fwd1"));
+    let went_forward = |v: &Visit| {
+        v.findings
+            .iter()
+            .any(|f| f.value == "forward true canary77")
+    };
+    wait_for("the page that came back with Forward", || {
+        (results(&shared).visits.iter()).any(|v| shows(v, "/in/fwd2") && went_forward(v))
+    });
+    assert!(
+        (results(&shared).visits.iter()).all(|v| !shows(v, "/in/fwd1") || !went_forward(v)),
+        "not on the row of the page it came from"
     );
 
     // Prototype pollution: the address writes a property to the object all
