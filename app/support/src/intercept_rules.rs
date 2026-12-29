@@ -8,6 +8,7 @@
 // (^gif$|^jpg$|...)" is ticked.
 
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv6Addr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operator {
@@ -15,7 +16,8 @@ pub enum Operator {
     Or,
 }
 
-/// What a rule looks at. The regex kinds match case-insensitively.
+/// What a rule looks at. The regex kinds match case-insensitively. Headers,
+/// body and cookies are those of the message the table is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     DomainName,
@@ -28,7 +30,24 @@ pub enum Kind {
     HasParameters,
     /// "URL | Is in target scope".
     InScope,
-    /// The rest are for responses only.
+    /// The address the request goes to, in a range ([`IpRange`]).
+    IpAddress,
+    /// "Is HTTP", negated "Is HTTPS".
+    Protocol,
+    CookieName,
+    CookieValue,
+    ParamName,
+    ParamValue,
+    /// The port of the proxy listener the request came in on.
+    ListenerPort,
+    /// The rest are for responses only, first what looks at the request.
+    RequestHeader,
+    RequestBody,
+    RequestCookieName,
+    RequestCookieValue,
+    MimeText,
+    MimeMedia,
+    PageTitle,
     ContentType,
     StatusCode,
     /// "Request | Was modified".
@@ -39,31 +58,53 @@ pub enum Kind {
 
 impl Kind {
     /// The kinds of the request table.
-    pub const REQUEST: [Kind; 8] = [
+    pub const REQUEST: [Kind; 15] = [
         Kind::DomainName,
-        Kind::Url,
-        Kind::FileExtension,
+        Kind::IpAddress,
+        Kind::Protocol,
         Kind::HttpMethod,
+        Kind::Url,
+        Kind::InScope,
+        Kind::FileExtension,
+        Kind::HasParameters,
+        Kind::CookieName,
+        Kind::CookieValue,
         Kind::AnyHeader,
         Kind::Body,
-        Kind::HasParameters,
-        Kind::InScope,
+        Kind::ParamName,
+        Kind::ParamValue,
+        Kind::ListenerPort,
     ];
 
     /// The kinds of the response table. "Any header" and "Body" look at the
     /// response there.
-    pub const RESPONSE: [Kind; 11] = [
+    pub const RESPONSE: [Kind; 26] = [
         Kind::DomainName,
-        Kind::Url,
-        Kind::FileExtension,
+        Kind::IpAddress,
+        Kind::Protocol,
         Kind::HttpMethod,
-        Kind::AnyHeader,
-        Kind::Body,
-        Kind::ContentType,
-        Kind::StatusCode,
+        Kind::Url,
+        Kind::InScope,
+        Kind::FileExtension,
+        Kind::HasParameters,
         Kind::WasModified,
         Kind::WasIntercepted,
-        Kind::InScope,
+        Kind::CookieName,
+        Kind::RequestCookieName,
+        Kind::CookieValue,
+        Kind::RequestCookieValue,
+        Kind::AnyHeader,
+        Kind::RequestHeader,
+        Kind::Body,
+        Kind::RequestBody,
+        Kind::ParamName,
+        Kind::ParamValue,
+        Kind::StatusCode,
+        Kind::ContentType,
+        Kind::MimeText,
+        Kind::MimeMedia,
+        Kind::PageTitle,
+        Kind::ListenerPort,
     ];
 
     /// Burp's "Match type" column.
@@ -73,8 +114,17 @@ impl Kind {
             Kind::Url | Kind::InScope => "URL",
             Kind::FileExtension => "File extension",
             Kind::HttpMethod => "HTTP method",
-            Kind::AnyHeader => "Any header",
-            Kind::Body => "Body",
+            Kind::IpAddress => "IP address",
+            Kind::Protocol => "Protocol",
+            Kind::CookieName | Kind::RequestCookieName => "Cookie name",
+            Kind::CookieValue | Kind::RequestCookieValue => "Cookie value",
+            Kind::ParamName => "Param name",
+            Kind::ParamValue => "Param value",
+            Kind::ListenerPort => "Listener port",
+            Kind::MimeText | Kind::MimeMedia => "MIME type",
+            Kind::PageTitle => "Page title",
+            Kind::AnyHeader | Kind::RequestHeader => "Any header",
+            Kind::Body | Kind::RequestBody => "Body",
             Kind::HasParameters | Kind::WasModified | Kind::WasIntercepted => "Request",
             Kind::ContentType => "Content type header",
             Kind::StatusCode => "Status code",
@@ -92,16 +142,43 @@ impl Kind {
             (Kind::WasModified, true) => "Was not modified",
             (Kind::WasIntercepted, false) => "Was intercepted",
             (Kind::WasIntercepted, true) => "Was not intercepted",
+            (Kind::IpAddress, false) => "Is in range",
+            (Kind::IpAddress, true) => "Is not in range",
+            (Kind::Protocol, false) => "Is HTTP",
+            (Kind::Protocol, true) => "Is HTTPS",
+            (Kind::MimeText, false) => "Is text",
+            (Kind::MimeText, true) => "Is not text",
+            (Kind::MimeMedia, false) => "Is media",
+            (Kind::MimeMedia, true) => "Is not media",
+            (
+                Kind::RequestHeader
+                | Kind::RequestBody
+                | Kind::RequestCookieName
+                | Kind::RequestCookieValue,
+                negate,
+            ) => {
+                if negate {
+                    "In request does not match"
+                } else {
+                    "In request matches"
+                }
+            }
             (_, false) => "Matches",
             (_, true) => "Does not match",
         }
     }
 
-    /// Whether the rule has a regex condition.
+    /// Whether the rule has a condition: a regex, or a range of addresses.
     pub fn takes_condition(self) -> bool {
         !matches!(
             self,
-            Kind::HasParameters | Kind::InScope | Kind::WasModified | Kind::WasIntercepted
+            Kind::HasParameters
+                | Kind::InScope
+                | Kind::WasModified
+                | Kind::WasIntercepted
+                | Kind::Protocol
+                | Kind::MimeText
+                | Kind::MimeMedia
         )
     }
 
@@ -112,6 +189,12 @@ impl Kind {
             Kind::InScope => "URL (target scope)",
             Kind::WasModified => "Request (modified)",
             Kind::WasIntercepted => "Request (intercepted)",
+            Kind::RequestHeader => "Any header (request)",
+            Kind::RequestBody => "Body (request)",
+            Kind::RequestCookieName => "Cookie name (request)",
+            Kind::RequestCookieValue => "Cookie value (request)",
+            Kind::MimeText => "MIME type (text)",
+            Kind::MimeMedia => "MIME type (media)",
             other => other.match_type(),
         }
     }
@@ -125,6 +208,58 @@ pub struct InterceptRule {
     pub negate: bool,
     #[serde(default)]
     pub condition: String,
+}
+
+/// Addresses as Burp's "IP address" rules name them: each of the four numbers
+/// may be a range, and a prefix length may follow (`10.0.0.0/8`,
+/// `192.168.1-5.0-255`). Also an IPv6 address, with or without a prefix
+/// length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpRange {
+    V4([(u8, u8); 4]),
+    V6 { network: u128, mask: u128 },
+}
+
+impl IpRange {
+    pub fn parse(text: &str) -> Option<IpRange> {
+        let text = text.trim();
+        let (address, prefix) = match text.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix.parse::<u32>().ok()?)),
+            None => (text, None),
+        };
+        if address.contains(':') {
+            let host_bits = 128u32.checked_sub(prefix.unwrap_or(128))?;
+            let mask = u128::MAX.checked_shl(host_bits).unwrap_or(0);
+            let network = u128::from(address.parse::<Ipv6Addr>().ok()?) & mask;
+            return Some(IpRange::V6 { network, mask });
+        }
+        let prefix = prefix.unwrap_or(32);
+        let mut out = [(0, 0); 4];
+        let mut numbers = address.split('.');
+        for (at, slot) in (0u32..).zip(&mut out) {
+            let number = numbers.next()?;
+            let (low, high) = number.split_once('-').unwrap_or((number, number));
+            let (low, high) = (low.parse::<u8>().ok()?, high.parse::<u8>().ok()?);
+            // The bits of this number that the prefix leaves open.
+            let open = u8::MAX
+                .checked_shr(prefix.saturating_sub(8 * at).min(8))
+                .unwrap_or(0);
+            *slot = (low & !open, high | open);
+            if low > high {
+                return None;
+            }
+        }
+        (prefix <= 32 && numbers.next().is_none()).then_some(IpRange::V4(out))
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self, ip.to_canonical()) {
+            (IpRange::V4(numbers), IpAddr::V4(ip)) => (numbers.iter().zip(ip.octets()))
+                .all(|((low, high), number)| (*low..=*high).contains(&number)),
+            (IpRange::V6 { network, mask }, IpAddr::V6(ip)) => u128::from(ip) & mask == *network,
+            _ => false,
+        }
+    }
 }
 
 /// Burp's default request interception rules.
@@ -200,6 +335,21 @@ pub struct Facts {
     pub status: String,
     pub request_modified: bool,
     pub request_intercepted: bool,
+    pub request_headers: String,
+    pub request_body: String,
+    pub request_cookies: Vec<(String, String)>,
+    pub is_text: bool,
+    pub is_media: bool,
+    pub title: String,
+    /// Where the request goes; None when it is not known, as behind an
+    /// upstream proxy.
+    pub ip: Option<IpAddr>,
+    pub https: bool,
+    pub listener_port: u16,
+    /// Names and values of the message's cookies, and of the request's
+    /// parameters.
+    pub cookies: Vec<(String, String)>,
+    pub parameters: Vec<(String, String)>,
 }
 
 /// The file extension of a request target: the part after the last dot of
@@ -212,11 +362,41 @@ pub fn extension_of(target: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A rule's condition, ready to use.
+#[derive(Clone)]
+enum Condition {
+    Text(regex::Regex),
+    Range(IpRange),
+}
+
 impl InterceptRule {
-    /// Whether this single rule holds. `re` is its condition, compiled; a
-    /// condition that does not compile matches nothing.
-    fn holds(&self, re: Option<&regex::Regex>, f: &Facts) -> bool {
-        let hit = |text: &str| re.is_some_and(|re| re.is_match(text));
+    /// None for a kind without a condition, or for one that cannot be used.
+    fn compiled(&self) -> Option<Condition> {
+        if !self.kind.takes_condition() {
+            return None;
+        }
+        if self.kind == Kind::IpAddress {
+            return IpRange::parse(&self.condition).map(Condition::Range);
+        }
+        regex::RegexBuilder::new(&self.condition)
+            .case_insensitive(true)
+            .dot_matches_new_line(true)
+            .build()
+            .ok()
+            .map(Condition::Text)
+    }
+
+    /// Whether the condition can be used. One that cannot matches nothing.
+    pub fn condition_is_valid(&self) -> bool {
+        !self.kind.takes_condition() || self.compiled().is_some()
+    }
+
+    /// Whether this single rule holds. `condition` is its own, compiled; one
+    /// that does not compile matches nothing.
+    fn holds(&self, condition: Option<&Condition>, f: &Facts) -> bool {
+        let hit = |text: &str| matches!(condition, Some(Condition::Text(re)) if re.is_match(text));
+        let name = |list: &[(String, String)]| list.iter().any(|(name, _)| hit(name));
+        let value = |list: &[(String, String)]| list.iter().any(|(_, value)| hit(value));
         let positive = match self.kind {
             Kind::DomainName => hit(&f.domain),
             Kind::Url => hit(&f.url),
@@ -230,35 +410,43 @@ impl InterceptRule {
             Kind::InScope => f.in_scope,
             Kind::WasModified => f.request_modified,
             Kind::WasIntercepted => f.request_intercepted,
+            Kind::IpAddress => match (condition, f.ip) {
+                (Some(Condition::Range(range)), Some(ip)) => range.contains(ip),
+                _ => false,
+            },
+            Kind::Protocol => !f.https,
+            Kind::CookieName => name(&f.cookies),
+            Kind::CookieValue => value(&f.cookies),
+            Kind::ParamName => name(&f.parameters),
+            Kind::ParamValue => value(&f.parameters),
+            Kind::ListenerPort => hit(&f.listener_port.to_string()),
+            Kind::RequestHeader => hit(&f.request_headers),
+            Kind::RequestBody => hit(&f.request_body),
+            Kind::RequestCookieName => name(&f.request_cookies),
+            Kind::RequestCookieValue => value(&f.request_cookies),
+            Kind::MimeText => f.is_text,
+            Kind::MimeMedia => f.is_media,
+            Kind::PageTitle => hit(&f.title),
         };
         positive != self.negate
     }
 }
 
-/// The interception rules with each condition regex compiled once, when the
+/// The interception rules with each condition compiled once, when the
 /// table is edited. Requests never compile a pattern.
 #[derive(Clone, Default)]
 pub struct CompiledInterceptRules {
     rules: Vec<InterceptRule>,
-    regexes: Vec<Option<regex::Regex>>,
+    conditions: Vec<Option<Condition>>,
 }
 
 impl CompiledInterceptRules {
     pub fn new(rules: Vec<InterceptRule>) -> Self {
-        let regexes = rules
+        let conditions = rules
             .iter()
-            .map(|r| {
-                (r.enabled && r.kind.takes_condition())
-                    .then(|| {
-                        regex::RegexBuilder::new(&r.condition)
-                            .case_insensitive(true)
-                            .build()
-                            .ok()
-                    })
-                    .flatten()
-            })
+            .map(|r| r.enabled.then(|| r.compiled()).flatten())
             .collect();
-        Self { rules, regexes }
+        Self { rules, conditions }
     }
 
     pub fn rules(&self) -> &[InterceptRule] {
@@ -276,7 +464,7 @@ impl CompiledInterceptRules {
 
     pub fn clear(&mut self) {
         self.rules.clear();
-        self.regexes.clear();
+        self.conditions.clear();
     }
 
     /// Whether an enabled rule looks at `kind`: what costs something to
@@ -290,11 +478,11 @@ impl CompiledInterceptRules {
     /// ignored). With no enabled rule every message is held.
     pub fn should_intercept(&self, facts: &Facts) -> bool {
         let mut result: Option<bool> = None;
-        for (rule, re) in self.rules.iter().zip(&self.regexes) {
+        for (rule, condition) in self.rules.iter().zip(&self.conditions) {
             if !rule.enabled {
                 continue;
             }
-            let v = rule.holds(re.as_ref(), facts);
+            let v = rule.holds(condition.as_ref(), facts);
             result = Some(match (result, rule.operator) {
                 (None, _) => v,
                 (Some(acc), Operator::And) => acc && v,
@@ -444,6 +632,55 @@ mod tests {
             ("File extension", "Does not match")
         );
         assert!(!Kind::HasParameters.takes_condition() && Kind::Body.takes_condition());
+    }
+
+    #[test]
+    fn address_ranges_are_read_as_burp_reads_them() {
+        for (range, inside, outside) in [
+            ("10.1.2.3", "10.1.2.3", "10.1.2.4"),
+            ("10.0.0.0/8", "10.200.1.1", "11.0.0.1"),
+            ("172.16.0.0/12", "172.31.255.1", "172.32.0.1"),
+            ("192.168.1-5.0-99", "192.168.3.99", "192.168.3.100"),
+            ("0.0.0.0/0", "8.8.8.8", "::1"),
+            ("127.0.0.1", "::ffff:127.0.0.1", "127.0.0.2"),
+            ("fd00::/8", "fd12::1", "fe80::1"),
+            ("::1", "::1", "::2"),
+            ("::/0", "2001:db8::1", "10.0.0.1"),
+        ] {
+            let parsed = IpRange::parse(range).unwrap();
+            assert!(parsed.contains(inside.parse().unwrap()), "{range} {inside}");
+            assert!(
+                !parsed.contains(outside.parse().unwrap()),
+                "{range} {outside}"
+            );
+        }
+        for bad in [
+            "",
+            "10.0.0",
+            "10.0.0.0.1",
+            "10.0.0.256",
+            "10.0.0.9-1",
+            "10.0.0.0/33",
+            "::/129",
+            "a.b.c.d",
+        ] {
+            assert_eq!(IpRange::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_condition_that_cannot_be_used_is_told_from_one_that_can() {
+        let rule = |kind, condition: &str| InterceptRule {
+            enabled: true,
+            operator: Operator::And,
+            kind,
+            negate: false,
+            condition: condition.into(),
+        };
+        assert!(rule(Kind::IpAddress, "10.0.0.0/8").condition_is_valid());
+        assert!(!rule(Kind::IpAddress, "^10[.]").condition_is_valid());
+        assert!(!rule(Kind::Url, "(").condition_is_valid());
+        assert!(rule(Kind::Protocol, "(").condition_is_valid(), "has none");
     }
 
     #[test]

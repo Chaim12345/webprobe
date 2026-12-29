@@ -434,6 +434,54 @@ pub struct ReqState {
     pub hold_response: bool,
 }
 
+/// The request a response answers, for the response interception rules.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub https: bool,
+    /// The port of the proxy listener it came in on.
+    pub listener_port: u16,
+    pub method: &'a str,
+    pub url: &'a str,
+    pub request: &'a [u8],
+    pub state: ReqState,
+}
+
+/// The address a request to `host` goes to from the listener on port
+/// `listener`. None when it has no answer in time, and behind an upstream
+/// proxy, which looks the name up itself.
+pub(super) fn target_address(
+    shared: &Shared,
+    listener: u16,
+    host: &str,
+    port: u16,
+) -> Option<std::net::IpAddr> {
+    let (to, _) = super::engine::upstream_target(shared, listener, host, port);
+    let to = super::engine::destination_host(shared, &to);
+    destination_ip(shared, &to).parse().ok()
+}
+
+/// The cookies in the headers of a request.
+pub(super) fn cookies_sent(headers: &[(String, String)]) -> Vec<(String, String)> {
+    let sent = (headers.iter()).filter(|(name, _)| name.eq_ignore_ascii_case("Cookie"));
+    sent.flat_map(|(_, value)| value.split(';'))
+        .filter_map(cookie)
+        .collect()
+}
+
+/// The cookies the headers of a response set.
+fn cookies_set(headers: &[(String, String)]) -> Vec<(String, String)> {
+    let set = (headers.iter()).filter(|(name, _)| name.eq_ignore_ascii_case("Set-Cookie"));
+    set.filter_map(|(_, value)| cookie(value.split(';').next()?))
+        .collect()
+}
+
+fn cookie(pair: &str) -> Option<(String, String)> {
+    let (name, value) = pair.split_once('=')?;
+    Some((name.trim().to_string(), value.trim().to_string()))
+}
+
 /// Burp's "Response interception rules" (Proxy settings): the master
 /// switch, off by default, and the rule table.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -531,40 +579,57 @@ impl CompiledResponseInterceptRules {
     }
 
     /// Whether the rules hold this response (its head, when it is passed on
-    /// as it arrives) to `method url`.
-    pub fn hold(
-        &self,
-        shared: &Shared,
-        resp: &[u8],
-        host: &str,
-        method: &str,
-        url: &str,
-        req: ReqState,
-    ) -> bool {
+    /// as it arrives) to what was `asked`.
+    pub fn hold(&self, shared: &Shared, resp: &[u8], asked: &Asked<'_>) -> bool {
         if !self.enabled {
             return false;
         }
         let p = webprobe_support::util::parse_http(resp);
         let (head, body) = resp.split_at(p.head_len.min(resp.len()));
-        let text = |kind, bytes: &[u8]| {
-            let wanted = self.table.looks_at(kind);
-            wanted.then(|| String::from_utf8_lossy(bytes).into_owned())
-        };
+        let sent = webprobe_support::util::parse_http(asked.request);
+        let (sent_head, sent_body) =
+            (asked.request).split_at(sent.head_len.min(asked.request.len()));
+        let wanted = |kind| self.table.looks_at(kind);
+        let text =
+            |kind, bytes: &[u8]| wanted(kind).then(|| String::from_utf8_lossy(bytes).into_owned());
         let status = p.status.split_whitespace().next().unwrap_or_default();
+        let content_types = (p.headers.iter())
+            .filter(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
+            .map(|(_, value)| value.as_str());
+        let mime = (wanted(Kind::MimeText) || wanted(Kind::MimeMedia))
+            .then(|| webprobe_support::mime::burp_mime_code_all(content_types, body));
         self.table.should_intercept(&Facts {
-            domain: host.to_string(),
-            url: url.to_string(),
-            method: method.to_string(),
-            extension: extension_of(url),
+            domain: asked.host.to_string(),
+            url: asked.url.to_string(),
+            method: asked.method.to_string(),
+            extension: extension_of(asked.url),
             headers: text(Kind::AnyHeader, head).unwrap_or_default(),
             body: text(Kind::Body, body).unwrap_or_default(),
-            has_parameters: false,
-            in_scope: self.table.looks_at(Kind::InScope) && in_scope(shared, url),
+            has_parameters: asked.url.contains('?') || !sent_body.is_empty(),
+            in_scope: wanted(Kind::InScope) && in_scope(shared, asked.url),
             content_type: webprobe_support::util::get_header(&p.headers, "Content-Type")
                 .unwrap_or_default(),
             status: status.to_string(),
-            request_modified: req.edited,
-            request_intercepted: req.held,
+            request_modified: asked.state.edited,
+            request_intercepted: asked.state.held,
+            request_headers: text(Kind::RequestHeader, sent_head).unwrap_or_default(),
+            request_body: text(Kind::RequestBody, sent_body).unwrap_or_default(),
+            request_cookies: cookies_sent(&sent.headers),
+            // Text and media among Burp's codes for a type.
+            is_text: matches!(mime, Some(256..=264)),
+            is_media: matches!(mime, Some(512..=518 | 768 | 769 | 1026)),
+            title: (wanted(Kind::PageTitle).then(|| webprobe_support::html_forms::title_of(body)))
+                .flatten()
+                .unwrap_or_default(),
+            ip: (wanted(Kind::IpAddress))
+                .then(|| target_address(shared, asked.listener_port, asked.host, asked.port))
+                .flatten(),
+            https: asked.https,
+            listener_port: asked.listener_port,
+            cookies: cookies_set(&p.headers),
+            parameters: (wanted(Kind::ParamName) || wanted(Kind::ParamValue))
+                .then(|| webprobe_support::parameters::named_values(asked.request))
+                .unwrap_or_default(),
         })
     }
 }

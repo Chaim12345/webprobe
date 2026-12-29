@@ -988,11 +988,22 @@ fn rule_table(
                         ui.selectable_value(&mut rule.negate, true, rule.kind.relationship(true));
                     });
                 if rule.kind.takes_condition() {
-                    ui.add(
+                    let unusable = !rule.condition_is_valid();
+                    let hint = if rule.kind == Kind::IpAddress {
+                        "10.0.0.0/8 or 192.168.1-5.0-255"
+                    } else {
+                        ""
+                    };
+                    let edit = ui.add(
                         egui::TextEdit::singleline(&mut rule.condition)
                             .desired_width(330.0)
+                            .hint_text(hint)
+                            .text_color_opt(unusable.then(theme::bad))
                             .font(egui::TextStyle::Monospace),
                     );
+                    if unusable {
+                        edit.on_hover_text("This condition cannot be read, so it matches nothing");
+                    }
                 } else {
                     ui.label("");
                 }

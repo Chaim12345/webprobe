@@ -27,20 +27,26 @@ pub fn incoming_request(shared: &Shared, req: Vec<u8>) -> Vec<u8> {
     unpacked.flatten().unwrap_or(req)
 }
 
-/// Whether the interception rules select this request for `service`.
-/// `body_follows`: it has a body that is not in `req`.
+/// Whether the interception rules select this request for `service`, which
+/// came in on the port `listener`. `body_follows`: it has a body that is not
+/// in `req`.
 pub(super) fn rules_select(
     shared: &Shared,
     req: &[u8],
     service: &webprobe_support::ext::HttpService,
+    listener: u16,
     body_follows: bool,
 ) -> bool {
+    use webprobe_support::intercept_rules::Kind;
     if !incoming_request_edits(shared).intercept_requests {
         return false;
     }
     let parts = util::parse_http(req);
     let head = parts.head_len.min(req.len());
     let url = request_origin(service) + &path_of(&parts);
+    // Not held while a name is looked up.
+    let rules = shared.intercept.rules.lock().clone();
+    let wanted = |kind| rules.looks_at(kind);
     let facts = webprobe_support::intercept_rules::Facts {
         in_scope: in_scope(shared, &url),
         domain: service.host.clone(),
@@ -50,9 +56,18 @@ pub(super) fn rules_select(
         body: String::from_utf8_lossy(&req[head..]).into_owned(),
         has_parameters: parts.path.contains('?') || body_follows || req.len() > head,
         url,
+        ip: (wanted(Kind::IpAddress))
+            .then(|| types::target_address(shared, listener, &service.host, service.port))
+            .flatten(),
+        https: service.secure,
+        listener_port: listener,
+        cookies: types::cookies_sent(&parts.headers),
+        parameters: (wanted(Kind::ParamName) || wanted(Kind::ParamValue))
+            .then(|| webprobe_support::parameters::named_values(req))
+            .unwrap_or_default(),
         ..Default::default()
     };
-    shared.intercept.rules.lock().should_intercept(&facts)
+    rules.should_intercept(&facts)
 }
 
 /// Whether the interception rules may select a request of which only the
@@ -61,6 +76,7 @@ pub(super) fn holds_large_request(
     shared: &Shared,
     head: &[u8],
     service: &webprobe_support::ext::HttpService,
+    listener: u16,
 ) -> bool {
     use webprobe_support::intercept_rules::Kind;
     if !shared.intercept.on.load(Ordering::SeqCst)
@@ -68,11 +84,15 @@ pub(super) fn holds_large_request(
     {
         return false;
     }
-    let reads_body = shared.intercept.rules.lock().looks_at(Kind::Body);
-    reads_body || rules_select(shared, head, service, true)
+    let reads_body = {
+        let rules = shared.intercept.rules.lock();
+        [Kind::Body, Kind::ParamName, Kind::ParamValue].map(|kind| rules.looks_at(kind))
+    };
+    reads_body.contains(&true) || rules_select(shared, head, service, listener, true)
 }
 
-/// Hold a request for `service` until the user forwards or drops it, when an
+/// Hold a request for `service`, which came in on the port `listener`, until
+/// the user forwards or drops it, when an
 /// extension `decided` so or, without its word, the interception rules select
 /// it. With interception off nothing is held. `alive` is the client
 /// connection's liveness: when it turns false the held item leaves the queue
@@ -83,11 +103,12 @@ pub fn hold_request(
     shared: &Shared,
     req: Vec<u8>,
     service: &webprobe_support::ext::HttpService,
+    listener: u16,
     decided: Option<bool>,
     alive: &dyn Fn() -> bool,
 ) -> (Option<Vec<u8>>, ReqState, Option<(String, u16)>) {
     if !shared.intercept.on.load(Ordering::SeqCst)
-        || !decided.unwrap_or_else(|| rules_select(shared, &req, service, false))
+        || !decided.unwrap_or_else(|| rules_select(shared, &req, service, listener, false))
     {
         return (Some(req), ReqState::default(), None);
     }
@@ -144,30 +165,29 @@ pub fn hold_request(
 /// interception rules select: the user forwards (possibly edited)
 /// or drops it. `alive` is the client connection's liveness, as for
 /// [`hold_request`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one call site; the arguments are the exchange's identity"
-)]
 pub fn intercept_response(
     shared: &Shared,
     resp: Vec<u8>,
-    host: &str,
-    port: u16,
-    https: bool,
-    method: &str,
-    url: &str,
-    st: ReqState,
+    asked: &Asked<'_>,
     decided: Option<bool>,
     alive: &dyn Fn() -> bool,
 ) -> Option<Vec<u8>> {
     if !shared.intercept.on.load(Ordering::SeqCst) {
         return Some(resp);
     }
+    let Asked {
+        host,
+        port,
+        https,
+        method,
+        url,
+        ..
+    } = *asked;
     let selected = || {
         let rules = shared.intercept.response_rules.lock().clone();
-        rules.hold(shared, &resp, host, method, url, st)
+        rules.hold(shared, &resp, asked)
     };
-    if !st.hold_response && !decided.unwrap_or_else(selected) {
+    if !asked.state.hold_response && !decided.unwrap_or_else(selected) {
         return Some(resp);
     }
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
@@ -223,25 +243,46 @@ pub fn hold_response_to(shared: &Shared, id: u64, on: bool) -> bool {
     true
 }
 
-/// What "Don't intercept requests" of a held request leaves out from now on.
+/// What "Don't intercept requests" of a held request, or "Don't intercept
+/// responses" of a held response, leaves out from now on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeaveOut {
     Host,
+    IpAddress(std::net::IpAddr),
+    /// The next two are for requests.
     FileExtension,
     Directory,
+    /// And these for responses.
+    StatusCode,
+    ContentType,
 }
 
-/// The interception rule that leaves out the requests which are like `raw`,
-/// sent to `service`, in the way `like` says. None for the file extension of
-/// a request that has none.
+/// The interception rule that leaves out the messages which are like `raw`,
+/// sent to or received from `service`, in the way `like` says. None for what
+/// the message does not have, such as a file extension.
 pub fn leave_out_rule(
     service: &webprobe_support::ext::HttpService,
     raw: &[u8],
     like: LeaveOut,
 ) -> Option<webprobe_support::intercept_rules::InterceptRule> {
     use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator, extension_of};
-    let path = path_of(&util::parse_http(raw));
+    let parts = util::parse_http(raw);
+    let path = path_of(&parts);
     let (kind, condition) = match like {
+        LeaveOut::IpAddress(ip) => (Kind::IpAddress, ip.to_string()),
+        LeaveOut::StatusCode => {
+            let status = parts.status.split_whitespace().next()?;
+            (Kind::StatusCode, format!("^{}$", regex::escape(status)))
+        }
+        LeaveOut::ContentType => {
+            let header = util::get_header(&parts.headers, "Content-Type")?;
+            let essence = header.split(';').next().unwrap_or_default().trim();
+            if essence.is_empty() {
+                return None;
+            }
+            let escaped = regex::escape(essence);
+            (Kind::ContentType, format!("^{escaped}\\s*(;|$)"))
+        }
         LeaveOut::Host => (
             Kind::DomainName,
             format!("^{}$", regex::escape(&service.host)),

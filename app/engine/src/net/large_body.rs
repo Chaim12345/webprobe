@@ -165,7 +165,7 @@ impl Upload {
         }
         let ((host, port), https) = (origin.target(&parts), origin.https);
         let service = webprobe_support::ext::HttpService::new(&host, port, https);
-        if super::intercept::holds_large_request(shared, &head, &service) {
+        if super::intercept::holds_large_request(shared, &head, &service, listener) {
             return Err("request interception");
         }
         // The login takes more than one request on a connection.
