@@ -2257,7 +2257,7 @@ pub(crate) fn authz_tab(app: &mut App, ui: &mut Ui) {
 pub(crate) fn authz_run_items(app: &mut App, entries: Vec<net::HistEntry>) {
     app.tab = Tab::Target;
     app.target.sub = crate::authz_view::SUB_TAB;
-    crate::authz_view::run_items(&app.target.authz, &app.shared, entries);
+    crate::authz_view::run_items(&app.shared, entries);
 }
 
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {

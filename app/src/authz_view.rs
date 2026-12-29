@@ -20,6 +20,7 @@ use crate::row_cache::RowCache;
 use crate::{feedback, msgpane, table, theme};
 
 pub(crate) const FOLLOW_LABEL: &str = "Replay proxied requests as they arrive";
+pub(crate) const STATE_LABEL: &str = "Include state-changing methods";
 const REFUSAL_LABEL: &str = "Access is also refused when";
 pub(crate) const REFUSAL_HINT: &str =
     "for example status == 200 AND response.body contains \"access denied\"";
@@ -187,7 +188,6 @@ pub struct AuthzView {
     live: RuleDraft,
     pub branch: String,
     pub items: String,
-    include_state_changing: bool,
     filter: Option<Verdict>,
     matrix: RowCache<(u64, Option<Verdict>), Matrix>,
     table: table::TableState,
@@ -210,7 +210,6 @@ impl Default for AuthzView {
             live: RuleDraft::default(),
             branch: String::new(),
             items: String::new(),
-            include_state_changing: false,
             filter: None,
             matrix: RowCache::default(),
             table: table::TableState::new(),
@@ -247,12 +246,17 @@ pub enum Command<P> {
 pub type IssueMenu<'a, P> = &'a dyn Fn(&mut Ui) -> Option<P>;
 
 /// Test `entries` (a history selection) on a worker thread.
-pub fn run_items(view: &AuthzView, shared: &Arc<Shared>, entries: Vec<HistEntry>) {
-    let options = RunOptions {
-        include_state_changing: view.include_state_changing,
+pub fn run_items(shared: &Arc<Shared>, entries: Vec<HistEntry>) {
+    report(authz::start(shared, entries, options(shared)));
+}
+
+/// How a run sends. The box is live replay's own switch, which an agent can
+/// set too, so that it always shows what is in force.
+fn options(shared: &Shared) -> RunOptions {
+    RunOptions {
+        include_state_changing: follow::status(shared).include_state_changing,
         max_requests: 0,
-    };
-    report(authz::start(shared, entries, options));
+    }
 }
 
 fn report(result: Result<(), authz::AuthzError>) {
@@ -281,7 +285,7 @@ pub fn show<P: Copy>(
     issue_menu: IssueMenu<'_, P>,
     ui: &mut Ui,
 ) -> Option<Command<P>> {
-    follow_bar(view, shared, ui);
+    follow_bar(shared, ui);
     view.live.show(
         ui,
         LIVE_LABEL,
@@ -313,7 +317,7 @@ pub fn show<P: Copy>(
     matrix(view, shared, issue_menu, ui)
 }
 
-fn follow_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
+fn follow_bar(shared: &Arc<Shared>, ui: &mut Ui) {
     let status = follow::status(shared);
     ui.horizontal_wrapped(|ui| {
         let mut on = status.enabled;
@@ -327,15 +331,13 @@ fn follow_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
         {
             follow::set_paused(shared, !status.paused);
         }
+        let mut include = status.include_state_changing;
         if ui
-            .checkbox(
-                &mut view.include_state_changing,
-                "Include state-changing methods",
-            )
+            .checkbox(&mut include, STATE_LABEL)
             .on_hover_text("Also send POST, PUT, PATCH, DELETE and the rest")
             .changed()
         {
-            follow::set_include_state_changing(shared, view.include_state_changing);
+            follow::set_include_state_changing(shared, include);
         }
         if status.enabled {
             let mut text = format!("{} waiting", status.queued);
@@ -544,11 +546,7 @@ fn run_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                     }
                 }
             };
-            let options = RunOptions {
-                include_state_changing: view.include_state_changing,
-                max_requests: 0,
-            };
-            report(entries.and_then(|list| authz::start(shared, list, options)));
+            report(entries.and_then(|list| authz::start(shared, list, options(shared))));
         }
         if progress.running {
             if ui.button("Stop").clicked() {
