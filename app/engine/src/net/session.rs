@@ -598,6 +598,47 @@ pub fn apply_session_rules_for(
     apply_rules_to(shared, ctx, tool, (req, req), (default_port, https)).map_err(|e| e.0)
 }
 
+/// `e` with the `Authorization` header the Scanner's session rules give it,
+/// when that carries a JWT: the checks for a token whose signature is not
+/// looked at start from one that is in the request. The rules go on renewing
+/// it in each request of the audit that has it unchanged.
+pub(crate) fn show_rule_token(shared: &Shared, e: &mut HistEntry) {
+    let request = e.req_raw.to_vec();
+    let token = |raw: &[u8]| util::get_header(&util::parse_http(raw).headers, "Authorization");
+    if token(&request).is_some() {
+        return;
+    }
+    let at = (e.host.as_str(), e.port, e.https);
+    let gives = |rule: &SessionRule| {
+        rule.action == AUTH_ACTION
+            || (rule.value.trim_start().to_ascii_lowercase()).starts_with("authorization")
+    };
+    let rules = shared.session.rules.lock().clone();
+    if !rules
+        .iter()
+        .any(|rule| gives(rule) && rule_applies(shared, rule, "Scanner", at, &request))
+    {
+        return;
+    }
+    let ctx = SendContext::capture();
+    let Ok(sent) = apply_session_rules_for(shared, &ctx, "Scanner", &request, e.port, e.https)
+    else {
+        return;
+    };
+    let Some(value) = token(&sent) else { return };
+    let jwt = value.trim();
+    let jwt = jwt.strip_prefix("Bearer ").unwrap_or(jwt);
+    if webprobe_support::jwt::Jwt::parse(jwt).is_none() {
+        return;
+    }
+    if let Some(line_end) = request.windows(2).position(|w| w == b"\r\n") {
+        let mut with = request;
+        let header = format!("Authorization: {value}\r\n");
+        with.splice(line_end + 2..line_end + 2, header.into_bytes());
+        e.req_raw = with.into();
+    }
+}
+
 /// [`apply_session_rules_for`] for a request the cookie jar has been through:
 /// `built` is the request as the tool made it. What an audit put in is found
 /// by that one, so that a cookie the jar refreshed is not taken for a payload.
