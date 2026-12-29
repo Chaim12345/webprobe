@@ -670,6 +670,8 @@ pub struct PointRun<'a> {
     /// The boolean test found a condition that XPath evaluates and SQL does
     /// not, and reported the point as XPath injection.
     pub xpath_reported: bool,
+    /// A plain word sent at this point came back in a script or an attribute.
+    pub in_script_or_attribute: bool,
 }
 
 #[cfg(test)]

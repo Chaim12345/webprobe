@@ -1101,9 +1101,16 @@ impl PointCheck for LightProbes {
             let rp = util::parse_http(&resp);
             let body = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);
             let ct = util::get_header(&rp.headers, "Content-Type").unwrap_or_default();
-            if ct.to_ascii_lowercase().contains("html") && is_reflected_dom_hit(&body, &dom_canary)
-            {
-                breakout_probe(cx, ip);
+            pt.in_script_or_attribute = ct.to_ascii_lowercase().contains("html")
+                && is_reflected_dom_hit(&body, &dom_canary);
+            if pt.in_script_or_attribute {
+                // [`ReflectedXss`] looks into it, if it runs here.
+                let config = crate::scan_config::run_config(&cx.shared).lock().clone();
+                if !check_applies(&ReflectedXss, ip, &config)
+                    || !cx.runs_check(ReflectedXss.id(), ReflectedXss.issue())
+                {
+                    breakout_probe(cx, ip);
+                }
             }
         }
         cx.progress();
@@ -1111,8 +1118,9 @@ impl PointCheck for LightProbes {
     }
 }
 
-/// A canary of letters came back in a script or an attribute. That alone
-/// says nothing about encoding: report only if the value can get out.
+/// A canary of letters came back in a script or an attribute, and no payload
+/// of [`ReflectedXss`] did. That alone says nothing about encoding: report
+/// only if the value can get out.
 fn breakout_probe(cx: &ScanCtx, ip: &InsertionPoint) {
     if cx.stopped() {
         return;
@@ -2100,6 +2108,8 @@ impl PointCheck for ReflectedXss {
                 )
                 .with_evidence(evidence([rec.last(&key)])),
             ]);
+        } else if hit.is_none() && nul_hit.is_none() && pt.in_script_or_attribute {
+            breakout_probe(cx, ip);
         }
         if let Some(hit) = hit {
             let (severity, note) = match unrendered_note(&hit.payload) {
@@ -2114,10 +2124,20 @@ impl PointCheck for ReflectedXss {
                     &cx.entry,
                     ip,
                     format!(
-                        "Payload {:?} was reflected unencoded in the response, in reflection context {}.{}{note}",
+                        "Payload {:?} was reflected {} in the response, in reflection context {}.{}{}{note}",
                         hit.payload,
+                        if hit.in_attribute_script {
+                            "inside a script"
+                        } else {
+                            "unencoded"
+                        },
                         hit.context,
-                        if hit.other_case { OTHER_CASE } else { "" }
+                        if hit.other_case { OTHER_CASE } else { "" },
+                        if hit.in_attribute_script {
+                            ATTRIBUTE_SCRIPT
+                        } else {
+                            ""
+                        }
                     ),
                 )
                 .with_evidence(evidence([rec.last(&hit.payload)])),
@@ -2126,6 +2146,9 @@ impl PointCheck for ReflectedXss {
         cx.progress();
     }
 }
+
+/// How a quote that is encoded for HTML still ends a string.
+const ATTRIBUTE_SCRIPT: &str = " It stands in a string of the script that an attribute holds. The browser decodes the HTML entities of the attribute, and the percent-encoding of a javascript: address, before it runs the script, so neither keeps the value in the string. It has to be encoded for the script first.";
 
 /// A value that ends in a file name with a short extension (`owl.jpg`).
 fn file_name_value(value: &str) -> bool {
