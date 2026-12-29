@@ -66,6 +66,13 @@ struct Session {
     /// the origin the browser gave it. A context is forgotten when its
     /// frame loads another document.
     contexts: HashMap<i64, (String, String)>,
+    /// The frames that got a script context since they last showed a new
+    /// document. One more context for such a frame is ahead of its
+    /// document: the browser makes it before it says which document it is
+    /// (a page that comes back with the Back button).
+    started: HashSet<String>,
+    /// The contexts that are ahead of their document.
+    ahead: HashSet<i64>,
     /// The frames whose document was last reported in this session.
     frames: HashSet<String>,
 }
@@ -80,7 +87,16 @@ struct Document {
     /// For an empty frame (`about:blank`, `about:srcdoc`): the address of
     /// the document that holds it, which is the one its content belongs to.
     holder: Option<String>,
+    /// The name the browser gave this load of the document.
+    loader: String,
 }
+
+/// The documents remembered after a frame has left them, for when one comes
+/// back with the Back button.
+const MAX_LEFT: usize = 32;
+/// The reports held back at a time while the browser has not yet said which
+/// document they belong to.
+const MAX_HELD: usize = 100;
 
 /// Whether `url` is the address of a frame without a document of its own.
 fn empty(url: &str) -> bool {
@@ -97,6 +113,12 @@ pub(crate) struct Driver {
     approved: HashMap<String, String>,
     /// The document each frame shows.
     documents: HashMap<String, Document>,
+    /// Documents frames have left, by the name the browser gave each load,
+    /// oldest first. The browser keeps some alive and shows them again.
+    left: std::collections::VecDeque<(String, Document)>,
+    /// Reports of contexts that are ahead of their document: the session,
+    /// the context and what was sent.
+    held: Vec<(String, i64, String)>,
     /// The web messages that can be sent again: the key, the session, the
     /// script context that got it, and the number the script gave it.
     messages: std::collections::VecDeque<(u64, String, i64, u64)>,
@@ -189,6 +211,8 @@ impl Driver {
             sessions: HashMap::new(),
             approved: HashMap::new(),
             documents: HashMap::new(),
+            left: std::collections::VecDeque::new(),
+            held: Vec::new(),
             messages: std::collections::VecDeque::new(),
             next_message: 0,
             adding: HashMap::new(),
@@ -259,6 +283,8 @@ impl Driver {
             self.sessions.clear();
             self.approved.clear();
             self.documents.clear();
+            self.left.clear();
+            self.held.clear();
             self.adding.clear();
         } else if on && canary_changed {
             // New documents follow the new canary.
@@ -345,6 +371,9 @@ impl Driver {
                     self.sessions.get_mut(&session),
                 ) {
                     let from = context["origin"].as_str().unwrap_or("").to_string();
+                    if !state.started.insert(frame.to_string()) {
+                        state.ahead.insert(id);
+                    }
                     state.contexts.insert(id, (frame.to_string(), from));
                 }
             }
@@ -354,11 +383,13 @@ impl Driver {
                     self.sessions.get_mut(&session),
                 ) {
                     state.contexts.remove(&id);
+                    state.ahead.remove(&id);
                 }
             }
             ("Runtime.executionContextsCleared", Some(session)) => {
                 if let Some(state) = self.sessions.get_mut(&session) {
                     state.contexts.clear();
+                    state.ahead.clear();
                 }
             }
             ("Runtime.bindingCalled", Some(session))
@@ -366,7 +397,14 @@ impl Driver {
             {
                 let context = params["executionContextId"].as_i64();
                 let payload = params["payload"].as_str().unwrap_or("");
-                self.reported(&session, context, payload);
+                // Not judged by the document the frame still shows.
+                let ahead = (self.sessions.get(&session).zip(context))
+                    .is_some_and(|(state, context)| state.ahead.contains(&context));
+                if !ahead {
+                    self.reported(&session, context, payload);
+                } else if self.held.len() < MAX_HELD {
+                    (self.held).push((session, context.unwrap_or(0), payload.to_string()));
+                }
             }
             _ => {}
         }
@@ -546,8 +584,23 @@ impl Driver {
             return;
         };
         let url = frame["url"].as_str().unwrap_or("");
+        let loader = frame["loaderId"].as_str().unwrap_or("").to_string();
+        // A document the frame showed before and the browser kept alive:
+        // the browser names the same load again. Its context was made anew
+        // just before, and is this document's.
+        let back = (self.left.iter()).position(|(known, _)| !loader.is_empty() && *known == loader);
         // The contexts of the document before it are not this document's.
-        state.contexts.retain(|_, (of, _)| of != id);
+        let ahead = std::mem::take(&mut state.ahead);
+        state
+            .contexts
+            .retain(|context, (of, _)| of != id || back.is_some() && ahead.contains(context));
+        let returned: Vec<i64> = (ahead.iter().copied())
+            .filter(|context| state.contexts.contains_key(context))
+            .collect();
+        state.started.remove(id);
+        if !returned.is_empty() {
+            state.started.insert(id.to_string());
+        }
         state.frames.insert(id.to_string());
         // A frame inside the page has a parent; the page itself has none.
         let mut over = None;
@@ -570,6 +623,12 @@ impl Driver {
         }
         let mut checked = self.approved.remove(id).as_deref() == Some(url);
         let mut holder = None;
+        if let Some(at) = back
+            && let Some((_, before)) = self.left.remove(at)
+        {
+            checked = before.checked && before.url == url;
+            holder = before.holder;
+        }
         // An empty frame is asked for from nowhere. Its content is written
         // by the document that holds it, so it is that document's.
         if empty(url)
@@ -583,8 +642,33 @@ impl Driver {
             url: url.to_string(),
             checked,
             holder,
+            loader,
         };
-        self.documents.insert(id.to_string(), document);
+        // The document the frame leaves may come back.
+        if let Some(before) = self.documents.insert(id.to_string(), document)
+            && !before.loader.is_empty()
+        {
+            if self.left.len() >= MAX_LEFT {
+                self.left.pop_front();
+            }
+            self.left.push_back((before.loader.clone(), before));
+        }
+        // What the document's context sent before the browser named the
+        // document. The reporting function is on its window again, and is
+        // taken off: the script that did so ran only at its first start.
+        let held = std::mem::take(&mut self.held);
+        for (from, context, payload) in held {
+            if from == session && returned.contains(&context) {
+                self.reported(session, Some(context), &payload);
+            } else if from != session {
+                self.held.push((from, context, payload));
+            }
+        }
+        for context in returned {
+            let tidy = format!("delete window[\"{}\"]", self.names.binding);
+            let params = json!({"expression": tidy, "contextId": context});
+            self.call(Some(session), "Runtime.evaluate", params);
+        }
     }
 
     /// The reporting function was called in the script context `context` of
