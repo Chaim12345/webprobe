@@ -212,6 +212,33 @@ pub fn parse_url_list(text: &str, include: bool) -> (Vec<AdvancedScopeRule>, usi
     (out, bad)
 }
 
+/// The simple rule's prefix for a line of a URL list; `None` when it is
+/// neither a URL nor a host.
+fn simple_prefix(line: &str) -> Option<String> {
+    let whole = line.contains("://");
+    if line.contains(|c: char| c.is_whitespace() || c == '*') {
+        return None;
+    }
+    let url = if whole {
+        line.to_string()
+    } else {
+        format!("http://{line}")
+    };
+    let parts = UrlParts::parse(&url)?;
+    let of_host = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':');
+    if !parts.host.chars().all(of_host) {
+        return None;
+    }
+    let prefix = line.split(['?', '#']).next().unwrap_or_default();
+    // As `add_url`: a URL with no port is the default port's.
+    let path = if whole && is_bare_origin(prefix) {
+        "/"
+    } else {
+        ""
+    };
+    Some(format!("{prefix}{path}"))
+}
+
 /// Read a URL-list file, refusing one past [`URL_LIST_MAX_BYTES`].
 pub fn read_url_list(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::Read;
@@ -915,6 +942,38 @@ impl ScopeRules {
         }
         if out.added > 0 {
             *self = Self::with_advanced(self.rules.clone(), advanced, self.advanced_mode);
+        }
+        out
+    }
+
+    /// The same for the simple list, whatever the mode: each line a URL, or
+    /// a host with or without a path (`example.com/admin`), which holds for
+    /// both protocols. The query is left out, as in an advanced rule.
+    pub fn import_prefix_list(&mut self, text: &str, include: bool) -> UrlListImport {
+        let mut out = UrlListImport::default();
+        let mut seen: std::collections::HashSet<String> = self
+            .rules
+            .iter()
+            .filter(|r| r.include == include && !r.is_regex)
+            .map(|r| r.pattern.clone())
+            .collect();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some(prefix) = simple_prefix(line) else {
+                out.bad += 1;
+                continue;
+            };
+            if seen.insert(prefix.clone()) {
+                let mut rule = ScopeRule::include(prefix, false);
+                rule.include = include;
+                self.push(rule);
+                out.added += 1;
+            } else {
+                out.present += 1;
+            }
         }
         out
     }
@@ -1709,6 +1768,32 @@ mod tests {
         // retain keeps the advanced side.
         scope.retain(|_| false);
         assert!(scope.advanced_mode() && scope.advanced_rules().len() == 1);
+    }
+
+    /// Paste URL and Load in the simple list: URLs and hosts become
+    /// prefixes, once each; what is neither is counted.
+    #[test]
+    fn a_url_list_becomes_simple_prefixes() {
+        let mut s = ScopeRules::default();
+        let list = "\u{feff}https://a.test\n# note\n\nhttps://a.test/shop?x=1#y\nb.test/admin\n10.0.0.5:8080\nnot a host\n*.c.test\n{x}\nftp://d.test/\n";
+        let out = s.import_prefix_list(list, true);
+        assert_eq!((out.added, out.present, out.bad), (4, 0, 4));
+        let kept: Vec<&str> = s.rules().iter().map(|r| r.pattern.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "https://a.test/",
+                "https://a.test/shop",
+                "b.test/admin",
+                "10.0.0.5:8080"
+            ]
+        );
+        assert!(s.in_scope("https://b.test/admin/x") && s.in_scope("http://10.0.0.5:8080/"));
+        assert!(!s.in_scope("http://a.test/") && !s.in_scope("https://a.test:8443/"));
+        let again = s.import_prefix_list(list, true);
+        assert_eq!((again.added, again.present), (0, 4));
+        assert_eq!(s.import_prefix_list("https://a.test/shop", false).added, 1);
+        assert!(!s.in_scope("https://a.test/shop") && s.in_scope("https://a.test/"));
     }
 
     /// #1825: every way of asking gives one answer, for a site on a port of
