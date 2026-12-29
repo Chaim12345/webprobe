@@ -365,7 +365,12 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
         feedback::toast(feedback::Level::Warn, "The Repeater tab has no request");
         return;
     }
+    let selected = crate::repeater_ops::selected_tab_id(app);
     request_to_intruder(app, req, &host, port, https);
+    // What the user wrote in Repeater is the user's here too.
+    app.intr.text_tags = selected
+        .map(|tab| webprobe_core::conversion_tags::traffic::names_for(&app.shared, tab))
+        .unwrap_or_default();
 }
 
 /// Fill an Intruder tab with a request that went to `host`:`port`. The
@@ -375,7 +380,7 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
 fn request_to_intruder(app: &mut App, req: String, host: &str, port: u16, https: bool) {
     // #663: a new tab unless the current one is still empty, as in Burp.
     app.intr.tab_for_send(None);
-    app.intr.req = req;
+    app.intr.fill_from_traffic(req);
     app.intr.https = https;
     app.intr.target = Service::of_tab(host, port, https)
         .map(|service| service.origin())

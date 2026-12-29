@@ -450,7 +450,12 @@ pub fn copy_attack_config_to_new_tab(app: &mut App, with_positions: bool) {
 /// audits only the marked positions. The baseline request is sent off the
 /// UI thread; a request with no or unbalanced markers is refused at once.
 pub fn scan_defined_insertion_points(app: &mut App, mode: webprobe_core::audit_plan::Mode) {
-    let marked = app.intr.req.clone();
+    // The tags that came with the traffic stay text in the scan's request.
+    let marked = webprobe_core::conversion_tags::for_marked_scan(
+        &app.shared,
+        &app.intr.req,
+        &app.intr.text_tags,
+    );
     if let Err(e) = webprobe_core::scan::audit_ranges::marked_request(&marked) {
         feedback::toast(Level::Error, e.to_string());
         return;
@@ -481,6 +486,9 @@ pub fn intruder_request_to_repeater(app: &mut App) {
     use webprobe_core::conversion_tags::{TagTool, switched_on, traffic};
     if !switched_on(&app.shared, TagTool::Intruder) {
         traffic::came_with_traffic(&app.shared, id, request.as_bytes());
+    } else {
+        let names: Vec<String> = app.intr.text_tags.iter().cloned().collect();
+        traffic::restore(&app.shared, id, &names);
     }
     reps.push(net::RepTab {
         id,

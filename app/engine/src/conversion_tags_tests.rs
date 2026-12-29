@@ -249,6 +249,7 @@ fn a_payload_is_never_read_as_a_tag_and_a_bad_template_does_not_start() {
         &shared,
         &template,
         &[Some(b"<@md5>".as_slice()), Some(b"</@rot13>".as_slice())],
+        &Default::default(),
     );
     assert_eq!(
         prepare(&shared, TagTool::Intruder, &placed, false)
@@ -258,11 +259,11 @@ fn a_payload_is_never_read_as_a_tag_and_a_bad_template_does_not_start() {
     );
     let bad = Template::parse("a=<@md5>§x§").unwrap();
     assert!(matches!(
-        check_template(&shared, &bad),
+        check_template(&shared, &bad, &Default::default()),
         Err(TagError::Unclosed { .. })
     ));
     switch(&shared, false, false);
-    assert!(check_template(&shared, &bad).is_ok());
+    assert!(check_template(&shared, &bad, &Default::default()).is_ok());
 }
 
 // ---------- Tags with arguments ----------

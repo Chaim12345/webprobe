@@ -1,4 +1,4 @@
-//! Tags that came into a Repeater tab with somebody else's text: a request
+//! Tags that came into a Repeater or Intruder tab with somebody else's text: a request
 //! from the history, a redirection, a pasted URL. They are text, and stay
 //! text whenever the tab is sent: a page could otherwise have one of the
 //! user's own tags, with the key in it, work on words of the page's choice.
@@ -10,11 +10,14 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use webprobe_intruder::intruder::Template;
+
 use super::{TagError, TagTool, is_name_byte, marker, prepare, switched_on};
 use crate::net::Shared;
 use webprobe_support::sync::Mutex;
 
-type Names = BTreeSet<String>;
+/// Names of tags that are text; `@` stands for the escape `<@@`.
+pub type Names = BTreeSet<String>;
 
 crate::net::tool_slot!(
     /// By the id of the tab, for the tabs that have any.
@@ -94,7 +97,58 @@ pub fn escaped<'a>(shared: &Shared, tab: u64, request: &'a [u8]) -> Cow<'a, [u8]
     escape_named(request, &names_of(shared, tab))
 }
 
-fn escape_named<'a>(text: &'a [u8], names: &Names) -> Cow<'a, [u8]> {
+/// The names in an Intruder template that the user did not write. The `§`
+/// marks can cut a name in two, so it is read with and without them.
+pub fn names_in_template(marked: &str) -> Names {
+    let mut names = names_in(marked.as_bytes());
+    names.extend(names_in(marked.replace('\u{a7}', "").as_bytes()));
+    names
+}
+
+/// The tags of Repeater tab `tab`, whose request goes into another tool.
+pub fn names_for(shared: &Shared, tab: u64) -> Names {
+    names_of(shared, tab)
+}
+
+/// An Intruder request with its payloads placed, written so that expanding it
+/// expands the tags of the template that are the user's, and nothing else: a
+/// marker that a payload holds or completes is text, and so is a template's
+/// tag whose name is in `names`, also when a payload changes that name.
+pub(super) fn place(template: &Template, payloads: &[Option<&[u8]>], names: &Names) -> Vec<u8> {
+    let placed = template.render_bytes(payloads);
+    if !(0..placed.len()).any(|i| marker(&placed[i..]).is_some()) {
+        return placed;
+    }
+    let plain = template.render_bytes(&vec![None; template.positions()]);
+    let parts = template.placed_parts(payloads);
+    let part_at = |i: usize| parts.partition_point(|part| part.end <= i);
+    let mut out = Vec::with_capacity(placed.len() + 8);
+    let mut i = 0;
+    while i < placed.len() {
+        let Some((len, _)) = marker(&placed[i..]) else {
+            out.push(placed[i]);
+            i += 1;
+            continue;
+        };
+        out.extend_from_slice(&placed[i..i + len]);
+        let text = (part_at(i)..=part_at(i + len - 1)).any(|at| parts[at].payload)
+            || names.contains(name_at(&placed[i + len..]).as_ref())
+            // Where the marker is in the template with its own values.
+            || {
+                let at = &parts[part_at(i + len - 1)];
+                let after = at.plain_end - (at.end - (i + len));
+                names.contains(name_at(&plain[after..]).as_ref())
+            };
+        if text {
+            out.push(b'@');
+        }
+        i += len;
+    }
+    out
+}
+
+/// `text` with the tags in `names` escaped.
+pub fn escape_named<'a>(text: &'a [u8], names: &Names) -> Cow<'a, [u8]> {
     if names.is_empty() {
         return Cow::Borrowed(text);
     }
@@ -203,5 +257,83 @@ mod tests {
         }
         // What the user had there before stays a tag.
         assert_eq!(sent(&shared, 1, "<@url-encode>&</@url-encode>"), "%26");
+    }
+
+    /// What an attack sends for `template` when `from_traffic` is what came
+    /// into the tab.
+    fn attacked(from_traffic: &str, template: &str, payload: Option<&str>) -> String {
+        let shared = Shared::in_memory();
+        let mut settings = crate::tool_settings::get(&shared);
+        settings.intruder_expand_tags = true;
+        crate::tool_settings::set(&shared, settings);
+        let names = names_in_template(from_traffic);
+        let template = Template::parse(template).unwrap();
+        let payload = payload.map(str::as_bytes);
+        let placed = super::super::place_payloads(&shared, &template, &[payload], &names);
+        let sent = prepare(&shared, TagTool::Intruder, &placed, false).unwrap();
+        String::from_utf8(sent.into_owned()).unwrap()
+    }
+
+    #[test]
+    fn an_attack_sends_the_tags_of_the_traffic_as_text() {
+        let planted = "/?a=<@ascii-hex-encode>x</@ascii-hex-encode>&b=<@@ascii-hex-encode>&c=1";
+        let marked = planted.replace("c=1", "c=§1§");
+        assert_eq!(attacked(planted, &marked, None), planted);
+        let with = planted.replace("c=1", "c=<@ascii-hex-encode>2");
+        assert_eq!(
+            attacked(planted, &marked, Some("<@ascii-hex-encode>2")),
+            with
+        );
+        // The user's own tag around the position.
+        let own = marked.replace("§1§", "<@base64-encode>§1§</@base64-encode>");
+        assert_eq!(
+            attacked(planted, &own, Some("x")),
+            planted.replace("c=1", "c=eA==")
+        );
+        // Without anything from the traffic, every tag is the user's.
+        assert_eq!(
+            attacked("", "<@ascii-hex-encode>§x§</@ascii-hex-encode>", Some("a")),
+            "\\x61"
+        );
+    }
+
+    /// A name that a position is in, or a marker that a payload completes,
+    /// makes no tag either.
+    #[test]
+    fn a_payload_makes_no_tag_out_of_the_traffic() {
+        let planted = "<@nope>x</@ascii-hex-encode>";
+        let marked = "<@§nope§>x</@ascii-hex-encode>";
+        assert_eq!(
+            attacked(planted, marked, Some("ascii-hex-encode")),
+            "<@ascii-hex-encode>x</@ascii-hex-encode>"
+        );
+        // The traffic had the marks too.
+        assert_eq!(
+            attacked(
+                "<@a§1§scii-hex-encode>x</@ascii-hex-encode>",
+                "<@a§1§scii-hex-encode>x</@ascii-hex-encode>",
+                Some("")
+            ),
+            "<@ascii-hex-encode>x</@ascii-hex-encode>"
+        );
+        assert_eq!(
+            attacked("", "<§1§>x</@@ascii-hex-encode>", Some("@ascii-hex-encode")),
+            "<@ascii-hex-encode>x</@ascii-hex-encode>"
+        );
+    }
+
+    #[test]
+    fn a_scan_of_marked_points_gets_the_traffic_as_it_came() {
+        let shared = Shared::in_memory();
+        let mut settings = crate::tool_settings::get(&shared);
+        settings.intruder_expand_tags = true;
+        crate::tool_settings::set(&shared, settings);
+        let marked = "/?a=<@ascii-hex-encode>x</@ascii-hex-encode>&b=§1§&c=<@base64-encode>x</@base64-encode>";
+        let names = names_in_template("/?a=<@ascii-hex-encode>x</@ascii-hex-encode>&b=1");
+        let given = super::super::for_marked_scan(&shared, marked, &names);
+        assert_eq!(
+            super::super::marked_template(&shared, &given).unwrap(),
+            "/?a=<@ascii-hex-encode>x</@ascii-hex-encode>&b=§1§&c=eA=="
+        );
     }
 }

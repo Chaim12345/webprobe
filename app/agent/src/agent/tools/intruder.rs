@@ -1076,7 +1076,9 @@ pub fn attack(
             ),
         );
     }
-    if let Err(e) = crate::conversion_tags::check_template(shared, &parsed) {
+    // The agent wrote the template: every tag in it is its own.
+    let text_tags = Default::default();
+    if let Err(e) = crate::conversion_tags::check_template(shared, &parsed, &text_tags) {
         return reject("bad_args", format!("intruder.attack: {e}"));
     }
     let sources: Vec<intruder::PayloadSource> = sets
@@ -1196,7 +1198,8 @@ pub fn attack(
                 .iter()
                 .map(|p| p.as_deref().map(str::as_bytes))
                 .collect();
-            let placed_request = crate::conversion_tags::place_payloads(shared, &parsed, &payloads);
+            let placed_request =
+                crate::conversion_tags::place_payloads(shared, &parsed, &payloads, &text_tags);
             crate::conversion_tags::prepare(
                 shared,
                 crate::conversion_tags::TagTool::Intruder,

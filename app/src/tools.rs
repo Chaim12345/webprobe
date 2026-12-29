@@ -1819,7 +1819,8 @@ pub fn drain_tool_sends(app: &mut App) {
                 // Send to Intruder tab.
                 app.intr
                     .tab_for_send(Some(tab_name).filter(|n| !n.trim().is_empty()));
-                app.intr.req = crate::reqfmt::request_for_tools(&request);
+                app.intr
+                    .fill_from_traffic(crate::reqfmt::request_for_tools(&request));
                 app.intr.https = https;
                 if !target.is_empty() {
                     app.intr.target = target;

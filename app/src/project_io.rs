@@ -2102,6 +2102,7 @@ fn project_intruder_of(v: &crate::IntruderView, name: &str) -> project::ProjectI
         port: 0,
         https: v.https,
         base_request: v.req.clone(),
+        text_tags: v.text_tags.clone(),
         payload_sets: v.sets.clone(),
         // [`Recorded`] puts them in.
         results: Vec::new(),
@@ -2130,6 +2131,7 @@ fn apply_project_intruder(
         v.attack = a;
     }
     v.req = p.base_request.clone();
+    v.text_tags = p.text_tags.clone();
     v.https = p.https;
     v.sets = if p.payload_sets.is_empty() {
         vec![String::new()]
@@ -2272,6 +2274,7 @@ fn project_attack_of(e: &crate::intruder_history::AttackEntry) -> project::Proje
             attack: attack_name(s.kind).into(),
             https: *https,
             base_request: s.template.marked_text(),
+            text_tags: s.settings.text_tags.clone(),
             results: Vec::new(),
             settings: Some(s.settings.clone()),
             run_settings: Some(s.settings.clone()),

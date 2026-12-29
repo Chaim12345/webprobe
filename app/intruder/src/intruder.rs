@@ -66,6 +66,18 @@ pub struct Template {
     defaults: Vec<String>,
 }
 
+/// A piece of a request made from a [`Template`]: text of the template, or
+/// what is in one of its positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlacedPart {
+    /// The offset after it.
+    pub end: usize,
+    /// The same with every position's own text in place.
+    pub plain_end: usize,
+    /// A payload took the place of the position's own text.
+    pub payload: bool,
+}
+
 pub struct MarkerSeg {
     pub text: String,
     pub is_marker: bool,
@@ -287,6 +299,35 @@ impl Template {
             }
         }
         out
+    }
+
+    /// Where each piece of [`Template::render_bytes`] ends, in the request
+    /// with `values` and in the one with every position's own text.
+    pub fn placed_parts(&self, values: &[Option<&[u8]>]) -> Vec<PlacedPart> {
+        let mut parts = Vec::with_capacity(self.literals.len() * 2);
+        let (mut end, mut plain_end) = (0, 0);
+        for (i, literal) in self.literals.iter().enumerate() {
+            let len = byte_text::to_bytes(literal).len();
+            end += len;
+            plain_end += len;
+            parts.push(PlacedPart {
+                end,
+                plain_end,
+                payload: false,
+            });
+            if let Some(default) = self.defaults.get(i) {
+                let value = values.get(i).copied().flatten();
+                let len = byte_text::to_bytes(default).len();
+                end += value.map_or(len, <[u8]>::len);
+                plain_end += len;
+                parts.push(PlacedPart {
+                    end,
+                    plain_end,
+                    payload: value.is_some(),
+                });
+            }
+        }
+        parts
     }
 
     /// The request as it is on the wire, with payloads as an attack holds
