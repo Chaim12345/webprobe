@@ -36,6 +36,16 @@ if (location.pathname === '/in/messages') { window.postMessage('hello canary77',
 // A page that copies its query into an object key by key, then reads an
 // option no object of its own has; and one that takes a name it did not
 // define for its own, which an element of the document has as its id.
+// A page that writes into an empty frame, and one with a frame whose
+// document is given in an attribute.
+if (location.pathname === '/in/holder') {
+  var blank = document.createElement('iframe');
+  document.body.appendChild(blank);
+  blank.contentDocument.body.innerHTML = 'blank ' + decodeURIComponent(location.hash.slice(1));
+  var given = document.createElement('iframe');
+  given.srcdoc = '<body><script>document.body.innerHTML = "given " + decodeURIComponent(parent.location.hash.slice(1));<\/script></body>';
+  document.body.appendChild(given);
+}
 if (location.pathname === '/in/merge') {
   new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
   var options = {};
@@ -334,6 +344,20 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
         (second.origin.as_str(), second.trusted),
         ("https://evil.test", false)
     );
+
+    // Empty frames: what the page writes into them is the page's.
+    open_tab(&shared, &format!("{origin}/in/holder#canary77"));
+    wait_for("the empty frames", || {
+        let in_frames: Vec<(String, String)> = (results(&shared).visits.iter())
+            .filter(|v| shows(v, "/in/holder"))
+            .flat_map(|v| &v.findings)
+            .filter(|f| f.name == "element.innerHTML")
+            .map(|f| (f.frame_url.clone(), f.value.clone()))
+            .collect();
+        let has =
+            |frame: &str, value: &str| in_frames.iter().any(|(f, v)| f == frame && v == value);
+        has("about:blank", "blank canary77") && has("about:srcdoc", "given canary77")
+    });
 
     // Prototype pollution: the address writes a property to the object all
     // others inherit from. Then, on request, the page is loaded again with
