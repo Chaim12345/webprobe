@@ -2784,6 +2784,20 @@ pub struct ProjectSequencer {
     pub keep_abnormal_length: bool,
 }
 
+/// A request and where it was sent, as a Comparer item keeps it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSent {
+    /// The request's bytes in base64.
+    #[serde(default)]
+    pub request: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub https: bool,
+}
+
 /// Editor buffers not covered by the Repeater / Intruder / Decoder sections.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectEditors {
@@ -2796,6 +2810,11 @@ pub struct ProjectEditors {
     /// item. Absent in older projects, whose binary items load as text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comparer_raws: Vec<Option<String>>,
+    /// The request each Comparer item is, or answers, by position in
+    /// `comparer_items`; `None` for a pasted or loaded item. Absent when
+    /// there is none, as in older projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comparer_sent: Vec<Option<ProjectSent>>,
     #[serde(default)]
     pub macro_name: String,
     #[serde(default)]
@@ -6315,6 +6334,7 @@ mod tests {
                 intruder_target: "https://example.com".into(),
                 comparer_items: vec!["a".into(), "b".into()],
                 comparer_raws: Vec::new(),
+                comparer_sent: Vec::new(),
                 macro_name: "Macro 1".into(),
                 macro_request: "GET /login HTTP/1.1\r\n\r\n".into(),
                 sequencer_manual: "tok1\ntok2".into(),
@@ -7003,6 +7023,26 @@ mod tests {
                 .comparer_raws
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn comparer_requests_round_trip_and_older_projects_load_without_them() {
+        let mut data = sample();
+        data.editors.comparer_sent = vec![
+            None,
+            Some(ProjectSent {
+                request: "R0VUIC8=".into(),
+                host: "a.test".into(),
+                port: 8443,
+                https: true,
+            }),
+        ];
+        let back = import_json(&export_json(&data).unwrap()).unwrap();
+        assert_eq!(back.editors.comparer_sent, data.editors.comparer_sent);
+        let plain = export_json(&sample()).unwrap();
+        assert!(!plain.contains("comparer_sent"));
+        let old = import_json(&plain).unwrap();
+        assert!(old.editors.comparer_sent.is_empty());
     }
 
     #[test]

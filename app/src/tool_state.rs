@@ -3,6 +3,7 @@ use crate::sent::Sent;
 use crate::{analysis, compare, decoder_ops, net, seq_bits, sync::Mutex, table};
 use eframe::egui;
 use std::sync::Arc;
+use webprobe_core::project::ProjectSent;
 use webprobe_core::steps::Step;
 
 pub struct ComparerState {
@@ -13,7 +14,7 @@ pub struct ComparerState {
     /// Not saved with the project.
     pub raws: Vec<Option<Vec<u8>>>,
     /// The request each item is, or answers, when a tool sent it here; by
-    /// position like `raws`, and not saved either.
+    /// position like `raws`.
     sent: Vec<Option<Sent>>,
     /// The list shows the items that have this text.
     pub filter: String,
@@ -313,6 +314,25 @@ impl ComparerState {
                     .map(|raw| crate::util::b64_encode(raw))
             })
             .collect()
+    }
+
+    /// The requests of the items, as a project file keeps them; empty when no
+    /// item has one.
+    pub fn saved_sent(&self) -> Vec<Option<ProjectSent>> {
+        if self.sent.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        (0..self.items.len())
+            .map(|i| self.sent_of(i).map(Sent::saved))
+            .collect()
+    }
+
+    /// The requests of a loaded project's items, once those are in.
+    pub fn restore_sent(&mut self, saved: &[Option<ProjectSent>]) {
+        let saved = saved.iter().take(self.items.len());
+        self.sent = saved
+            .map(|sent| sent.as_ref().and_then(Sent::restored))
+            .collect();
     }
 
     /// Replace the items with a loaded project's: text, and the bytes of the
@@ -931,6 +951,53 @@ mod comparer_selection_tests {
         assert_eq!(c.sent_of(3), None);
         c.set_items(vec!["new".into()]);
         assert_eq!(c.sent_of(0), None);
+    }
+
+    /// The requests of the items are in the project, also after one of the
+    /// items went.
+    #[test]
+    fn the_requests_of_the_items_come_back_with_the_project() {
+        let sent = |path: &str| crate::sent::Sent {
+            request: [b"POST ", path.as_bytes(), b" HTTP/1.1\r\n\r\n\xff\x00"].concat(),
+            host: "a.test".into(),
+            port: 8443,
+            https: true,
+        };
+        let open = |app: &mut crate::App| {
+            let data = crate::project_io::project_snapshot(app);
+            let mut other = crate::App::new(webprobe_core::net::Shared::in_memory());
+            // What was in the Comparer before goes with its requests.
+            other.comparer.push_sent(b"old", sent("/old"));
+            crate::project_io::apply_project(&mut other, &data, true);
+            other
+        };
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        app.comparer.push_bytes(b"pasted");
+        assert!(app.comparer.saved_sent().is_empty(), "nothing to save");
+        assert_eq!(open(&mut app).comparer.sent_of(0), None);
+
+        app.comparer.push_sent(b"gone", sent("/0"));
+        app.comparer
+            .push_sent_pair((b"one", sent("/1")), (b"two", sent("/2")));
+        app.comparer.push_bytes(b"loaded");
+        app.comparer.remove(1);
+        let mut other = open(&mut app);
+        assert_eq!(other.comparer.items, ["pasted", "one", "two", "loaded"]);
+        let come_back = |c: &ComparerState| -> Vec<Option<crate::sent::Sent>> {
+            (0..4).map(|i| c.sent_of(i).cloned()).collect()
+        };
+        let expected = vec![None, Some(sent("/1")), Some(sent("/2")), None];
+        assert_eq!(come_back(&other.comparer), expected);
+        // And once more, from the opened project.
+        assert_eq!(come_back(&open(&mut other).comparer), expected);
+
+        // Of a damaged file: more requests than items, one unreadable.
+        let mut saved = other.comparer.saved_sent();
+        saved[1].as_mut().unwrap().request = "not base64!".into();
+        other.comparer.set_items(vec!["a".into(), "b".into()]);
+        other.comparer.restore_sent(&saved);
+        assert_eq!(other.comparer.sent_of(1), None);
+        assert_eq!(other.comparer.saved_sent(), [], "none is left");
     }
 
     /// #1875: a comparison is made on a worker, and one of items that were
