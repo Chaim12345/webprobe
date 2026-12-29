@@ -22,6 +22,7 @@ EXPECTED_TESTS = {
     "ext_host::tests::stage7_failing_legacy_entry_does_not_stop_initialize_with_a_stand_in",
     "ext_host::tests::stage7_shim_entry_names_are_the_real_burp_names",
     "ext_host::tests::stage8_listener_interface_reports_the_listener_name",
+    "ext_host::tests::stage9_insertion_points_and_issue_markers",
 }
 
 # The legacy burp.* shim contracts (#636, #659). They compile against

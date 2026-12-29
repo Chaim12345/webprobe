@@ -9143,6 +9143,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #633: the scan's own payloads at a provider's points, and the marked
+    /// parts of an issue there and back.
+    #[test]
+    fn stage9_insertion_points_and_issue_markers() {
+        let Some(dir) = stage_extension("InsertionPointsExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("insertion points stage loads");
+        eventually(|| {
+            (sc.errors().iter())
+                .any(|l| l == "[out] points ready")
+                .then_some(())
+        });
+        // An issue keeps what the extension marked in its messages, and
+        // gives it back.
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] read back: 4-9 | 9-12 38-40 "),
+            "{log:#?}"
+        );
+        {
+            let issues = shared.issues.lock();
+            let issue = issues.iter().find(|i| i.name == "Marked issue").unwrap();
+            let evidence = &issue.evidence[0];
+            assert_eq!(evidence.request_marks, [(4, 9)]);
+            assert_eq!(evidence.response_marks, [(9, 12), (38, 40)]);
+        }
+        // The provider's points, without the one that has no name.
+        eventually(|| sc.ui().filter(|u| u.point_providers == 1));
+        let msg = ScanMessage {
+            request: b"GET /0?h=7630 HTTP/1.1\r\nHost: points.test\r\n\r\n".to_vec(),
+            response: None,
+            service: HttpService::new("points.test", 80, false),
+            points: Vec::new(),
+        };
+        let (set, points) = sc.provide_points(&msg).expect("the provider answers");
+        let of = |base: &str| ScanPoint::new("item", base, "");
+        assert_eq!(points, [of("v0"), of("v2"), of("v3")]);
+        // The extension builds the request at the point that was meant.
+        let request = |at: usize, hex: &str| {
+            format!("GET /{at}?h={hex} HTTP/1.1\r\nHost: points.test\r\n\r\n").into_bytes()
+        };
+        assert_eq!(sc.build_point(set, 0, b"'<"), Some(request(0, "273c")));
+        assert_eq!(sc.build_point(set, 1, b"\xff"), Some(request(2, "ff")));
+        assert_eq!(sc.build_point(set, 2, b"x"), None, "it throws");
+        assert_eq!(sc.build_point(set, 0, b"x"), Some(request(0, "78")));
+        sc.drop_points(set);
+        assert_eq!(sc.build_point(set, 0, b"x"), None, "dropped");
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #880: an intercepted message's listenerInterface is the name of the
     /// proxy listener processing it ("ip:port", the Proxy Listeners UI
     /// format), carried to the extension on the exchange's annotations.
