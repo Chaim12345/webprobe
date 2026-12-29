@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 FLAWS = [
     ("J1", "SQL injection in the product search", r"^SQL injection", r"/rest/products/search.*\[q\b"),
     ("J2", "SQL injection at login", r"^SQL injection", r"/rest/user/login.*\[email\b"),
-    ("J3", "NoSQL injection in product reviews", r"NoSQL|JavaScript injection", r"/reviews"),
+    ("J3", "NoSQL injection in product reviews", r"NoSQL|JavaScript (code )?injection", r"/reviews"),
     ("J4", "NoSQL injection in order tracking", r"injection", r"/rest/track-order"),
     ("J6", "DOM XSS in the search", r"(?i)cross-site scripting.*DOM|DOM.*cross-site scripting", r"search"),
     ("J10", "Open redirection", r"Open redirection", r"/redirect"),

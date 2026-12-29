@@ -348,6 +348,11 @@ impl PointCheck for ServerSideJsInjection {
             webprobe_variations::Accuracy::Normal => 3,
             webprobe_variations::Accuracy::MinimizeFalsePositives => 6,
         };
+        // WebProbe extra: what the expression comes to, before the waits.
+        if crate::scan_config::run_extra_checks(&cx.shared) && js_expression::probe(cx, ip) {
+            cx.progress();
+            return;
+        }
         let kind = ValueKind::of(&ip.decoded_value(), crate::scan::insertion::value_is_json);
         let list = ssjs::payloads(&ip.value, speed, kind);
         let mut sender = PointSender::new(cx, ip, &cfg);
