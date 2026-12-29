@@ -111,7 +111,7 @@ pub(crate) fn import_message(
     let side = if include { "include" } else { "exclude" };
     let bad = if out.bad > 0 {
         webprobe_core::util::plurals(format!(
-            "; {} line(s) skipped (not an http:// or https:// URL)",
+            "; {} line(s) skipped (not a URL that a scope can hold)",
             out.bad
         ))
     } else {
@@ -143,7 +143,8 @@ pub(crate) fn import_message(
     }
 }
 
-/// Paste URL and Load: add a URL list's rules to the shared scope at once
+/// Paste URL and Load: add a URL list's rules to the list in use, simple or
+/// advanced, in the shared scope at once
 /// (not to this frame's copy, which a concurrent change could drop), then
 /// say what happened.
 pub(crate) fn import_url_list(
@@ -152,7 +153,14 @@ pub(crate) fn import_url_list(
     include: bool,
     from: &str,
 ) -> net::UrlListImport {
-    let out = shared.scope.lock().import_url_list(text, include);
+    let out = {
+        let mut scope = shared.scope.lock();
+        if scope.advanced_mode() {
+            scope.import_url_list(text, include)
+        } else {
+            scope.import_prefix_list(text, include)
+        }
+    };
     if out.added > 0 {
         webprobe_core::ext_host::scope_changed(shared);
     }
@@ -197,6 +205,8 @@ type LoadSlot = std::sync::Arc<std::sync::Mutex<Option<std::io::Result<String>>>
 #[derive(Clone, Default)]
 struct ScopeTablesUi {
     picked: [Option<usize>; 2],
+    /// The simple rule that Add just made: its field takes the keyboard.
+    fresh: Option<usize>,
     editing: Option<ScopeEdit>,
     paste: Option<(bool, f64)>,
     load_into: Option<bool>,
@@ -234,17 +244,13 @@ fn take_paste(ui: &Ui) -> Option<String> {
     })
 }
 
-/// The rule tables of "Use advanced scope control": Burp's "Include in
-/// scope" and "Exclude from scope", each with Enabled, Protocol, Host / IP
-/// range, Port and File, and Add / Edit / Remove / Paste URL / Load (#953).
-fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
-    let state_id = egui::Id::unique("scope_adv_tables");
-    let mut st: ScopeTablesUi = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
-    // Imports first, into the shared scope, before this frame's copy.
+/// A Paste URL or a Load that has its text: imported into the shared scope,
+/// before the frame takes its copy of the rules.
+fn scope_imports(ui: &Ui, shared: &net::Shared, st: &mut ScopeTablesUi) {
     if let Some((include, since)) = st.paste {
         if let Some(text) = take_paste(ui) {
             st.paste = None;
-            import_url_list(&app.shared, &text, include, "clipboard");
+            import_url_list(shared, &text, include, "clipboard");
         } else if ui.input(|i| i.time) - since > PASTE_WAIT {
             st.paste = None;
             crate::feedback::toast(
@@ -262,13 +268,51 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
     if let Some(read) = read
         && let Some((include, path, _)) = st.loading.take()
     {
-        if finish_load(&app.shared, read, include, &path).is_some() {
+        if finish_load(shared, read, include, &path).is_some() {
             st.load_into = None;
         }
     } else if st.loading.is_some() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
     }
+}
+
+/// Paste URL and Load, for the table with this `include`.
+fn scope_import_buttons(ui: &mut Ui, st: &mut ScopeTablesUi, include: bool) {
+    if ui
+        .button("Paste URL")
+        .on_hover_text("Add a rule for each URL on the clipboard")
+        .clicked()
+    {
+        st.paste = Some((include, ui.input(|i| i.time)));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+    if ui
+        .button("Load ...")
+        .on_hover_text("Add a rule for each URL in a file, one per line")
+        .clicked()
+    {
+        st.load_into = Some(include);
+    }
+}
+
+fn scope_table_title(ui: &mut Ui, include: bool) {
+    let title = if include {
+        "Include in scope"
+    } else {
+        "Exclude from scope"
+    };
+    ui.label(RichText::new(title).strong().size(13.0));
+}
+
+/// The rule tables of "Use advanced scope control": Burp's "Include in
+/// scope" and "Exclude from scope", each with Enabled, Protocol, Host / IP
+/// range, Port and File, and Add / Edit / Remove / Paste URL / Load (#953).
+fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
+    let state_id = egui::Id::unique("scope_adv_tables");
+    let mut st: ScopeTablesUi = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    scope_imports(ui, &app.shared, &mut st);
     let saved = app.shared.scope.lock().advanced_rules().to_vec();
     let mut rules = saved.clone();
     for include in [true, false] {
@@ -341,15 +385,7 @@ fn scope_table(
     if st.picked[side].is_some_and(|p| !rows.contains(&p)) {
         st.picked[side] = None;
     }
-    ui.label(
-        RichText::new(if include {
-            "Include in scope"
-        } else {
-            "Exclude from scope"
-        })
-        .strong()
-        .size(13.0),
-    );
+    scope_table_title(ui, include);
     let mut remove = None;
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
@@ -380,27 +416,13 @@ fn scope_table(
             {
                 remove = picked;
             }
-            if ui
-                .button("Paste URL")
-                .on_hover_text("Add a rule for each URL on the clipboard")
-                .clicked()
-            {
-                st.paste = Some((include, ui.input(|i| i.time)));
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            }
-            if ui
-                .button("Load ...")
-                .on_hover_text("Add a rule for each URL in a file, one per line")
-                .clicked()
-            {
-                st.load_into = Some(include);
-            }
+            scope_import_buttons(ui, st, include);
         });
         let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
             ui.add(
                 egui::TextEdit::singleline(text)
                     .desired_width(width)
+                    .min_size(egui::vec2(width, 0.0))
                     .hint_text(hint)
                     .font(egui::TextStyle::Monospace),
             );
@@ -544,7 +566,7 @@ fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
     .id(egui::Id::unique("scope_adv_load"))
     .resizable(false)
     .show_dialog(ctx, &mut open, |ui| {
-        ui.label("A text file with one URL per line; lines starting with # are skipped.");
+        ui.label("A text file with one URL per line. Lines starting with # are skipped.");
         ui.add_enabled(
             st.loading.is_none(),
             egui::TextEdit::singleline(&mut st.load_path)
@@ -596,15 +618,23 @@ fn with_subdomains(rule: &mut net::ScopeRule, prefix: &str) {
 }
 
 /// The pattern of a rule, and its "Include subdomains" and "regex" switches.
-fn scope_pattern_row(ui: &mut Ui, rule: &mut net::ScopeRule) {
+/// The field of a `fresh` rule takes the keyboard.
+fn scope_pattern_row(ui: &mut Ui, rule: &mut net::ScopeRule, fresh: bool) {
+    const PREFIX_WIDTH: f32 = 320.0;
     let field = |ui: &mut Ui, text: &mut String| {
-        ui.add(
+        let typed = ui.add(
             egui::TextEdit::singleline(text)
-                .desired_width(150.0)
-                .hint_text("host/path")
+                .desired_width(PREFIX_WIDTH)
+                // A grid hands on the width of the last frame, which was
+                // that of "No rules" before the first rule.
+                .min_size(egui::vec2(PREFIX_WIDTH, 0.0))
+                .hint_text("https://example.com/path")
                 .font(egui::TextStyle::Monospace),
-        )
-        .changed()
+        );
+        if fresh {
+            typed.request_focus();
+        }
+        typed.changed()
     };
     // The prefix is shown, not the expression it is kept as.
     let prefix = subdomains_of(rule);
@@ -640,29 +670,45 @@ fn scope_pattern_row(ui: &mut Ui, rule: &mut net::ScopeRule) {
     }
 }
 
-fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
-    let saved = app.shared.scope.lock().rules().to_vec();
-    let fields = |ui: &mut Ui, rules: &mut Vec<net::ScopeRule>| {
-        let mut remove = None;
-        let mut menu = RowMenu::new("scope");
-        egui::Grid::new("scope_grid")
+/// One table of the simple scope: the rules with this `include`, edited in
+/// place, and the table's buttons.
+fn simple_scope_table(
+    ui: &mut Ui,
+    rules: &mut Vec<net::ScopeRule>,
+    st: &mut ScopeTablesUi,
+    include: bool,
+) {
+    let rows: Vec<usize> = (0..rules.len())
+        .filter(|&i| rules[i].include == include)
+        .collect();
+    scope_table_title(ui, include);
+    let fresh = st.fresh.take_if(|i| rows.contains(i));
+    let mut remove = None;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(90.0);
+            if ui.button("Add").clicked() {
+                let mut rule = net::ScopeRule::include("", false);
+                rule.include = include;
+                rules.push(rule);
+                st.fresh = Some(rules.len() - 1);
+            }
+            scope_import_buttons(ui, st, include);
+        });
+        let mut menu = RowMenu::new(("scope", include));
+        egui::Grid::new(("scope_grid", include))
             .striped(crate::ui_prefs::striped())
-            .num_columns(6)
+            .num_columns(5)
             .show(ui, |ui| {
-                for (i, rule) in rules.iter_mut().enumerate() {
+                for head in ["Enabled", "Prefix", "", "", ""] {
+                    ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
+                }
+                ui.end_row();
+                for &i in &rows {
+                    let rule = &mut rules[i];
                     ui.checkbox(&mut rule.enabled, "");
-                    let mode = if rule.include { "include" } else { "exclude" };
-                    if ui
-                        .selectable_label(
-                            false,
-                            RichText::new(mode).size(12.0).color(theme::ink_faint()),
-                        )
-                        .clicked()
-                    {
-                        rule.include = !rule.include;
-                    }
-                    scope_pattern_row(ui, rule);
-                    if ui.button("x").clicked() {
+                    scope_pattern_row(ui, rule, fresh == Some(i));
+                    if ui.button("x").on_hover_text("Remove").clicked() {
                         remove = Some(i);
                     }
                     menu.row(ui, i, || {
@@ -670,33 +716,57 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
                     });
                     ui.end_row();
                 }
+                if rows.is_empty() {
+                    ui.label("");
+                    ui.label(
+                        RichText::new("No rules")
+                            .size(12.0)
+                            .color(theme::ink_faint()),
+                    );
+                    ui.end_row();
+                }
             });
-        if let Some(i) = remove {
-            rules.remove(i);
-        }
         if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
             chosen.apply(rules, |r| r.enabled = !r.enabled);
         }
-        // A blank rule selects nothing and an invalid regex never matches: say
-        // so, or the rule silently does nothing.
-        for (i, rule) in rules.iter().enumerate() {
-            if !rule.enabled {
-                continue;
-            }
-            let blank = |text: &str| text.trim().is_empty();
-            if blank(&rule.pattern) || subdomains_of(rule).is_some_and(|p| blank(&p)) {
-                hint(ui, &format!("Rule {}: empty pattern, ignored.", i + 1));
-            } else if rule.is_regex
-                && let Err(e) = regex::Regex::new(&rule.pattern)
-            {
-                ui.colored_label(
-                    theme::accent(),
-                    format!("Rule {}: invalid regex, never matches ({e})", i + 1),
-                );
-            }
+    });
+    if let Some(i) = remove {
+        rules.remove(i);
+    }
+    // A blank rule selects nothing and an invalid regex never matches: say
+    // so, or the rule silently does nothing.
+    let side = if include { "Include" } else { "Exclude" };
+    let shown = rules.iter().filter(|r| r.include == include);
+    for (i, rule) in shown.enumerate().filter(|(_, r)| r.enabled) {
+        let blank = |text: &str| text.trim().is_empty();
+        if blank(&rule.pattern) || subdomains_of(rule).is_some_and(|p| blank(&p)) {
+            hint(
+                ui,
+                &format!("{side} rule {}: empty prefix, ignored.", i + 1),
+            );
+        } else if rule.is_regex
+            && let Err(e) = regex::Regex::new(&rule.pattern)
+        {
+            ui.colored_label(
+                theme::accent(),
+                format!("{side} rule {}: invalid regex, never matches ({e})", i + 1),
+            );
         }
-        if ui.button("+ scope rule").clicked() {
-            rules.push(net::ScopeRule::include("", false));
+    }
+}
+
+/// Burp's scope without the advanced control: "Include in scope" and
+/// "Exclude from scope", each a list of URL prefixes with Add, Paste URL
+/// and Load.
+fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
+    let state_id = egui::Id::unique("scope_simple_tables");
+    let mut st: ScopeTablesUi = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    scope_imports(ui, &app.shared, &mut st);
+    let saved = app.shared.scope.lock().rules().to_vec();
+    let fields = |ui: &mut Ui, rules: &mut Vec<net::ScopeRule>| {
+        for include in [true, false] {
+            simple_scope_table(ui, rules, &mut st, include);
+            ui.add_space(8.0);
         }
     };
     let (shared, from) = (app.shared.clone(), saved.clone());
@@ -711,6 +781,8 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
         drop(scope);
         webprobe_core::ext_host::scope_changed(&shared);
     });
+    scope_load_window(ui.ctx(), &mut st);
+    ui.data_mut(|d| d.insert_temp(state_id, st));
     hint(
         ui,
         "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins. http://host is that host on every port, http://host:3000 only on that one, and http://host/ only on the default port. An exclude rule without a port holds on every port.",
@@ -4759,6 +4831,7 @@ mod scope_table_tests {
     #[test]
     fn loading_a_url_file_adds_one_rule_per_url_and_exclude_wins() {
         let shared = net::Shared::in_memory();
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
         let path = fresh_file(
             "load",
             "\u{feff}https://app.test/api\n# engagement scope\n\nhttp://10.0.0.5:8080/\nhttps://cdn.test\nnot a url\n".as_bytes(),
@@ -4818,6 +4891,86 @@ mod scope_table_tests {
         assert_eq!(shared.scope.lock().advanced_rules(), [off]);
         let out = super::import_url_list(&shared, "https://a.test/x\n", false, "clipboard");
         assert_eq!(out.added, 1, "the exclude rule is a different rule");
+    }
+
+    /// The Scope page without the advanced control: an include and an
+    /// exclude list, each with Add and Paste URL of its own.
+    #[test]
+    fn the_simple_scope_has_burps_two_lists() {
+        use eframe::egui;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| super::scope_editor(app, ui));
+            let texts: Vec<(String, egui::Pos2)> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.text().to_string(),
+                        t.visual_bounding_rect().center(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            texts
+        };
+        // Click the first (include) or second (exclude) button of a name.
+        let click = |app: &mut crate::App, name: &str, nth: usize| {
+            frame(app, vec![]);
+            let texts = frame(app, vec![]);
+            let named = texts.iter().filter(|(t, _)| t == name);
+            let pos = named.map(|(_, p)| *p).nth(nth).expect("the button shows");
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                frame(app, vec![button]);
+            }
+        };
+        let rules = |app: &crate::App| -> Vec<(bool, String)> {
+            let scope = app.shared.scope.lock();
+            let of = |r: &net::ScopeRule| (r.include, r.pattern.clone());
+            scope.rules().iter().map(of).collect()
+        };
+        click(&mut app, "Paste URL", 1);
+        let list = "https://a.test/logout?x=1\nb.test".to_string();
+        frame(&mut app, vec![egui::Event::Paste(list)]);
+        let excluded = [
+            (false, "https://a.test/logout".to_string()),
+            (false, "b.test".to_string()),
+        ];
+        assert_eq!(rules(&app), excluded);
+        // Add: the new row has the keyboard, so typing goes into it.
+        click(&mut app, "Add", 0);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("https://a.test/".into())]);
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![enter(true)]);
+        frame(&mut app, vec![enter(false)]);
+        frame(&mut app, vec![]);
+        assert_eq!(rules(&app)[2], (true, "https://a.test/".to_string()));
+        let scope = app.shared.scope.lock();
+        assert!(scope.in_scope("https://a.test/x") && !scope.in_scope("https://a.test/logout"));
     }
 
     /// #953 review: Edit writes only onto the rule it opened with.
