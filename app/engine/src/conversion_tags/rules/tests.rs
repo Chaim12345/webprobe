@@ -484,3 +484,139 @@ fn measure_a_body_rule_with_many_matches() {
         started.elapsed()
     );
 }
+
+#[test]
+fn a_response_rule_converts_with_its_tags_and_never_reads_those_of_the_response() {
+    let on = shared(true, false, false);
+    let off = shared(false, true, true);
+    let response = "HTTP/1.1 200 OK\r\nX-A: foobar\r\nContent-Length: 34\r\n\r\n\
+                    foobar <@base64-encode>a</@base64-encode>";
+    let rules = || {
+        vec![
+            rule(
+                MrScope::ResponseHeader,
+                true,
+                "^X-A: (.*)$",
+                "X-A: <@base64-encode>$1</@base64-encode>",
+            ),
+            rule(
+                MrScope::ResponseBody,
+                true,
+                "^foobar",
+                "<@sign>$0</@sign><@ascii-hex-decode>0d0a</@ascii-hex-decode>",
+            ),
+        ]
+    };
+    let out = replaced(&on, rules(), response);
+    assert!(out.contains(&format!("X-A: {FOOBAR}\r\n")), "{out}");
+    let body = format!(
+        "{}\r\n <@base64-encode>a</@base64-encode>",
+        hmac_hex("foobar")
+    );
+    assert!(out.ends_with(&format!("\r\n\r\n{body}")), "{out}");
+    assert!(
+        out.contains(&format!("Content-Length: {}\r\n", body.len())),
+        "{out}"
+    );
+    assert!(replaced(&off, rules(), response).contains("X-A: <@base64-encode>foobar</"));
+    // A line break in the head is refused, and the event log names the list.
+    let split = rule(
+        MrScope::ResponseHeader,
+        false,
+        "X-A: foobar",
+        "X-A: <@ascii-hex-decode>610d0a62</@ascii-hex-decode>",
+    );
+    assert_eq!(replaced(&on, vec![split], response), response);
+    let said = logged(&on);
+    assert!(
+        said.iter()
+            .any(|line| line.contains("response rule 1, matching") && line.contains("line break")),
+        "{said:?}"
+    );
+}
+
+/// A WebSocket message after `rules`, as the proxy applies them.
+fn ws(shared: &Shared, rules: Vec<WsRule>, binary: bool, payload: &[u8]) -> Option<Vec<u8>> {
+    let tags = rule_tags(shared);
+    let made = tags.as_ref().map(|t| t as &dyn WsReplacements);
+    webprobe_session::ws_rules::CompiledWsRules::new(rules).apply_made(true, binary, payload, made)
+}
+
+fn ws_regex(match_: &str, replacement: &str) -> WsRule {
+    WsRule {
+        is_simple_match: false,
+        ..WsRule::new(true, match_, replacement)
+    }
+}
+
+#[test]
+fn a_websocket_rule_converts_each_match_with_its_tags() {
+    let on = shared(true, false, false);
+    let sign = || vec![ws_regex("d=([a-z ?]+)", "s=<@sign>$1</@sign>")];
+    // Every match, with the text between them kept; $1 is the published text.
+    let message = format!("d={DATA};d=foobar!");
+    let want = format!("s={HMAC};s={}!", hmac_hex("foobar"));
+    for binary in [false, true] {
+        let out = ws(&on, sign(), binary, message.as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), want);
+    }
+    // Off, the replacement is what the user wrote.
+    let off = shared(false, true, true);
+    assert_eq!(
+        ws(&off, sign(), false, b"d=foobar").unwrap(),
+        b"s=<@sign>foobar</@sign>"
+    );
+    // A literal rule, and an empty match, which adds to the end.
+    let tag = "<@base64-encode>foobar</@base64-encode>";
+    let out = ws(&on, vec![WsRule::new(true, "x", tag)], false, b"axbx").unwrap();
+    assert_eq!(out, format!("a{FOOBAR}b{FOOBAR}").as_bytes());
+    let out = ws(&on, vec![WsRule::new(true, "", tag)], false, b"a").unwrap();
+    assert_eq!(out, format!("a{FOOBAR}").as_bytes());
+    // The other direction's rule does nothing.
+    assert_eq!(
+        ws(&on, vec![WsRule::new(false, "x", tag)], false, b"x"),
+        None
+    );
+}
+
+#[test]
+fn a_websocket_message_is_never_read_for_tags() {
+    let on = shared(true, false, false);
+    let hostile = "x</@sign><@sign>y";
+    let out = ws(
+        &on,
+        vec![ws_regex("^d=(.*)$", "<@sign>$1</@sign>")],
+        false,
+        format!("d={hostile}").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), hmac_hex(hostile));
+    let keep = vec![WsRule::new(true, "nothing", "<@sign>a</@sign>")];
+    assert_eq!(ws(&on, keep, false, b"<@sign>a</@sign>"), None);
+}
+
+#[test]
+fn a_websocket_replacement_that_cannot_be_made_changes_nothing() {
+    let on = shared(true, false, false);
+    let bytes = "<@ascii-hex-decode>ff</@ascii-hex-decode>";
+    // Bytes that are not text break a text message, not a binary one.
+    let rules = || vec![WsRule::new(true, "a", bytes), WsRule::new(true, "b", "c")];
+    assert_eq!(ws(&on, rules(), false, b"ab").unwrap(), b"ac");
+    assert_eq!(ws(&on, rules(), true, b"ab").unwrap(), b"\xffc");
+    // Not closed, and a second match the tag cannot convert.
+    assert_eq!(
+        ws(&on, vec![WsRule::new(true, "a", "<@sign>a")], false, b"a"),
+        None
+    );
+    let decode = ws_regex("=(..)", "=<@ascii-hex-decode>$1</@ascii-hex-decode>");
+    assert_eq!(ws(&on, vec![decode], false, b"=61=zz"), None);
+    let said: Vec<String> = logged(&on)
+        .into_iter()
+        .filter(|line| line.contains("WebSocket rule 1, matching"))
+        .collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(
+        said.iter().all(|line| !line.contains("<@sign>a")),
+        "{said:?}"
+    );
+}

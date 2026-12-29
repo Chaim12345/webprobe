@@ -3,6 +3,8 @@
 //! pure function of its arguments and the text. None reads a file, the clock
 //! or the network, so a result depends only on what is written.
 
+use std::io::Read;
+
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt};
 use aes_gcm::aes::{Aes128, Aes192, Aes256};
@@ -223,6 +225,125 @@ pub const BUILT_IN: &[BuiltIn] = &[
         about: "the number of bytes of the text",
         run: |_, t| Ok(t.len().to_string().into_bytes()),
     },
+    BuiltIn {
+        name: "reverse",
+        label: "Reverse",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "the characters in reverse order",
+        run: |_, t| Ok(text_of(t)?.chars().rev().collect::<String>().into_bytes()),
+    },
+    BuiltIn {
+        name: "base64url-encode",
+        label: "Base64url encode",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "Base64 with - and _, without padding, as in a JSON Web Token",
+        run: |_, t| {
+            Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(t)
+                .into_bytes())
+        },
+    },
+    BuiltIn {
+        name: "base64url-decode",
+        label: "Base64url decode",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "the bytes of Base64 in either alphabet, padded or not",
+        run: |_, t| base64_any(t).ok_or_else(|| "the text is not Base64".into()),
+    },
+    BuiltIn {
+        name: "base32-encode",
+        label: "Base32 encode",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "Base32 with padding (RFC 4648)",
+        run: |_, t| Ok(base32_encode(t)),
+    },
+    BuiltIn {
+        name: "base32-decode",
+        label: "Base32 decode",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "the bytes of Base32, in any letter case, padded or not",
+        run: |_, t| base32_decode(t).ok_or_else(|| "the text is not Base32".into()),
+    },
+    BuiltIn {
+        name: "url-encode-component",
+        label: "URL encode special characters",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "URL encoding of all but letters, digits and - . _ ~",
+        run: |_, t| Ok(url_encode_component(t)),
+    },
+    BuiltIn {
+        name: "json-escape",
+        label: "JSON escape",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "the text as it stands between the quotes of a JSON string",
+        run: json_escape,
+    },
+    BuiltIn {
+        name: "json-unescape",
+        label: "JSON unescape",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "the text of a JSON string's contents, \\uXXXX included",
+        run: json_unescape,
+    },
+    BuiltIn {
+        name: "unicode-escape",
+        label: "Unicode escape",
+        params: &[],
+        min: 0,
+        max: 0,
+        example: "",
+        about: "every character as \\uXXXX, as JSON and JavaScript read it",
+        run: |_, t| {
+            let units = text_of(t)?.encode_utf16();
+            Ok(units
+                .flat_map(|u| format!("\\u{u:04x}").into_bytes())
+                .collect())
+        },
+    },
+    BuiltIn {
+        name: "deflate",
+        label: "Deflate",
+        params: &["Format: raw or zlib"],
+        min: 0,
+        max: 1,
+        example: "raw",
+        about: "the text compressed, as in a SAML redirect; gives bytes",
+        run: deflate,
+    },
+    BuiltIn {
+        name: "inflate",
+        label: "Inflate",
+        params: &["Format: raw or zlib"],
+        min: 0,
+        max: 1,
+        example: "raw",
+        about: "deflated bytes uncompressed",
+        run: inflate,
+    },
 ];
 
 /// The operation of this name, in any letter case.
@@ -255,6 +376,137 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+fn text_of(bytes: &[u8]) -> Result<&str, DecodeError> {
+    std::str::from_utf8(bytes).map_err(|_| "the bytes are not text (UTF-8)".into())
+}
+
+/// Base64 of either alphabet, padded or not, with spaces anywhere.
+fn base64_any(text: &[u8]) -> Option<Vec<u8>> {
+    let text: Vec<u8> = text
+        .iter()
+        .filter(|b| **b != b'=' && !b.is_ascii_whitespace())
+        .map(|b| match b {
+            b'-' => b'+',
+            b'_' => b'/',
+            other => *other,
+        })
+        .collect();
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(text)
+        .ok()
+}
+
+const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn base32_encode(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(5) * 8);
+    for group in bytes.chunks(5) {
+        let mut block = [0u8; 8];
+        block[3..3 + group.len()].copy_from_slice(group);
+        let bits = u64::from_be_bytes(block);
+        let digits = (group.len() * 8).div_ceil(5);
+        for i in 0..8 {
+            out.push(if i < digits {
+                BASE32[(bits >> (35 - 5 * i)) as usize & 31]
+            } else {
+                b'='
+            });
+        }
+    }
+    out
+}
+
+fn base32_decode(text: &[u8]) -> Option<Vec<u8>> {
+    let kept: Vec<u8> = text
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let end = kept.iter().rposition(|b| *b != b'=').map_or(0, |i| i + 1);
+    let mut out = Vec::with_capacity(end * 5 / 8);
+    for group in kept[..end].chunks(8) {
+        // 1, 3 and 6 digits end inside a byte: no encoder gives them.
+        if matches!(group.len(), 1 | 3 | 6) {
+            return None;
+        }
+        let mut bits = 0u64;
+        for digit in group {
+            let digit = digit.to_ascii_uppercase();
+            let value = BASE32.iter().position(|b| *b == digit)?;
+            bits = bits << 5 | value as u64;
+        }
+        bits <<= 5 * (8 - group.len());
+        out.extend_from_slice(&bits.to_be_bytes()[3..3 + group.len() * 5 / 8]);
+    }
+    Some(out)
+}
+
+fn url_encode_component(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for b in text {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(b) {
+            out.push(*b);
+        } else {
+            out.extend_from_slice(format!("%{b:02X}").as_bytes());
+        }
+    }
+    out
+}
+
+fn json_escape(_: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    let quoted = serde_json::Value::from(text_of(text)?).to_string();
+    Ok(quoted.as_bytes()[1..quoted.len() - 1].to_vec())
+}
+
+fn json_unescape(_: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    serde_json::from_str::<String>(&format!("\"{}\"", text_of(text)?))
+        .map(String::into_bytes)
+        .map_err(|_| "the text is not what stands between the quotes of a JSON string".into())
+}
+
+/// Whether the format argument of `deflate` and `inflate` is zlib's.
+fn is_zlib(args: &[&[u8]]) -> Result<bool, DecodeError> {
+    match args.first().map(|a| word(a)).as_deref() {
+        None | Some("" | "raw") => Ok(false),
+        Some("zlib") => Ok(true),
+        Some(other) => Err(refused!("the format is raw or zlib, not {other:?}")),
+    }
+}
+
+fn deflate(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    let level = flate2::Compression::default();
+    let mut out = Vec::new();
+    if is_zlib(args)? {
+        flate2::read::ZlibEncoder::new(text, level).read_to_end(&mut out)
+    } else {
+        flate2::read::DeflateEncoder::new(text, level).read_to_end(&mut out)
+    }
+    .map_err(|e| refused!("the text could not be compressed: {e}"))?;
+    Ok(out)
+}
+
+fn inflate(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    let mut out = Vec::new();
+    let limit = MAX_OUTPUT as u64 + 1;
+    if is_zlib(args)? {
+        flate2::read::ZlibDecoder::new(text)
+            .take(limit)
+            .read_to_end(&mut out)
+    } else {
+        flate2::read::DeflateDecoder::new(text)
+            .take(limit)
+            .read_to_end(&mut out)
+    }
+    .map_err(|_| DecodeError::from("the bytes are not deflated data of this format"))?;
+    if out.len() > MAX_OUTPUT {
+        return Err(refused!(
+            "the result would be over the {} MiB limit",
+            MAX_OUTPUT >> 20
+        ));
+    }
+    Ok(out)
+}
+
 /// The bytes of a key, an initialization vector or the like. As written,
 /// they are the text's own bytes; `hex:` and `base64:` (either alphabet,
 /// padding or not) in front give bytes that cannot be typed, and `text:`
@@ -264,18 +516,7 @@ fn bytes_of(arg: &[u8], what: &str) -> Result<Vec<u8>, DecodeError> {
         return hex_decode(hex).ok_or_else(|| refused!("the {what} is not hex"));
     }
     if let Some(b64) = arg.strip_prefix(b"base64:") {
-        let text: Vec<u8> = b64
-            .iter()
-            .filter(|b| **b != b'=' && !b.is_ascii_whitespace())
-            .map(|b| match b {
-                b'-' => b'+',
-                b'_' => b'/',
-                other => *other,
-            })
-            .collect();
-        return base64::engine::general_purpose::STANDARD_NO_PAD
-            .decode(text)
-            .map_err(|_| refused!("the {what} is not base64"));
+        return base64_any(b64).ok_or_else(|| refused!("the {what} is not base64"));
     }
     Ok(arg.strip_prefix(b"text:").unwrap_or(arg).to_vec())
 }

@@ -2308,7 +2308,8 @@ pub(super) fn deliver<S: ProxyIo>(
             // when rules, hooks or interception change what the client gets.
             let upstream = resp;
             let mut resp = if mr_on {
-                resp_rules.apply_in(
+                let tags = super::rule_text().and_then(|tags| tags.replacements(shared));
+                resp_rules.apply_made(
                     &upstream,
                     &webprobe_analysis::rules::MessageContext {
                         host: &host,
@@ -2316,6 +2317,7 @@ pub(super) fn deliver<S: ProxyIo>(
                         secure: use_tls,
                         request: Some(&req_out),
                     },
+                    tags.as_deref(),
                 )
             } else {
                 upstream.clone()

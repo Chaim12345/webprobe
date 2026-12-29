@@ -422,10 +422,7 @@ impl RuleDialog {
                 request: (!self.request_side).then_some(request.as_bytes()),
             };
             crate::rules::CompiledMrRules::new(vec![rule]).apply_in(wire.as_bytes(), &ctx)
-        } else if let Some(tags) = session
-            .filter(|_| self.request_side)
-            .and_then(webprobe_core::conversion_tags::rule_tags)
-        {
+        } else if let Some(tags) = session.and_then(webprobe_core::conversion_tags::rule_tags) {
             let tags = tags.for_a_try();
             let ctx = crate::rules::MessageContext {
                 host: "example.com",
