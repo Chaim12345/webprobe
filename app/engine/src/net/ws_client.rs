@@ -69,6 +69,11 @@ fn ask(
     timeouts: TaskOverrides,
 ) -> Result<(WsClientConn, Vec<u8>), NoAnswer> {
     let other = |why: String| std::io::Error::other(why);
+    // "Drop all out-of-scope requests" (#831), before anything connects.
+    if let Some(why) = super::out_of_scope_drop(shared, tls, host, port, handshake) {
+        shared.log(&why);
+        return Err(other(why).into());
+    }
     let config = shared.upstream_for(host);
     let read_timeout = webprobe_support::dns::socket_timeout(read_timeout_ms_for(timeouts));
     let mut conn = if tls {
@@ -208,6 +213,32 @@ mod tests {
             false,
             b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
         )
+    }
+
+    /// #831 for the connections WebProbe opens itself: with the drop rule on
+    /// and nothing in scope, the server sees no connection.
+    #[test]
+    fn an_out_of_scope_websocket_is_not_opened() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared = Shared::in_memory();
+        set_out_of_scope_requests(
+            &shared,
+            OutOfScopeRequests {
+                drop_all: true,
+                ..Default::default()
+            },
+        );
+        let handshake = b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n\r\n";
+        let ExtWsOpen::Failed(why) = ext_ws_connect(&shared, "127.0.0.1", port, false, handshake)
+        else {
+            panic!("an out-of-scope WebSocket is not opened");
+        };
+        assert!(why.contains("out-of-scope"), "{why}");
+        let why = ws_client_connect(&shared, "127.0.0.1", port, false, handshake).unwrap_err();
+        assert!(why.contains("out-of-scope"), "{why}");
+        assert!(listener.accept().is_err(), "nothing connected");
     }
 
     #[test]

@@ -544,3 +544,42 @@ fn timed_out_partial_response_poisons_socket_and_next_item_cannot_write_or_recon
     assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
     server.join().unwrap();
 }
+
+/// #831: with the drop rule on and nothing in scope, no way of sending a
+/// group opens a connection, and every tab says why.
+#[test]
+fn an_out_of_scope_group_is_not_sent() {
+    let shared = Shared::in_memory();
+    crate::net::set_out_of_scope_requests(
+        &shared,
+        crate::net::OutOfScopeRequests {
+            drop_all: true,
+            ..Default::default()
+        },
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let cancel = AtomicBool::new(false);
+    for http2 in [false, true] {
+        let mut item = request(port);
+        item.host = "127.0.0.1".into();
+        item.https = http2;
+        item.http2 = http2;
+        let items = [item.clone(), item];
+        let got = Mutex::new(Vec::new());
+        let end = run_sequence(&shared, &items, true, &cancel, |_, r| got.lock().push(r));
+        assert_eq!(end, SequenceEnd::Completed);
+        run_sequence(&shared, &items, false, &cancel, |_, r| got.lock().push(r));
+        run_parallel(&shared, &items, &cancel, |_, r| got.lock().push(r));
+        let got = got.lock();
+        assert_eq!(got.len(), 6);
+        for result in got.iter() {
+            assert!(result.response.is_none());
+            let why = result.error.as_deref().unwrap_or_default();
+            assert!(why.contains("out-of-scope"), "http2 {http2}: {why}");
+        }
+    }
+    assert!(listener.accept().is_err(), "nothing connected");
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 0);
+}
