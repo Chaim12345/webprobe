@@ -7,7 +7,7 @@ Proxy > DOM Invader helps to find DOM-based flaws by hand in the browser WebProb
 1. Put the site into the target scope. Only pages in scope are watched; with an empty scope nothing is.
 2. Tick "DOM Invader" and press "Open browser". A browser that was opened while DOM Invader was off has to be closed first: the connection is made when the browser starts.
 3. Copy the canary and put it where the page may read it: a form field, a part of the address, a cookie.
-4. The tab lists, for each page, the sources that hold the canary and the sinks it reached. A sink shows the value around the canary and the call stack, without the frames of WebProbe's own script. "Send to" makes a GET request for the document's address in Repeater, Intruder or Organizer.
+4. The tab lists, for each page, the sources that hold the canary and the sinks it reached. A sink shows the value around the canary and the call stack, without the frames of WebProbe's own script. "Send to" puts the request the browser sent for the document, with its cookies, into Repeater, Intruder or Organizer; when the history no longer has it, a plain GET for the address.
 
 The canary can be changed or made anew; pages loaded after the change follow the new one. The switch and the canary are user settings.
 
