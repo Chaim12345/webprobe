@@ -3993,6 +3993,76 @@ mod tests {
         assert!(!log.iter().any(|l| l.contains("Not heard")), "{log:#?}");
     }
 
+    /// #633: the old API's message editor tabs follow the message shown, for
+    /// requests and for responses, a change made in one comes back, and a
+    /// removed factory's tabs go. A context menu carries the selected issues.
+    #[test]
+    fn legacy_message_editor_tabs_follow_the_message() {
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyEditorsExtension", &legacy)
+            .expect("editors extension compiles");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("editors extension loads");
+        eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors) == (1, 1))
+        });
+        let message = |path: &str| MenuMessage {
+            request: format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
+        };
+        let enabled = |path: &str| -> Vec<String> {
+            let tabs = sc.open_in_editors(&message(path), "Repeater", None);
+            let on = tabs.into_iter().filter(|t| t.enabled);
+            on.map(|t| t.title).collect()
+        };
+        assert_eq!(
+            enabled("/old/edit"),
+            ["Editor: Old tab", "Editor: Old tab (response)"],
+            "{:#?}",
+            sc.errors()
+        );
+        let edit = eventually(|| sc.edited_request(false));
+        assert!(edit.starts_with(b"GET /old/done HTTP/1.1\r\n"), "{edit:?}");
+        assert!(enabled("/new").is_empty());
+        let mut ctx = MenuContext {
+            tool: "Target".into(),
+            invocation: "SCANNER_RESULTS".into(),
+            messages: vec![message("/old")],
+            ..Default::default()
+        };
+        let label = |ctx: &MenuContext| sc.menu_items(ctx)[0].label.clone();
+        assert_eq!(label(&ctx), "No issue");
+        ctx.issues = vec![
+            serde_json::json!({"id": 5, "name": "Picked", "detail": "d", "remediation": "", "baseUrl": "http://h/s",
+                "severity": "HIGH", "confidence": "CERTAIN", "type": 1}),
+        ];
+        assert_eq!(label(&ctx), "1 Picked");
+        let item = sc.menu_items(&ctx)[0].id.clone();
+        assert!(sc.invoke_menu_item(&item).ok);
+        eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors, u.made_editors) == (0, 0, 0))
+        });
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] tab: true true GET /old/edit HTTP/1.1 | GET /old/edit HTTP/1.1 | HTTP/1.1 200 OK | qa.test",
+            "[out] tab: false false HTTP/1.1 200 OK | GET /old/edit HTTP/1.1 | HTTP/1.1 200 OK | qa.test",
+            "[out] editor: false 2 2 true",
+            "[out] emptied: 0",
+            "[out] decoded: 100% A%zz%4 2",
+            "[out] types: text HTML",
+            "[out] editors done",
+        ] {
+            assert!(log.iter().any(|l| l == want), "{want:?} not in {log:#?}");
+        }
+    }
+
     /// #657: HttpRequest.withDefaultHeaders adds Burp's default headers after
     /// the request's own, ending with Connection: close.
     #[test]
