@@ -132,6 +132,10 @@ An item may start early when all of this holds; every other one waits for the en
 - [ ] **Step 2:** Turn it on by default when the first active finding comes at least 30 s sooner **and** no kind of issue is lost. If one is lost, find out why before anything else. If the gain is smaller, the setting stays off and Tasks 1 to 3 stay.
 - [ ] **Step 3:** Write the numbers into this file and the release note.
 
+## Notes from the work
+
+- Task 3 is done in two parts. What planning has seen (`Planned`: copies, GraphQL addresses, folders) now lasts over the batches of a scan, and the queue takes items while it is in use. That helps links found late already. The new loop (`AuditRun`) follows when Task 2 has been measured.
+
 ## Not in this plan
 
 - Items of a signed-in crawl during that crawl. An attack can end the session, change what the crawl is shown or use up a step of it. It needs a second session of the same user, which not every site allows.

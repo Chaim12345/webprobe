@@ -2423,13 +2423,17 @@ pub(super) const COPIES_ATTACKED: usize = 3;
 /// without parameters or a body, answered byte for byte like
 /// [`COPIES_ATTACKED`] before it, gets the passive checks only. So does a
 /// GraphQL operation that takes no values: what is left of it to attack is the
-/// server, the same for all its operations.
-fn audit_order(items: Vec<HistEntry>) -> Vec<(HistEntry, bool)> {
-    let mut servers: std::collections::HashSet<String> = (items.iter())
-        .filter(|e| graphql_takes_values(e) == Some(true))
-        .map(address)
-        .collect();
-    let mut copies: std::collections::HashMap<Vec<u8>, usize> = Default::default();
+/// server, the same for all its operations. `seen` has what the batches before
+/// this one brought.
+fn audit_order(items: Vec<HistEntry>, seen: &mut Planned) -> Vec<(HistEntry, bool)> {
+    let Planned {
+        copies, servers, ..
+    } = seen;
+    servers.extend(
+        (items.iter())
+            .filter(|e| graphql_takes_values(e) == Some(true))
+            .map(address),
+    );
     let mut planned: Vec<(bool, HistEntry, bool)> = items
         .into_iter()
         .map(|e| {
@@ -2457,9 +2461,21 @@ fn audit_order(items: Vec<HistEntry>) -> Vec<(HistEntry, bool)> {
     planned.into_iter().map(|(_, e, a)| (e, a)).collect()
 }
 
+/// What the planning of one run's batches has seen, so that a page that comes
+/// in a later one counts with its copies in the earlier.
+#[derive(Default)]
+struct Planned {
+    /// Pages by their body, and how many there were of each.
+    copies: std::collections::HashMap<Vec<u8>, usize>,
+    /// GraphQL addresses that have an operation to attack.
+    servers: std::collections::HashSet<String>,
+    folders: super::folder_copies::Seen,
+}
+
 /// What the audits of one run share.
 #[derive(Default)]
 struct AuditState {
+    planned: Planned,
     /// None until the first of them.
     watch: Option<SessionWatch>,
     health: TargetHealth,
@@ -2506,9 +2522,11 @@ fn audit_items(
         .collect();
     // Requests given whole are all attacked, in the order given.
     let audited: Vec<(HistEntry, bool)> = if listed {
-        let mut planned = audit_order(audited);
+        let mut planned = audit_order(audited, &mut state.planned);
         // #2257: one page under many folders, when the server says so.
-        super::folder_copies::skip(&mut planned, &crate::discovery::random_name(), |e, raw| {
+        let folders = &mut state.planned.folders;
+        let made_up = crate::discovery::random_name();
+        super::folder_copies::skip(&mut planned, folders, &made_up, |e, raw| {
             let stopped = shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared);
             (!stopped).then(|| crate::crawl_login::fetch(shared, e, raw))?
         });
@@ -3604,7 +3622,9 @@ mod audit_order_tests {
             e
         };
         let attacked = |items: Vec<HistEntry>| -> Vec<bool> {
-            audit_order(items).into_iter().map(|(_, a)| a).collect()
+            (audit_order(items, &mut Planned::default()).into_iter())
+                .map(|(_, a)| a)
+                .collect()
         };
         let health = r#"{"query":"{health}"}"#;
         let version = r#"{"query":"{version}","variables":{}}"#;
@@ -3643,7 +3663,7 @@ mod audit_order_tests {
                 .map(|p| item("GET", p, "[]")),
         );
         items.push(item("POST", "/login", &shell));
-        let planned: Vec<(String, bool)> = audit_order(items)
+        let planned: Vec<(String, bool)> = audit_order(items, &mut Planned::default())
             .into_iter()
             .map(|(e, attacked)| (e.path, attacked))
             .collect();
@@ -3661,5 +3681,20 @@ mod audit_order_tests {
             ("/w", true),
         ];
         assert_eq!(planned, want.map(|(p, a)| (p.to_string(), a)));
+    }
+
+    #[test]
+    fn copies_are_counted_across_batches() {
+        let shell = "<app-root></app-root>".repeat(20);
+        let mut seen = Planned::default();
+        let mut attacked = |paths: &[&str]| -> Vec<bool> {
+            let items = paths.iter().map(|p| item("GET", p, &shell)).collect();
+            (audit_order(items, &mut seen).into_iter())
+                .map(|(_, a)| a)
+                .collect()
+        };
+        assert_eq!(attacked(&["/a", "/b"]), [true, true]);
+        assert_eq!(attacked(&["/c", "/d"]), [true, false]);
+        assert_eq!(attacked(&["/e"]), [false]);
     }
 }
