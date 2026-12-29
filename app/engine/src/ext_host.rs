@@ -9143,9 +9143,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// #880: an intercepted message's listenerInterface is the name of the
-    /// proxy listener processing it ("ip:port", the Proxy Listeners UI
-    /// format), carried to the extension on the exchange's annotations.
+    /// #633: the scan's own payloads at a provider's points, and the marked
+    /// parts of an issue there and back.
     #[test]
     fn stage9_insertion_points_and_issue_markers() {
         let Some(dir) = stage_extension("InsertionPointsExtension") else {
@@ -9203,6 +9202,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #880: an intercepted message's listenerInterface is the name of the
+    /// proxy listener processing it ("ip:port", the Proxy Listeners UI
+    /// format), carried to the extension on the exchange's annotations.
     #[test]
     fn stage8_listener_interface_reports_the_listener_name() {
         let Some(dir) = stage_extension("ProxyListenerExtension") else {
