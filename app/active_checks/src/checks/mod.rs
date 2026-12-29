@@ -44,6 +44,7 @@ mod graphql;
 mod graphql_extra_checks;
 mod grpc_checks;
 mod idor_checks;
+mod js_expression;
 mod json_markup_xss;
 mod jsonp_checks;
 mod jwt_extra_checks;

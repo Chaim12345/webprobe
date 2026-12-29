@@ -468,3 +468,29 @@ fn an_error_page_in_the_answer_to_a_probe_is_reported_once_per_page() {
     let names: Vec<&str> = issues.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["Java stack trace disclosed in response"]);
 }
+
+/// `/track/X`: the orders for which `this.id == 'X'` holds, evaluated as
+/// JavaScript, or those that hold a word of X.
+fn orders(evaluates: bool) -> u16 {
+    serve(move |req| {
+        let path = req.split(' ').nth(1).unwrap_or("/");
+        let value = util::url_decode(path.rsplit('/').next().unwrap_or(""));
+        let own = value.split('\'').next().unwrap_or("");
+        let found = match &value[own.len()..] {
+            _ if !evaluates => value.matches(char::is_numeric).count(),
+            "" | "'||[0]=='" | "'||[1]=='2" => 1,
+            "'||[]=='" | "'||[1]=='1" => 3,
+            _ => return page("400 Bad Request", "Wrong Param"),
+        };
+        page("200 OK", &format!("{found} orders for {value}"))
+    })
+}
+
+const TRACK: &str = "GET /track/7 HTTP/1.1\r\nHost: HOST\r\n\r\n";
+
+#[test]
+fn an_expression_the_server_evaluates_is_reported_without_a_wait() {
+    let check = time_checks::ServerSideJsInjection;
+    assert_eq!(points_reported(&check, orders(true), TRACK).len(), 1);
+    assert!(points_reported(&check, orders(false), TRACK).is_empty());
+}
