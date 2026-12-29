@@ -10,8 +10,8 @@ Target > Authorization > **Session...** of an identity has three things more:
 - **Access is also refused when**: what a refusal looks like for this identity,
   beside the rule for the whole matrix.
 
-A fixed value is saved in the project as you typed it. If the parameter is called
-`token`, `sid`, `api_key` or the like, it is treated as a credential: it is not
+A fixed value is saved in the project as you typed it. If the parameter's name says
+that it is a secret (`token`, `sid`, `api_key`, `password` and the like), it is not
 saved, is hidden in the kept messages, and is asked for again when the project is
 opened. In a multipart body parameters are not set or removed, and the row says
 so.

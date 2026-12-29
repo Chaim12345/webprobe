@@ -173,7 +173,8 @@ session and with none, and marks which ones are not enforced.
   `a_rule_alone_says_what_is_taken`, `a_headless_proxy_tests_what_it_sees_and_saves_the_rows`,
   `live_replay_is_switched_by_its_tool_and_keeps_to_the_origins`,
   `a_csv_has_a_group_of_columns_for_each_identity_and_no_formula`.
-- **Missing:** nothing known of what its store page describes.
+- **Missing:** match and replace rules for one identity's requests with regular expressions and in
+  headers (a placeholder is a plain text in the URL and body).
 - **Not compared:** the BApp was not run on the same site.
 
 ### 7. Active Scan++: partly

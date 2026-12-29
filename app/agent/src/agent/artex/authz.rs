@@ -185,7 +185,11 @@ fn live(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             let only = Arc::new(move |url: &str| scope.in_scope_or_unscoped(url));
             follow::enable_within(ctx.shared, only).map_err(failed)?;
         }
-        Some(false) => follow::set_enabled(ctx.shared, false).map_err(failed)?,
+        Some(false) => {
+            follow::set_enabled(ctx.shared, false).map_err(failed)?;
+            // What the call that switched it on allowed ends with it.
+            follow::set_include_state_changing(ctx.shared, false);
+        }
         None => {}
     }
     if let Some(paused) = paused {

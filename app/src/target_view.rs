@@ -99,7 +99,7 @@ impl TargetView {
         items: Vec<net::HistEntry>,
     ) {
         self.sub = crate::authz_view::SUB_TAB;
-        crate::authz_view::run_items(&self.authz, shared, items);
+        crate::authz_view::run_items(shared, items);
     }
 
     /// Open the second site map window; an open one stays as it is.

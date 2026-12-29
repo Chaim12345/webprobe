@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use webprobe_support::logger::csv_field;
 
-use super::message::{REDACTED, is_credential_param};
+use super::message::{REDACTED, names_secret};
 use super::{Cell, NONE_LABEL, ProjectAuthz, Row, Verdict};
 
 /// How the matrix is written.
@@ -66,7 +66,7 @@ fn shown_url(url: &str) -> String {
         return url.to_string();
     };
     let pairs = query.split('&').map(|pair| match pair.split_once('=') {
-        Some((name, _)) if is_credential_param(name) => format!("{name}={REDACTED}"),
+        Some((name, _)) if names_secret(name) => format!("{name}={REDACTED}"),
         _ => pair.to_string(),
     });
     format!("{path}?{}", pairs.collect::<Vec<_>>().join("&"))
@@ -218,7 +218,12 @@ mod tests {
         ];
         set_identities(&shared, who.to_vec()).unwrap();
         let items = [
-            entry(site.port, "GET", "/admin?token=secret-1&x=<i>,", 1),
+            entry(
+                site.port,
+                "GET",
+                "/admin?token=secret-1&User_Password=secret-2&x=<i>,",
+                1,
+            ),
             entry(site.port, "GET", "/me", 2),
             entry(site.port, "POST", "/public", 3),
         ];
@@ -237,11 +242,14 @@ mod tests {
                 .starts_with("History item,Method,URL,Status,Length,'=1+1: verdict,'=1+1: status,")
         );
         assert!(lines[0].contains("No credential: note,Lowest with access,Note"));
-        assert!(lines[1].contains("token=[redacted]&x=<i>,\""), "{text}");
+        assert!(
+            lines[1].contains("token=[redacted]&User_Password=[redacted]&x=<i>,\""),
+            "{text}"
+        );
         assert!(lines[2].contains(",Same,200,"), "{text}");
         assert!(lines[2].contains(",Refused,401,"), "{text}");
         assert!(lines[3].contains(",Not sent,,,"), "{text}");
-        for secret in ["secret-1", "admin-session", "user-session"] {
+        for secret in ["secret-1", "secret-2", "admin-session", "user-session"] {
             assert!(!text.contains(secret), "{secret}: {text}");
         }
         let one = export(&section, Format::Csv, &|r| r.history_id == 2);
