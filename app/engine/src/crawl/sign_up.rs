@@ -184,9 +184,17 @@ fn choose(cdp: &mut Cdp, kind: &str, values: &Values<'_>) {
     }
 }
 
-/// Fill and send the form of the page shown. Whether the request that carried
-/// the password was taken.
-fn submit(cdp: &mut Cdp, origin: &str, kind: &str, values: &Values<'_>) -> Result<bool, NotMade> {
+/// What became of a form that was sent.
+enum Sent {
+    /// The request that carried the password was answered with 2xx or 3xx.
+    Taken,
+    Refused,
+    /// No such request, or no answer to it, in time.
+    Unanswered,
+}
+
+/// Fill and send the form of the page shown.
+fn submit(cdp: &mut Cdp, origin: &str, kind: &str, values: &Values<'_>) -> Result<Sent, NotMade> {
     if !yes(cdp, &script(FILL, kind, values)) {
         return Err(NotMade::NoForm);
     }
@@ -202,16 +210,41 @@ fn submit(cdp: &mut Cdp, origin: &str, kind: &str, values: &Values<'_>) -> Resul
     loop {
         cdp.settle(4000, false);
         cdp.collect_bodies(origin);
-        let answers: Vec<bool> = (cdp.seen.iter().skip(first))
+        read_sent_bodies(cdp, first);
+        let answers: Vec<u64> = (cdp.seen.iter().skip(first))
             .filter(|r| carries(r, values.password))
-            .filter_map(|r| r.resp_head.as_deref()?.split_whitespace().nth(1))
-            .map(|status| status.starts_with(['2', '3']))
+            .filter_map(|r| r.status)
             .collect();
-        if answers.contains(&true) {
-            return Ok(true);
+        if answers.iter().any(|status| (200..400).contains(status)) {
+            return Ok(Sent::Taken);
         }
-        if !answers.is_empty() || cdp.stopped() || std::time::Instant::now() >= give_up {
-            return Ok(false);
+        if !answers.is_empty() {
+            return Ok(Sent::Refused);
+        }
+        if cdp.stopped() || std::time::Instant::now() >= give_up {
+            return Ok(Sent::Unanswered);
+        }
+    }
+}
+
+/// Ask for the bodies of the requests from `first` on that the browser sent
+/// without telling what was in them.
+fn read_sent_bodies(cdp: &mut Cdp, first: usize) {
+    let without: Vec<String> = (cdp.seen.iter().skip(first))
+        .filter(|r| r.method != "GET" && r.body.is_none())
+        .map(|r| r.id.clone())
+        .collect();
+    for id in without {
+        let answer = cdp.call(
+            "Network.getRequestPostData",
+            serde_json::json!({"requestId": id}),
+        );
+        let sent = answer
+            .ok()
+            .and_then(|v| v["postData"].as_str().map(str::to_string));
+        if let Some(r) = (cdp.seen.iter_mut().skip(first)).find(|r| r.id == id && r.method != "GET")
+        {
+            r.body = sent;
         }
     }
 }
@@ -269,45 +302,63 @@ fn in_page(
     values: &Values<'_>,
 ) -> Result<Made, NotMade> {
     let form = find(cdp, scope, origin, start_url, "signup", values).ok_or(NotMade::NoForm)?;
-    if !submit(cdp, origin, "signup", values)? {
-        return Err(NotMade::Refused("the sign-up was not accepted"));
+    match submit(cdp, origin, "signup", values)? {
+        Sent::Taken => {}
+        Sent::Refused => return Err(NotMade::Refused("the sign-up was not accepted")),
+        Sent::Unanswered => return Err(NotMade::Refused("no answer to the sign-up was seen")),
     }
     // Log in with the account, where the sign-up did not do that itself.
     if find(cdp, scope, origin, start_url, "login", values).is_some() {
-        if !submit(cdp, origin, "login", values)? {
-            return Err(NotMade::Refused("the login with the new account failed"));
+        match submit(cdp, origin, "login", values)? {
+            Sent::Taken => {}
+            Sent::Refused => {
+                return Err(NotMade::Refused("the login with the new account failed"));
+            }
+            Sent::Unanswered => {
+                return Err(NotMade::Refused(
+                    "no answer to the login with the new account was seen",
+                ));
+            }
         }
     } else if !go(cdp, origin, &form) {
         return Err(NotMade::Refused("no page after the sign-up"));
     }
-    cdp.settle(1500, false);
-    cdp.collect_bodies(origin);
-    let (local, session, url): Held =
-        eval_json(cdp, STORE).ok_or(NotMade::Refused("the browser gave no storage"))?;
-    let cookies: Vec<(String, String, String)> = cdp
-        .call(
-            "Network.getCookies",
-            serde_json::json!({"urls": [format!("{origin}/")]}),
-        )
-        .ok()
-        .and_then(|v| {
-            Some(
-                v.get("cookies")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(|c| {
-                        let text = |k: &str| c.get(k).and_then(|x| x.as_str()).map(str::to_string);
-                        Some((text("name")?, text("value")?, text("path")?))
-                    })
-                    .collect(),
+    // The page puts a token away once it has read the answer.
+    let give_up = std::time::Instant::now() + ANSWER;
+    let (local, session, url, cookies) = loop {
+        cdp.settle(1500, false);
+        cdp.collect_bodies(origin);
+        let (local, session, url): Held =
+            eval_json(cdp, STORE).ok_or(NotMade::Refused("the browser gave no storage"))?;
+        let cookies: Vec<(String, String, String)> = cdp
+            .call(
+                "Network.getCookies",
+                serde_json::json!({"urls": [format!("{origin}/")]}),
             )
-        })
-        .unwrap_or_default();
-    if cookies.is_empty() && local.is_empty() && session.is_empty() {
-        return Err(NotMade::Refused(
-            "signing in left no cookie or stored token",
-        ));
-    }
+            .ok()
+            .and_then(|v| {
+                Some(
+                    v.get("cookies")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|c| {
+                            let text =
+                                |k: &str| c.get(k).and_then(|x| x.as_str()).map(str::to_string);
+                            Some((text("name")?, text("value")?, text("path")?))
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        if !(cookies.is_empty() && local.is_empty() && session.is_empty()) {
+            break (local, session, url, cookies);
+        }
+        if cdp.stopped() || std::time::Instant::now() >= give_up {
+            return Err(NotMade::Refused(
+                "signing in left no cookie or stored token",
+            ));
+        }
+    };
     let seen = cdp
         .seen
         .iter()

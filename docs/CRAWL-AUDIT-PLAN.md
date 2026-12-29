@@ -55,6 +55,22 @@ The browser crawl no longer loads a page a second time, nor waits for handlers a
 - The same 58 pages were loaded, and all 41 kinds of issue are in all six scans. The four informational issues that one scan before had missed are in all three after.
 - Of the 46 s for stored input, 41 are the DOM stage: 26 pages, four at a time, 5.5 to 6 s each. A page was to be watched for 2.5 s, but each of its 25 steps of 0.1 s took 0.2 s, and a page that was done was watched to the end.
 
+### After #2387 (2026-12-29)
+
+The DOM checks leave a page when it is done. Medians of the three scans with #2385 and of three with #2387:
+
+| | Before | After |
+|---|---|---|
+| Crawl | 40 s | 40 s |
+| Audit | 116 s | 100 s |
+| Stored input | 46 s | 21 s |
+| Whole scan | 208 s | 171 s |
+| First finding | 47 s | 47 s |
+
+All 41 kinds of issue are in all six scans. No stored value reaches a sink in NodeGoat, so for that stage the tests with a live browser show that nothing is lost, not these scans.
+
+From before Task 2 until here the scan went from 294 to 171 s and the first finding from 121 to 47 s. Task 4 stays on hold: there is less crawl left to overlap with than when it was planned.
+
 The numbers below are those the plan was made with.
 
 So the gain has a limit: running the passes side by side saves at most 45 s (12%), and all of this plan together at most 123 s (32%). A site with more to attack per page gains less.

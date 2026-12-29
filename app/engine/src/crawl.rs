@@ -1971,6 +1971,8 @@ pub struct SeenRequest {
     /// The response the browser received: raw HTTP/1.x head and decoded body.
     pub resp_head: Option<String>,
     pub resp_body: Option<Vec<u8>>,
+    /// The status of the response, also of one whose head or body is missing.
+    pub(crate) status: Option<u64>,
     finished: bool,
     /// The end of a redirect the browser did not report
     /// ([`redirects`]).
@@ -1989,6 +1991,7 @@ impl SeenRequest {
             id,
             resp_head: None,
             resp_body: None,
+            status: None,
             finished: true,
             landed: false,
         }
@@ -2004,6 +2007,7 @@ impl SeenRequest {
             id: String::new(),
             resp_head: None,
             resp_body: None,
+            status: None,
             finished: false,
             landed: false,
         }
@@ -2635,6 +2639,12 @@ impl Cdp {
             let id = v["params"]["requestId"].as_str().unwrap_or("");
             let url = r["url"].as_str().unwrap_or("");
             let method = r["method"].as_str().unwrap_or("GET");
+            // What the hop before was answered with.
+            if let Some(status) = v["params"]["redirectResponse"]["status"].as_u64()
+                && let Some(hop) = self.seen.iter_mut().rev().find(|s| s.id == id)
+            {
+                hop.status.get_or_insert(status);
+            }
             // Obscura delivers each event twice, the second time after the
             // request has finished; a redirect hop keeps its id but changes
             // the URL, so only an exact repeat is dropped. The method of one
@@ -2652,6 +2662,7 @@ impl Cdp {
                 id: v["params"]["requestId"].as_str().unwrap_or("").to_string(),
                 resp_head: None,
                 resp_body: None,
+                status: None,
                 finished: false,
                 landed: false,
             });
@@ -2659,6 +2670,9 @@ impl Cdp {
             let id = v["params"]["requestId"].as_str().unwrap_or("");
             if stays_by_head(&v["params"]["response"]) {
                 self.stays.insert(id.to_string());
+            }
+            if let Some(r) = self.seen.iter_mut().rev().find(|r| r.id == id) {
+                r.status = v["params"]["response"]["status"].as_u64();
             }
         } else if v["method"] == "Network.responseReceivedExtraInfo" {
             let id = v["params"]["requestId"].as_str().unwrap_or("");
@@ -4663,6 +4677,7 @@ mod no_implicit_replay_tests {
             id: "req-1".into(),
             resp_head: head.map(str::to_string),
             resp_body: body,
+            status: None,
             finished: true,
             landed: false,
         }
@@ -4921,6 +4936,27 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     ms = Number(ms) || 0;
     if (ms <= 5000) { planned = Math.max(planned, clock() + ms + 300); }
   }
+  // What the browser does on the side and then tells the page of.
+  function waits(type, name) {
+    try {
+      var proto = window[type].prototype;
+      var orig = proto[name];
+      if (typeof orig === "function") {
+        proto[name] = function () { plan(2500); return orig.apply(this, arguments); };
+      }
+    } catch (e) {}
+  }
+  waits("IDBFactory", "open");
+  waits("StorageManager", "getDirectory");
+  waits("CacheStorage", "open");
+  waits("CacheStorage", "match");
+  ["Worker", "SharedWorker"].forEach(function (name) {
+    try {
+      window[name] = new Proxy(window[name], {
+        construct: function (type, args, target) { plan(2500); return Reflect.construct(type, args, target); }
+      });
+    } catch (e) {}
+  });
   window.__wpDomLeft = function () {
     var moving = false;
     try {
@@ -5124,6 +5160,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     if (typeof window.webkitRequestFileSystem === "function") {
       var origRequestFs = window.webkitRequestFileSystem;
       window.webkitRequestFileSystem = function (type, size, ok, err) {
+        plan(2500);
         return origRequestFs.call(window, type, size, function (fs) {
           patchFsEntry(fs && fs.root);
           if (typeof ok === "function") { ok(fs); }
