@@ -35,6 +35,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// Pages timed before the first attack: enough to have one among them that
 /// asks the server's database.
 const SETTLE_PAGES: usize = 40;
+/// The most that `Gauge::allowed` is raised to.
+const ALLOWED_AT_MOST: Duration = Duration::from_secs(20);
 /// The longest wait for a server to catch up.
 const CATCH_UP_FOR: Duration = Duration::from_secs(60);
 
@@ -46,6 +48,8 @@ type Origin = (bool, String, u16);
 struct Gauge {
     page: HistEntry,
     best: Duration,
+    /// How long it may take on a server that works before it answers.
+    allowed: Duration,
 }
 
 /// What a look at an item's server found.
@@ -193,7 +197,14 @@ impl TargetHealth {
         let mut gauges = self.gauges.lock();
         if gauges.get(&origin(e)).is_none_or(|g| g.best < took) {
             let page = e.clone();
-            gauges.insert(origin(e), Gauge { page, best: took });
+            gauges.insert(
+                origin(e),
+                Gauge {
+                    page,
+                    best: took,
+                    allowed: Duration::ZERO,
+                },
+            );
         }
     }
 
@@ -204,7 +215,12 @@ impl TargetHealth {
             return;
         }
         let at = origin(e);
-        let Some(Gauge { page, best }) = self.gauges.lock().get(&at).cloned() else {
+        let Some(Gauge {
+            page,
+            best,
+            allowed,
+        }) = self.gauges.lock().get(&at).cloned()
+        else {
             return;
         };
         // One worker looks for all of them.
@@ -212,7 +228,7 @@ impl TargetHealth {
             return;
         };
         let at_once = crate::resource_pool::run_concurrency(shared);
-        let patience = patience(best, at_once);
+        let patience = patience(best, at_once).max(allowed);
         let Some(took) = look(shared, &page, patience) else {
             return;
         };
@@ -230,6 +246,7 @@ impl TargetHealth {
         );
         let pool = crate::resource_pool::run_pool_state(shared);
         let since = Instant::now();
+        let mut works_afterwards = false;
         while since.elapsed() < CATCH_UP_FOR {
             pool.hold(LOOK_AGAIN * 2);
             let run = shared.scan.run();
@@ -238,8 +255,20 @@ impl TargetHealth {
                 return;
             }
             pool.hold(LOOK_AGAIN * 2);
+            let all_answered = pool.unanswered() == 0;
             match look(shared, &page, LOOK_AGAIN) {
-                Some(took) if took > (best * 3).max(LATE_AT_LEAST / 4) => {}
+                Some(now) if now > (best * 3).max(LATE_AT_LEAST / 4) => {
+                    works_afterwards |= all_answered;
+                }
+                Some(_) if !works_afterwards => {
+                    // It was never behind with more than the requests in
+                    // flight. To hold them back gained nothing, and would
+                    // gain nothing the next time.
+                    if let Some(g) = self.gauges.lock().get_mut(&at) {
+                        g.allowed = (took * 2).min(ALLOWED_AT_MOST);
+                    }
+                    return;
+                }
                 _ => return,
             }
         }
