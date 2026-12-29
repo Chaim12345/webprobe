@@ -16,6 +16,7 @@ use regex::Regex;
 use super::passive_checks::{PassiveCtx, page_url};
 use super::*;
 use crate::js_recon;
+use webprobe_engine_base::source_map as maps;
 
 /// Most bytes of one response that are mined.
 pub const MAX_SCRIPT: usize = 2 * 1024 * 1024;
@@ -321,43 +322,17 @@ pub fn secrets(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 
 // ---------------------------------------------------------------- source maps
 
-/// The source map a script names: its last `sourceMappingURL` comment, or
-/// the response's `SourceMap` header.
-fn map_reference(cx: &PassiveCtx, s: &Script) -> Option<String> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?://|/\*)[#@][ \t]*sourceMappingURL=([^\s'"*]+)"#)
-            .expect("source map comment pattern")
-    });
-    RE.captures_iter(&s.text)
-        .last()
-        .map(|c| c[1].to_string())
-        .or_else(|| {
-            ["SourceMap", "X-SourceMap"]
-                .iter()
-                .find_map(|h| util::get_header(&cx.p.headers, h))
-        })
-}
-
 /// The files a source map names, and how many carry their content.
 fn map_files(json: &str) -> Option<Vec<String>> {
-    let map: serde_json::Value = serde_json::from_str(json).ok()?;
-    let contents = map.get("sourcesContent").and_then(|c| c.as_array());
-    let files: Vec<String> = map
-        .get("sources")?
-        .as_array()?
-        .iter()
-        .enumerate()
-        .filter_map(|(n, name)| {
-            let name: String = name.as_str()?.chars().take(200).collect();
-            let text = contents.and_then(|c| c.get(n)).and_then(|t| t.as_str());
-            Some(match text {
-                Some(t) => format!("{name} ({} bytes of source included)", t.len()),
-                None => name,
-            })
-        })
-        .take(2_000)
-        .collect();
-    (!files.is_empty()).then_some(files)
+    let files = maps::files(json)?;
+    let shown = files.into_iter().take(2_000).map(|file| {
+        let name: String = file.name.chars().take(200).collect();
+        match file.text {
+            Some(t) => format!("{name} ({} bytes of source included)", t.len()),
+            None => name,
+        }
+    });
+    Some(shown.collect())
 }
 
 fn files_detail(map: &str, files: &[String]) -> String {
@@ -396,17 +371,12 @@ pub fn source_map(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
             }
         }
         Kind::File => {
-            let Some(reference) = map_reference(cx, s) else {
+            let Some(reference) = maps::reference(&s.text, &cx.p.headers) else {
                 return;
             };
             // A map written into the script itself.
-            if let Some(data) = reference.strip_prefix("data:") {
-                let files = data
-                    .split_once("base64,")
-                    .and_then(|(_, b)| {
-                        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).ok()
-                    })
-                    .and_then(|b| map_files(&String::from_utf8_lossy(&b)));
+            if reference.starts_with("data:") {
+                let files = maps::inline(&reference).and_then(|json| map_files(&json));
                 if let Some(files) = files {
                     report(
                         v,
@@ -431,7 +401,7 @@ pub fn source_map(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
                     (
                         "reference",
                         format!(
-                            "The script names the source map <b>{}</b>. It has not been seen in the traffic, and WebProbe did not request it. A published source map gives the original code to anyone who can load it.",
+                            "The script names the source map <b>{}</b>. It had not been seen in the traffic when this passive check read the script, and the check did not request it. A published source map gives the original code to anyone who can load it.",
                             util::html_encode(&map)
                         ),
                     )
