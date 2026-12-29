@@ -49,6 +49,8 @@ pub struct Snapshot {
 #[derive(Default)]
 struct State {
     snap: Snapshot,
+    /// Browser crawls running now: a scan's two passes run side by side.
+    crawls: usize,
     started: Option<Instant>,
     page_at: Option<Instant>,
     watched_until: Option<Instant>,
@@ -94,7 +96,12 @@ pub(crate) fn start(shared: &Shared, engine: &'static str) {
     let mut state = slot.0.lock();
     let watched_until = state.watched_until;
     let frame_seq = state.snap.frame_seq;
+    state.crawls += 1;
+    if state.crawls > 1 {
+        return;
+    }
     *state = State {
+        crawls: 1,
         snap: Snapshot {
             running: true,
             engine,
@@ -134,7 +141,10 @@ pub(crate) fn frame(shared: &Shared, jpeg: Vec<u8>) {
 
 /// The crawl ended. The last page and picture stay to look at.
 pub(crate) fn finish(shared: &Shared) {
-    slot(shared).0.lock().snap.running = false;
+    let slot = slot(shared);
+    let mut state = slot.0.lock();
+    state.crawls = state.crawls.saturating_sub(1);
+    state.snap.running = state.crawls > 0;
 }
 
 /// Ends the live state when the crawl returns, however it returns.

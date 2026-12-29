@@ -70,11 +70,11 @@ So the gain has a limit: running the passes side by side saves at most 45 s (12%
 
 **Files:** modify `app/engine/src/crawl_login.rs`, `app/engine/src/scan/engine.rs` (`visitor_crawl`, `crawl_run`), `app/engine/src/crawl_browser.rs`; tests in `app/check_tests/src/visitor_crawl_tests.rs`.
 
-**Interfaces:** produces `pub(crate) fn as_visitor() -> impl Drop` in `crawl_login`: while it lives, this thread and the workers it starts have no session. `with_session`, `has_session`, `browser_cookies` and `remember` obey it. It takes the place of `snapshot` and `restore` in `visitor_crawl`, which set the session aside for the whole task.
+**Interfaces:** produces `TaskRun::visitor()` in `scan_state`: a child run without the task's session, which the threads that work for it carry as they carry any run. Everything in `crawl_login` that reads or writes the session or the browser's stored one obeys it. It takes the place of `snapshot` and `restore` in `visitor_crawl`, which set the session aside for the whole task.
 
 - [ ] **Step 1:** Write `the_two_passes_do_not_share_a_session`: a site that answers `/` with other links when a session cookie comes with it, and logs every request with its cookie. Scan it with a supplied cookie. Assert that both sets of links were crawled, that requests of both passes overlap in time, and that no address only the signed-out page names was asked for with the cookie before the signed-in pass could know it.
 - [ ] **Step 2:** Run it in Actions. Expected: FAIL, the passes do not overlap.
-- [ ] **Step 3:** Add `as_visitor`, carried to worker threads with `SendContext` as the task's run is.
+- [ ] **Step 3:** Add `TaskRun::visitor` and ask for the session's task in one place (`session_of`).
 - [ ] **Step 4:** Start `visitor_crawl` on a thread of its own and join it before `with_visitor`. With a recorded login the login comes first, then both passes; signing up (`self_register`) stays before both.
 - [ ] **Step 5:** Run NodeGoat three times. Expected: the crawl takes about 80 s instead of 123 s, and the kinds of issue are the same. If the crawl gains less than 20 s, find out what it waits for before going on. Commit.
 

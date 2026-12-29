@@ -1532,10 +1532,9 @@ fn crawl_run(
             );
             continue;
         }
-        // Signed out first: some pages are only served to a visitor.
+        // Signed out as well: some pages are only served to a visitor.
         let signs_in = login.is_some() || crate::crawl_login::has_session(shared);
-        let visitor = (signs_in && !audit_only && !covered && next <= start_urls.len())
-            .then(|| visitor_crawl(shared, url));
+        let as_visitor = signs_in && !audit_only && !covered && next <= start_urls.len();
         if let Some(creds) = &login
             && logged_in.insert(crate::crawl::origin_key(url))
             && let Some(landing) = crate::crawl_login::log_in(shared, url, creds)
@@ -1543,6 +1542,8 @@ fn crawl_run(
         {
             starts.push(landing);
         }
+        // Beside the crawl in the session, with none: see `visitor_crawl`.
+        let visitor = as_visitor.then(|| start_visitor_crawl(shared, url));
         let single = audit_only || covered;
         let mut items = if single {
             crate::crawl::crawl_single(shared, url)
@@ -1666,7 +1667,11 @@ fn crawl_run(
             ));
         }
         if let Some(visitor) = visitor {
-            items = with_visitor(visitor, items);
+            let seen = visitor.join().unwrap_or_else(|_| {
+                shared.log("The crawl without a session stopped on an internal error");
+                Vec::new()
+            });
+            items = with_visitor(seen, items);
         }
         // What the site showed before the sign-up comes first: signed in,
         // the same addresses may only redirect.
@@ -2111,17 +2116,27 @@ mod add_seen_tests {
     }
 }
 
+/// Start [`visitor_crawl`] on a thread of its own, in a run that has no session.
+fn start_visitor_crawl(shared: &Arc<Shared>, url: &str) -> std::thread::JoinHandle<Vec<HistEntry>> {
+    let (shared, url) = (shared.clone(), url.to_string());
+    let context = crate::net::SendContext::capture();
+    let run = shared.scan.run().visitor();
+    webprobe_support::util::spawn_named("crawl-visitor", move || {
+        let _context = context.install();
+        let _run = crate::net::enter_task_run(run);
+        visitor_crawl(&shared, &url)
+    })
+}
+
 /// What a visitor with no session is shown from `url`. A signed-in crawl is
-/// sent away from pages such as the one to join, so this is crawled too, with
-/// the scan's session set aside.
+/// sent away from pages such as the one to join, so this is crawled too, by a
+/// run without the scan's session.
 fn visitor_crawl(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
     let (engine, fastest) = {
         let config = crate::scan_config::run_config(shared);
         let config = config.lock();
         (config.crawl.engine.clone(), config.crawl.fastest())
     };
-    let session = crate::crawl_login::snapshot(shared);
-    crate::crawl_login::restore(shared, None);
     let mut memory = crate::crawl::CrawlMemory::default();
     let (mut items, _) = crate::crawl::crawl_expanding_in(shared, url, false, &mut memory);
     let mut opened = std::collections::BTreeSet::new();
@@ -2141,11 +2156,10 @@ fn visitor_crawl(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
         &Default::default(),
         &mut memory,
     );
-    crate::crawl_login::restore(shared, session);
     shared.event(
         Level::Info,
         "crawl.visitor.finished",
-        "Crawled without a session first",
+        "Crawled without a session as well",
         &[Field::Count("items", items.len() as u64)],
     );
     items

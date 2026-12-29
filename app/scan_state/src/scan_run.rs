@@ -122,6 +122,8 @@ pub struct TaskRun {
     /// The run's requests go over kept connections (#2162). Set as a scan
     /// begins, from its configuration.
     pub reuse_connections: AtomicBool,
+    /// The run works as a visitor: the task's session is not its own.
+    pub visitor: bool,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,
@@ -151,7 +153,17 @@ impl TaskRun {
     /// token, project fence and stored-input store, its own busy flag and
     /// progress.
     pub fn child(self: &Arc<Self>) -> Arc<TaskRun> {
+        self.child_as(self.visitor)
+    }
+
+    /// A [`child`](Self::child) that works without the task's session.
+    pub fn visitor(self: &Arc<Self>) -> Arc<TaskRun> {
+        self.child_as(true)
+    }
+
+    fn child_as(self: &Arc<Self>, visitor: bool) -> Arc<TaskRun> {
         Arc::new(TaskRun {
+            visitor,
             id: self.id,
             stop: Arc::clone(&self.stop),
             stored: Arc::clone(&self.stored),

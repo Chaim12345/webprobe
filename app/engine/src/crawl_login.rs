@@ -40,6 +40,12 @@ fn jar(shared: &Shared) -> LoginJar {
     shared.tool_state.get_or_insert()
 }
 
+/// The task whose session the calling thread works in; None for a crawl as a
+/// visitor, which has none.
+fn session_of(shared: &Shared) -> Option<u64> {
+    (!shared.scan.run().visitor).then(|| shared.scan.current_task())
+}
+
 crate::net::tool_slot!(
     /// The account a scan signed up for, by task (#2219).
     Accounts(webprobe_support::sync::Mutex<std::collections::HashMap<u64, LoginCredentials>>)
@@ -83,18 +89,22 @@ fn stores(shared: &Shared) -> Stores {
 }
 
 pub(crate) fn keep_store(shared: &Shared, store: BrowserStore) {
+    let Some(task) = session_of(shared) else {
+        return;
+    };
     let slot = stores(shared);
     let mut all = slot.lock();
-    let kept = all.entry(shared.scan.current_task()).or_default();
+    let kept = all.entry(task).or_default();
     kept.retain(|s| s.origin != store.origin);
     kept.push(store);
 }
 
 /// The stored session of `origin`, for a browser crawl of it to begin with.
 pub(crate) fn browser_store(shared: &Shared, origin: &str) -> Option<BrowserStore> {
+    let task = session_of(shared)?;
     stores(shared)
         .lock()
-        .get(&shared.scan.current_task())?
+        .get(&task)?
         .iter()
         .find(|s| s.origin == origin)
         .cloned()
@@ -136,29 +146,35 @@ pub(crate) fn keep_account(shared: &Shared, creds: LoginCredentials) {
 
 /// Start the scan's session, which keeps the cookies responses set.
 pub(crate) fn open(shared: &Shared) {
-    jar(shared)
-        .lock()
-        .entry(shared.scan.current_task())
-        .or_default();
+    if let Some(task) = session_of(shared) {
+        jar(shared).lock().entry(task).or_default();
+    }
 }
 
 /// The scan's session as it is now, for [`restore`].
 pub(crate) fn snapshot(shared: &Shared) -> Option<webprobe_session::cookie_jar::CookieJar> {
-    jar(shared).lock().get(&shared.scan.current_task()).cloned()
+    let task = session_of(shared)?;
+    jar(shared).lock().get(&task).cloned()
 }
 
 pub(crate) fn restore(shared: &Shared, before: Option<webprobe_session::cookie_jar::CookieJar>) {
+    let Some(task) = session_of(shared) else {
+        return;
+    };
     let slot = jar(shared);
     let mut sessions = slot.lock();
     match before {
-        Some(j) => sessions.insert(shared.scan.current_task(), j),
-        None => sessions.remove(&shared.scan.current_task()),
+        Some(j) => sessions.insert(task, j),
+        None => sessions.remove(&task),
     };
 }
 
 /// `raw` with the login session's cookies for its URL, when a login ran.
 pub fn with_session(shared: &Shared, raw: Vec<u8>, host: &str, https: bool) -> Vec<u8> {
-    match jar(shared).lock().get(&shared.scan.current_task()) {
+    let Some(task) = session_of(shared) else {
+        return raw;
+    };
+    match jar(shared).lock().get(&task) {
         Some(j) => j.apply(&raw, host, https, util::now_secs()),
         None => raw,
     }
@@ -166,7 +182,7 @@ pub fn with_session(shared: &Shared, raw: Vec<u8>, host: &str, https: bool) -> V
 
 /// Whether the scan has a session of its own.
 pub fn has_session(shared: &Shared) -> bool {
-    jar(shared).lock().contains_key(&shared.scan.current_task())
+    session_of(shared).is_some_and(|task| jar(shared).lock().contains_key(&task))
 }
 
 /// The session a browser crawl of `host` starts with: the project's cookie
@@ -186,7 +202,9 @@ pub fn browser_cookies(
             Vec::new()
         }
     };
-    if let Some(j) = jar(shared).lock().get(&shared.scan.current_task()) {
+    if let Some(task) = session_of(shared)
+        && let Some(j) = jar(shared).lock().get(&task)
+    {
         for c in j.cookies_for_host(host, https, now) {
             out.retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path));
             out.push(c);
@@ -220,7 +238,9 @@ pub fn ends_session(url: &str) -> bool {
 
 /// Keep the cookies a response of the logged-in crawl sets.
 pub fn remember(shared: &Shared, host: &str, path: &str, resp: &[u8]) {
-    if let Some(j) = jar(shared).lock().get_mut(&shared.scan.current_task()) {
+    if let Some(task) = session_of(shared)
+        && let Some(j) = jar(shared).lock().get_mut(&task)
+    {
         j.update_from_response(host, path, resp, util::now_secs());
     }
 }
@@ -230,10 +250,13 @@ pub fn remember(shared: &Shared, host: &str, path: &str, resp: &[u8]) {
 /// as if a login had set them, so the crawl's requests and the audit that
 /// replays them carry the session. Returns how many cookies were kept.
 pub fn seed(shared: &Shared, host: &str, cookies: &str) -> usize {
+    let Some(task) = session_of(shared) else {
+        return 0;
+    };
     let now = util::now_secs();
     let slot = jar(shared);
     let mut sessions = slot.lock();
-    let j = sessions.entry(shared.scan.current_task()).or_default();
+    let j = sessions.entry(task).or_default();
     cookies
         .split(';')
         .map(str::trim)
