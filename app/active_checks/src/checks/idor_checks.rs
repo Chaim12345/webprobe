@@ -269,6 +269,7 @@ impl RequestCheck for InsecureDirectObjectReference {
         if cx.stopped() || !cx.runs(self.issue()) || !cx.entry.method.eq_ignore_ascii_case("GET") {
             return;
         }
+        super::idor_html::run(cx);
         let Some(own) = cx.baseline.resp.as_deref().and_then(json_of) else {
             return;
         };
