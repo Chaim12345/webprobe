@@ -29,7 +29,8 @@ enum Deleted {
         links: Vec<(String, String)>,
     },
     Issues(Placed<ScanIssue>),
-    Organizer(usize, Box<OrganizerItem>),
+    /// In the order they were taken out.
+    Organizer(Placed<OrganizerItem>),
 }
 
 fn offer(app: &mut App, text: String, deleted: Deleted) {
@@ -134,18 +135,19 @@ pub(crate) fn delete_issues(app: &mut App, gone: impl Fn(&ScanIssue) -> bool) ->
     n
 }
 
-/// Delete one Organizer item, and show it no longer.
-pub(crate) fn delete_organizer_item(app: &mut App, id: u64) {
-    if app.org.sel == Some(id) {
+/// Delete Organizer items, and show them no longer.
+pub(crate) fn delete_organizer_items(app: &mut App, ids: &[u64]) {
+    if app.org.sel.is_some_and(|id| ids.contains(&id)) {
         app.org.sel = None;
     }
-    let taken = app.shared.organizer().lock().take(id);
-    if let Some((at, item)) = taken {
-        offer(
-            app,
-            "Deleted 1 item".into(),
-            Deleted::Organizer(at, Box::new(item)),
-        );
+    let taken: Placed<OrganizerItem> = {
+        let organizer = app.shared.organizer();
+        let mut organizer = organizer.lock();
+        ids.iter().filter_map(|id| organizer.take(*id)).collect()
+    };
+    if !taken.is_empty() {
+        let text = plurals(format!("Deleted {} item(s)", taken.len()));
+        offer(app, text, Deleted::Organizer(taken));
     }
 }
 
@@ -177,9 +179,15 @@ pub(crate) fn poll(app: &mut App) {
                 let n = issues.len();
                 ("issue", restore_issues(app, issues), n)
             }
-            Deleted::Organizer(at, item) => {
-                let back = app.shared.organizer().lock().put_back(at, *item);
-                ("item", usize::from(back), 1)
+            Deleted::Organizer(items) => {
+                let n = items.len();
+                let organizer = app.shared.organizer();
+                let mut organizer = organizer.lock();
+                // The last one taken out first, so each lands where it was.
+                let back = (items.into_iter().rev())
+                    .filter(|(at, item)| organizer.put_back(*at, item.clone()))
+                    .count();
+                ("item", back, n)
             }
         };
         if restored == n {
@@ -276,7 +284,7 @@ mod tests {
             (first, second, coll)
         };
         app.org.sel = Some(first);
-        delete_organizer_item(&mut app, first);
+        delete_organizer_items(&mut app, &[first]);
         assert!(slot.lock().get(first).is_none());
         assert_eq!(app.org.sel, None);
         assert!(undo(&mut app));
@@ -284,6 +292,14 @@ mod tests {
         assert_eq!(org.items[0].id, first);
         assert_eq!(org.items[0].collection, kept);
         assert_eq!(org.items[1].id, second);
+        drop(org);
+        // Several at once, whatever the order.
+        let third = slot.lock().add("c", "", "GET / HTTP/1.1\r\n\r\n", "", 1);
+        delete_organizer_items(&mut app, &[third, first]);
+        assert_eq!(slot.lock().items.len(), 1);
+        assert!(undo(&mut app));
+        let ids: Vec<u64> = slot.lock().items.iter().map(|i| i.id).collect();
+        assert_eq!(ids, [first, second, third]);
     }
 
     /// The rows and links of a site map branch come back together.
