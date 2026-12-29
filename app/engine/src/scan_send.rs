@@ -69,6 +69,15 @@ fn exchange_one_inner(
     raw: &[u8],
     wait_for_pause: bool,
 ) -> (net::Upstream, std::time::Duration) {
+    // An extension could not build the request for its insertion point
+    // (`scan::inject`): nothing goes out, and there is no answer.
+    if raw.is_empty() {
+        let up = net::Upstream {
+            error: Some("the extension built no request".into()),
+            ..Default::default()
+        };
+        return (up, std::time::Duration::ZERO);
+    }
     #[cfg(test)]
     if let Some(context) = crate::scan_lifecycle::captured() {
         // Check the inherited owner before entering legacy pause machinery.
