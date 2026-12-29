@@ -761,6 +761,10 @@ pub struct Annotations {
     /// request (Montoya `request.withService`), where it goes instead. Later
     /// handlers see it as the message's own.
     pub service: Option<HttpService>,
+    /// Input, not an annotation: the host and port the client asked for,
+    /// which the request's own Host header need not say (#2358). History
+    /// shows them. None: they are read from the request.
+    pub origin: Option<(String, u16)>,
 }
 
 /// The next message id for [`Annotations::message_id`]: one counter for

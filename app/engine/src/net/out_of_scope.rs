@@ -5,7 +5,9 @@
 //! The check sits in the shared send path ([`super::send_raw_with`] and
 //! [`super::send_tls_raw_with`]), so every tool that sends through it is
 //! covered: Proxy, Repeater, Intruder, Scanner, Sequencer and extension
-//! HTTP calls. Sockets an extension opens itself are not.
+//! HTTP calls. Repeater's groups and the WebSockets and event streams
+//! WebProbe opens have senders of their own and ask here themselves.
+//! Sockets an extension opens itself are not covered.
 
 use super::*;
 

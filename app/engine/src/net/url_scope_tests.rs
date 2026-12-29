@@ -29,6 +29,24 @@ fn split_host_port_uses_the_port_or_the_default() {
 }
 
 #[test]
+fn a_proxied_request_goes_to_the_address_in_its_line_then_to_its_host() {
+    let target = |raw: &[u8]| request_target(&util::parse_http(raw), 80);
+    let host = b"\r\nHost: b.test:81\r\n\r\n";
+    let with = |line: &[u8]| target(&[line, host].concat());
+    assert_eq!(with(b"GET http://a.test/x HTTP/1.1"), ("a.test".into(), 80));
+    assert_eq!(
+        with(b"GET http://a.test:8080?x=1 HTTP/1.1"),
+        ("a.test".into(), 8080)
+    );
+    assert_eq!(
+        with(b"GET http://user:pw@a.test:82/x HTTP/1.1"),
+        ("a.test".into(), 82)
+    );
+    assert_eq!(with(b"GET /http://a.test/ HTTP/1.1"), ("b.test".into(), 81));
+    assert_eq!(with(b"GET http:///x HTTP/1.1"), ("b.test".into(), 81));
+}
+
+#[test]
 fn host_of_prefers_the_host_header_then_the_absolute_uri() {
     let p = parts("GET /x HTTP/1.1\r\nHost: a.test:8081\r\n\r\n");
     assert_eq!(host_of(&p, 80), ("a.test".into(), 8081));

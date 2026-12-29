@@ -18,6 +18,8 @@ pub struct InterceptView {
     pub target_open: bool,
     pub target_id: Option<u64>,
     pub target_host: String,
+    /// Write the new target into the Host header as well.
+    pub target_in_header: bool,
     pub target_port: String,
 }
 
@@ -62,6 +64,7 @@ impl Default for InterceptView {
             target_open: false,
             target_id: None,
             target_host: String::new(),
+            target_in_header: false,
             target_port: String::new(),
             pane: msgpane::PaneState {
                 view: 1,

@@ -232,6 +232,12 @@ fn expanded_of(
     )
 }
 
+/// Why "Drop all out-of-scope requests" (#831) keeps `request` of this item
+/// from being sent, or None to send it.
+pub(crate) fn out_of_scope(shared: &Shared, item: &GroupItem, request: &[u8]) -> Option<String> {
+    net::out_of_scope_drop(shared, item.https, &item.host, item.port, request)
+}
+
 /// Session rules + cookie jar rewrite a request before it goes out;
 /// returns what should be shown in the log when it differs.
 pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
@@ -240,8 +246,19 @@ pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<
     // the request that is sent.
     let expanded = expanded_of(shared, item).map_err(|e| e.to_string())?;
     let expanded = expanded.as_deref().unwrap_or(&item.request);
+    // Before a session rule or a macro sends anything for this request.
+    if let Some(why) = out_of_scope(shared, item, expanded) {
+        shared.log(&why);
+        return Err(why);
+    }
     let req = net::jar_request(shared, &ctx, &item.host, item.https, expanded);
-    let req = net::session_request(shared, &ctx, expanded, item.port, item.https, req)?;
+    let req = net::session_request(
+        shared,
+        &ctx,
+        expanded,
+        (&item.host, item.port, item.https),
+        req,
+    )?;
     let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
     Ok((req.into_owned(), hooked))
 }

@@ -5982,9 +5982,9 @@ pub fn normalize_target_host(host: &str) -> Option<String> {
     Some(inner.to_string())
 }
 
-/// Burp's Intercept "Edit target": point the held request at another host
-/// and port. The proxy connects to the Host header after the edit, so the
-/// port is always written (the listener port must not stand in for it).
+/// Intercept "Edit target" with "Update the Host header as well": the held
+/// request with another host and port in its Host header. The port is always
+/// written.
 /// An absolute-form request line keeps its scheme and path.
 pub fn retarget_request(raw: &str, host: &str, port: u16) -> String {
     let Some(host) = normalize_target_host(host) else {

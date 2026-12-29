@@ -77,18 +77,19 @@ pub(super) fn holds_large_request(
 /// it. With interception off nothing is held. `alive` is the client
 /// connection's liveness: when it turns false the held item leaves the queue
 /// and the request is dropped (nothing is sent upstream for a client that is
-/// no longer there).
+/// no longer there). The last of what it returns is the target the user gave
+/// the request instead of `service`, if any.
 pub fn hold_request(
     shared: &Shared,
     req: Vec<u8>,
     service: &webprobe_support::ext::HttpService,
     decided: Option<bool>,
     alive: &dyn Fn() -> bool,
-) -> (Option<Vec<u8>>, ReqState) {
+) -> (Option<Vec<u8>>, ReqState, Option<(String, u16)>) {
     if !shared.intercept.on.load(Ordering::SeqCst)
         || !decided.unwrap_or_else(|| rules_select(shared, &req, service, false))
     {
-        return (Some(req), ReqState::default());
+        return (Some(req), ReqState::default(), None);
     }
     let (host, port, https) = (&service.host, service.port, service.secure);
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
@@ -102,6 +103,7 @@ pub fn hold_request(
         InterceptKind::Request { https },
     );
     let hold_response = Arc::clone(&item.hold_response);
+    let target = Arc::clone(&item.target);
     shared.intercept.queue.lock().push(item);
     shared.wake();
     match intercept_wait(shared, id, &rx, alive) {
@@ -120,6 +122,7 @@ pub fn hold_request(
                     held: true,
                     hold_response: hold_response.load(Ordering::SeqCst),
                 },
+                target.lock().take(),
             )
         }
         None => {
@@ -130,6 +133,7 @@ pub fn hold_request(
                     held: true,
                     ..Default::default()
                 },
+                None,
             )
         }
     }

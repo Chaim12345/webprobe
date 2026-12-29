@@ -30,6 +30,21 @@ pub fn run_single_connection(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
+    // A group with nothing to send opens no connection.
+    let dropped: Option<Vec<String>> = items
+        .iter()
+        .map(|item| group_exchange::out_of_scope(shared, item, &item.request))
+        .collect();
+    if let Some(dropped) = dropped {
+        for (n, (item, why)) in items.iter().zip(dropped).enumerate() {
+            shared.log(&why);
+            on_result(
+                n,
+                group_exchange::finish_item(shared, item, &item.request, Err(why), None),
+            );
+        }
+        return SequenceEnd::Completed;
+    }
     let conn = group_exchange::open_conn(
         shared,
         &first.host,
