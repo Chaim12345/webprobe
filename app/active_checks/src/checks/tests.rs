@@ -404,7 +404,8 @@ fn registry_order_is_pinned() {
             "active.open-redirection-stored",
             "active.sql-injection-second-order",
             "active.suspicious-input-transformation-stored",
-            "active.static-js-stored"
+            "active.static-js-stored",
+            "active.server-side-template-injection-stored",
         ]
     );
     let requests: Vec<(&str, Scope, Option<&str>)> = REQUEST_CHECKS
