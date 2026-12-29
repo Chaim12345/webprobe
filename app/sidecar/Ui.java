@@ -640,10 +640,17 @@ final class Ui {
     @SuppressWarnings("unchecked")
     static HttpRequestResponse pair(Map<String, Object> m) {
         Messages.Svc svc = new Messages.Svc(Wire.str(m, "host", ""), (int) Wire.num(m.get("port")), Boolean.TRUE.equals(m.get("secure")));
-        HttpRequest req = (HttpRequest) Messages.request(Wire.unb64(Wire.str(m, "request", "")), svc, null, HttpRequest.class);
+        HttpRequest req = (HttpRequest) Messages.request(Wire.unb64(Wire.str(m, "request", "")), svc, null, HttpRequest.class, marks(m.get("requestMarks")));
         Object r = m.get("response");
-        HttpResponse resp = r instanceof String s && !s.isEmpty() ? (HttpResponse) Messages.response(Wire.unb64(s), null, HttpResponse.class) : null;
+        HttpResponse resp = r instanceof String s && !s.isEmpty() ? (HttpResponse) Messages.response(Wire.unb64(s), null, HttpResponse.class, marks(m.get("responseMarks"))) : null;
         return Messages.requestResponse(req, resp, Messages.annotations(m));
+    }
+
+    /** [start, end] pairs as markers (no list: none). */
+    private static List<burp.api.montoya.core.Marker> marks(Object pairs) {
+        List<burp.api.montoya.core.Marker> out = new ArrayList<>();
+        if (pairs instanceof List<?> l) for (Object p : l) out.add(new MarkerV(range((int) Wire.num(((List<?>) p).get(0)), (int) Wire.num(((List<?>) p).get(1)))));
+        return out;
     }
 
     @SuppressWarnings("unchecked")

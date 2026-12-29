@@ -1229,6 +1229,13 @@ final class Engine {
                 .as(burp.api.montoya.scanner.audit.issues.AuditIssueDefinition.class);
     }
 
+    /** The markers of one side of an issue's message, which WebProbe
+     *  highlights in it; nothing when there are none. */
+    private static String marks(String side, List<burp.api.montoya.core.Marker> l) {
+        return l == null || l.isEmpty() ? "" : ",\"" + side + "Marks\":" + l.stream().map(burp.api.montoya.core.Marker::range)
+                .map(r -> "[" + r.startIndexInclusive() + "," + r.endIndexExclusive() + "]").toList();
+    }
+
     static String issueJson(AuditIssue i) {
         StringBuilder b = new StringBuilder("{\"name\":").append(Wire.Json.esc(i.name()))
                 .append(",\"detail\":").append(Wire.Json.esc(i.detail() == null ? "" : i.detail()))
@@ -1243,7 +1250,8 @@ final class Engine {
         boolean firstRr = true;
         for (HttpRequestResponse rr : rrs) {
             if (rr == null || rr.request() == null) continue;
-            b.append(firstRr ? "" : ",").append(msg(rr.request(), rr.response()));
+            String m = msg(rr.request(), rr.response());
+            b.append(firstRr ? "" : ",").append(m, 0, m.length() - 1).append(marks("request", rr.requestMarkers())).append(marks("response", rr.responseMarkers())).append('}');
             firstRr = false;
         }
         return b.append("]}").toString();
