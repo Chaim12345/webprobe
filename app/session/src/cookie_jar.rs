@@ -24,6 +24,13 @@ pub struct Cookie {
     pub expires: Option<u64>,
 }
 
+/// How long ago a cookie must have expired to be taken out of a request, as in
+/// Burp: the server's clock may differ from this one.
+const LONG_EXPIRED: u64 = 24 * 60 * 60;
+
+/// How many cookies that servers took back are remembered.
+const MAX_EXPIRED: usize = 1000;
+
 /// Which tools feed the jar and which have its cookies applied.
 pub const TOOLS: [&str; 7] = [
     "Proxy",
@@ -38,6 +45,9 @@ pub const TOOLS: [&str; 7] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookieJar {
     pub cookies: Vec<Cookie>,
+    /// Cookies a server took back: a request that still has one goes out
+    /// without it (#2370). Not saved with the project.
+    pub expired: Vec<Cookie>,
     /// Tools whose responses update the jar (Burp's default: Proxy only).
     pub update_from: Vec<String>,
     /// Tools whose requests get the jar's cookies (Burp's default session
@@ -49,6 +59,7 @@ impl Default for CookieJar {
     fn default() -> Self {
         CookieJar {
             cookies: Vec::new(),
+            expired: Vec::new(),
             update_from: vec!["Proxy".into()],
             apply_to: vec!["Scanner".into()],
         }
@@ -248,9 +259,16 @@ impl CookieJar {
         if let Some(age) = max_age {
             c.expires = Some(if age <= 0 { 0 } else { now + age as u64 });
         }
-        self.cookies
-            .retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path));
-        if c.expires.is_some_and(|e| e <= now) {
+        let other = |o: &Cookie| !(o.name == c.name && o.domain == c.domain && o.path == c.path);
+        self.cookies.retain(other);
+        self.expired.retain(other);
+        if let Some(when) = c.expires.filter(|e| *e <= now) {
+            if when + LONG_EXPIRED < now {
+                if self.expired.len() >= MAX_EXPIRED {
+                    self.expired.remove(0);
+                }
+                self.expired.push(c);
+            }
             return true;
         }
         let site = site_of(&c.domain).to_string();
@@ -315,6 +333,25 @@ impl CookieJar {
         out
     }
 
+    /// The names of the cookies that a request to this URL should no longer
+    /// have: a server took them back, or their time is long over.
+    fn gone_for(&self, host: &str, path: &str, now: u64) -> Vec<&str> {
+        let host = bare_host(host);
+        let long_over = (self.cookies.iter())
+            .filter(|c| c.expires.is_some_and(|when| when + LONG_EXPIRED < now));
+        (self.expired.iter().chain(long_over))
+            .filter(|c| {
+                if c.host_only {
+                    host == c.domain
+                } else {
+                    domain_matches(&host, &c.domain)
+                }
+            })
+            .filter(|c| path_matches(path, &c.path))
+            .map(|c| c.name.as_str())
+            .collect()
+    }
+
     /// The cookies this host gets on any path, for a browser that keeps its
     /// own jar (it picks by path itself).
     pub fn cookies_for_host(&self, host: &str, https: bool, now: u64) -> Vec<Cookie> {
@@ -337,8 +374,9 @@ impl CookieJar {
     /// The request with the jar's cookies for its URL: a cookie the request
     /// already carries takes the jar's value, the others are appended, and
     /// cookies the jar does not know are left alone. A name the jar has for
-    /// two paths is sent twice, the longer path first, as browsers do.
-    /// Unchanged when the jar has nothing for this URL.
+    /// two paths is sent twice, the longer path first, as browsers do. A
+    /// cookie the server took back is left out. Unchanged when the jar has
+    /// nothing for this URL.
     pub fn apply(&self, request: &[u8], host: &str, https: bool, now: u64) -> Vec<u8> {
         self.apply_some(request, host, https, now, |_| true)
     }
@@ -355,7 +393,9 @@ impl CookieJar {
         let parts = webprobe_support::util::parse_http(request);
         let mut jar = self.cookies_for(host, &parts.path, https, now);
         jar.retain(|c| wanted(&c.name));
-        if jar.is_empty() {
+        let mut gone = self.gone_for(host, &parts.path, now);
+        gone.retain(|name| wanted(name) && jar.iter().all(|c| c.name != *name));
+        if jar.is_empty() && gone.is_empty() {
             return request.to_vec();
         }
         let existing =
@@ -365,6 +405,23 @@ impl CookieJar {
         let mut pieces: Vec<String> = existing.split(';').map(str::to_string).collect();
         while pieces.last().is_some_and(|p| p.trim().is_empty()) {
             pieces.pop();
+        }
+        let sent = pieces.len();
+        pieces.retain(|p| {
+            let name = p.split_once('=').map_or("", |(name, _)| name.trim());
+            !gone.contains(&name)
+        });
+        if jar.is_empty() && pieces.len() == sent {
+            return request.to_vec();
+        }
+        if jar.is_empty() && pieces.is_empty() {
+            return webprobe_support::util::remove_header(request, "Cookie");
+        }
+        // The first one may have followed a cookie that is gone.
+        if pieces.len() < sent
+            && let Some(first) = pieces.first_mut()
+        {
+            *first = first.trim_start().to_string();
         }
         // Where the next pair of a name is looked for: after the one before.
         let mut after: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -400,6 +457,11 @@ impl CookieJar {
         }
         let value = pieces.join(";");
         webprobe_support::util::replace_or_add_header(request, "Cookie", &value)
+    }
+
+    /// Whether the jar changes no request.
+    pub fn is_empty(&self) -> bool {
+        self.cookies.is_empty() && self.expired.is_empty()
     }
 
     /// Drop cookies whose time has passed.
@@ -612,6 +674,43 @@ mod tests {
     }
 
     /// #1810: a browser sends the value as it was set, quotes and all.
+    /// #2370: what the server took back does not go out again.
+    #[test]
+    fn a_cookie_the_server_took_back_leaves_the_request() {
+        let request = |cookies: &str| {
+            format!("GET /a/b HTTP/1.1\r\nHost: h.test\r\nCookie: {cookies}\r\n\r\n").into_bytes()
+        };
+        let mut jar = CookieJar::default();
+        let applied = |jar: &CookieJar, cookies: &str, host: &str, now: u64| {
+            String::from_utf8(jar.apply(&request(cookies), host, true, now)).unwrap()
+        };
+        jar.set_cookie("h.test", "/", "sid=1; Path=/", NOW);
+        jar.set_cookie("h.test", "/", "sid=x; Path=/; Max-Age=0", NOW);
+        assert!(jar.cookies.is_empty() && !jar.is_empty());
+        for (sent, left) in [
+            ("sid=1; a=2; b=3", "Cookie: a=2; b=3\r\n"),
+            ("a=2; sid=1", "Cookie: a=2\r\n"),
+            ("a=2; b=3", "Cookie: a=2; b=3\r\n"),
+        ] {
+            let out = applied(&jar, sent, "h.test", NOW);
+            assert!(out.contains(left), "{sent}: {out}");
+        }
+        let out = applied(&jar, "sid=1", "h.test", NOW);
+        assert!(
+            !out.contains("Cookie") && out.contains("Host: h.test\r\n"),
+            "{out}"
+        );
+        // Of this host only, and until it is set again.
+        assert!(applied(&jar, "sid=1", "other.test", NOW).contains("Cookie: sid=1"));
+        jar.set_cookie("h.test", "/", "sid=2; Path=/; Max-Age=60", NOW);
+        assert!(jar.expired.is_empty());
+        assert!(applied(&jar, "sid=1; a=2", "h.test", NOW).contains("Cookie: sid=2; a=2"));
+        // Over for a moment only: this clock may be ahead of the server's.
+        assert!(applied(&jar, "sid=2", "h.test", NOW + 120).contains("Cookie: sid=2"));
+        let later = NOW + 61 + LONG_EXPIRED;
+        assert!(!applied(&jar, "sid=2", "h.test", later).contains("Cookie"));
+    }
+
     #[test]
     fn a_quoted_value_keeps_its_quotes() {
         let mut jar = CookieJar::default();

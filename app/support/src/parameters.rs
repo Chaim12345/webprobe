@@ -1,6 +1,6 @@
 //! The parameters of a request by name and value, for rules that match them.
 
-use crate::util::{get_header, parse_http, url_decode};
+use crate::util::{find_sub, get_header, parse_http, url_decode};
 
 /// The names and values of the parameters in the URL and in a form,
 /// multipart or JSON body of `request`, decoded, in that order. Cookies are
@@ -15,7 +15,10 @@ pub fn named_values(request: &[u8]) -> Vec<(String, String)> {
     if lower.starts_with("application/x-www-form-urlencoded") {
         out.extend(pairs(String::from_utf8_lossy(body).trim()));
     } else if lower.starts_with("multipart/") {
-        out.extend(fields(&String::from_utf8_lossy(body), &kind));
+        out.extend(multipart_fields(body, &kind).into_iter().map(|field| {
+            let value = String::from_utf8_lossy(&body[field.value]).into_owned();
+            (field.name, value)
+        }));
     } else if lower.contains("json")
         && let Ok(json) = serde_json::from_slice(body)
     {
@@ -42,25 +45,47 @@ fn attribute<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// The fields of a multipart body of the type `kind`.
-fn fields(body: &str, kind: &str) -> Vec<(String, String)> {
-    let Some(boundary) = attribute(kind, "boundary").filter(|b| !b.is_empty()) else {
-        return Vec::new();
+/// A field of a multipart body: where its value is in the body.
+pub struct Field {
+    pub name: String,
+    pub value: std::ops::Range<usize>,
+    /// The content of a file.
+    pub is_file: bool,
+}
+
+/// The fields of a multipart `body` of the type `content_type`, in order.
+pub fn multipart_fields(body: &[u8], content_type: &str) -> Vec<Field> {
+    let mut out = Vec::new();
+    let Some(boundary) = attribute(content_type, "boundary").filter(|b| !b.is_empty()) else {
+        return out;
     };
+    let mark = format!("--{boundary}").into_bytes();
+    let next = |from: usize| find_sub(&body[from..], &mark).map(|at| from + at);
     // What stands before the first boundary is no part.
-    body.split(&format!("--{boundary}"))
-        .skip(1)
-        .filter_map(|part| {
-            let (head, value) = part.split_once("\r\n\r\n")?;
-            let disposition = (head.lines())
-                .filter_map(|line| line.split_once(':'))
-                .find(|(name, _)| name.trim().eq_ignore_ascii_case("Content-Disposition"))?
-                .1;
-            let name = attribute(disposition, "name")?.to_string();
-            let value = value.strip_suffix("\r\n").unwrap_or(value).to_string();
-            Some((name, value))
-        })
-        .collect()
+    let mut end = next(0);
+    while let Some(start) = end.map(|end| end + mark.len()) {
+        end = next(start);
+        let part = &body[start..end.unwrap_or(body.len())];
+        let Some(head_len) = find_sub(part, b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&part[..head_len]);
+        let disposition = (head.lines())
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("Content-Disposition"));
+        let Some(name) = disposition.and_then(|(_, value)| attribute(value, "name")) else {
+            continue;
+        };
+        let value = &part[head_len + 4..];
+        let value = value.strip_suffix(b"\r\n").unwrap_or(value).len();
+        let from = start + head_len + 4;
+        out.push(Field {
+            name: name.to_string(),
+            value: from..from + value,
+            is_file: disposition.is_some_and(|(_, value)| attribute(value, "filename").is_some()),
+        });
+    }
+    out
 }
 
 /// The values of a JSON body, each with the name of the member it is in.

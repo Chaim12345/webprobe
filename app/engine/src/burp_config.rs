@@ -4156,7 +4156,7 @@ fn other_server(item: &Value, request: &[u8]) -> Option<(String, String)> {
 /// Read Burp's `sessions.macros` (the object holding the `macros` array)
 /// into WebProbe's macros: an existing macro of the same name is replaced,
 /// others are added. Parameter types WebProbe cannot substitute (anything but
-/// `url`, `body_url_encoded` and `json`) and custom parameters that cannot be
+/// `url`, `body_url_encoded`, `body_multipart` and `json`) and custom parameters that cannot be
 /// read are noted.
 pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &mut Vec<String>) {
     let Some(list) = json.get("macros").and_then(Value::as_array) else {
@@ -4223,9 +4223,9 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
                     .unwrap_or_default()
                     .to_string();
                 let kind = p.get("type").and_then(Value::as_str).unwrap_or("url");
-                if !matches!(kind, "url" | "body_url_encoded" | "json") {
+                if !matches!(kind, "url" | "body_url_encoded" | "body_multipart" | "json") {
                     notes.push(format!(
-                        "macro {name:?} item {}: parameter {pname:?} of type {kind} is not supported; it is filled only where it appears as a query, form or JSON value",
+                        "macro {name:?} item {}: parameter {pname:?} of type {kind} is not supported; it is filled only where it appears as a query, form, multipart or JSON value",
                         i + 1
                     ));
                 }
