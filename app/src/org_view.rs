@@ -6,6 +6,8 @@ use crate::*;
 pub struct OrgView {
     /// Selected Organizer item.
     pub sel: Option<u64>,
+    /// Ctrl and Shift click: the items the row menu and Delete act on.
+    pub multi: table::MultiSelect,
     /// Selected Organizer collection; 0 is the Inbox.
     pub coll: u64,
     pub search: String,
@@ -59,7 +61,12 @@ impl OrgKey {
             && self.status.is_none_or(|s| item.status == s)
             && (self.search.is_empty()
                 || item.name.to_ascii_lowercase().contains(&self.search)
-                || item.note.to_ascii_lowercase().contains(&self.search))
+                || item.note.to_ascii_lowercase().contains(&self.search)
+                || item
+                    .service_host
+                    .to_ascii_lowercase()
+                    .contains(&self.search)
+                || item.request.to_ascii_lowercase().contains(&self.search))
             && (self.by_method.is_all()
                 || self
                     .by_method
@@ -68,6 +75,11 @@ impl OrgKey {
 }
 
 impl OrgView {
+    /// The ids of the Contents table's rows, in its order.
+    pub fn order(&self) -> Vec<u64> {
+        self.rows.rows().iter().map(|(item, _)| item.id).collect()
+    }
+
     /// What the Contents table shows now, at the Organizer's `revision`.
     pub fn key(&self, revision: u64, status: Option<crate::organizer::Status>) -> OrgKey {
         OrgKey {
@@ -109,6 +121,7 @@ impl Default for OrgView {
     fn default() -> Self {
         OrgView {
             sel: None,
+            multi: table::MultiSelect::default(),
             coll: 0,
             search: String::new(),
             by_method: Default::default(),
