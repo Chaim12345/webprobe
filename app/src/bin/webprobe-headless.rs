@@ -2770,6 +2770,7 @@ fn scan_urls(mut args: Vec<String>) {
     // An item of a Burp file has its response from there.
     let mut answered = !burp_items.is_empty();
     sent.extend(burp_items);
+    let mut operations = Vec::new();
     let mut api_tests_failed = 0;
     let mut api_test_cases: Vec<webprobe_report::junit::ApiTestCase> = Vec::new();
     for (file, ops, ws) in &api_requests {
@@ -2814,7 +2815,7 @@ fn scan_urls(mut args: Vec<String>) {
                 },
             }
         }));
-        sent.extend(run.entries);
+        operations.extend(run.entries);
     }
     for what in &api_collections {
         let set = collection_source(
@@ -2861,15 +2862,15 @@ fn scan_urls(mut args: Vec<String>) {
                     }),
             );
         }
-        sent.extend(set.entries);
+        operations.extend(set.entries);
     }
     missing_data_notes(&shared);
-    answered |= !sent.iter().all(webprobe_core::crawl::no_response);
+    answered |= !(sent.iter().chain(&operations)).all(webprobe_core::crawl::no_response);
     if !sent.is_empty() {
         scan::audit_requests(&shared, sent);
     }
     let first_item = shared.ids.next_crawl.load(Ordering::SeqCst);
-    scan::crawl_and_audit(&shared, &args, !crawl);
+    scan::audit_operations_and_crawl(&shared, &args, !crawl, operations);
     // crawl_and_audit returns once the last item's audit has finished.
     shared.scan.wait_idle(None);
     let unreached = webprobe_core::crawl::without_answer(&shared, &args, first_item);

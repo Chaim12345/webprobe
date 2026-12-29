@@ -83,11 +83,20 @@ fn is_graphql(e: &HistEntry) -> bool {
 pub(super) struct Definitions {
     read: BTreeSet<String>,
     sent: BTreeSet<String>,
+    /// The locations of operations the caller gave the scan, audited already.
+    given: BTreeSet<String>,
     /// The origins asked for a GraphQL API in the usual places.
     asked: BTreeSet<String>,
 }
 
 impl Definitions {
+    pub(super) fn knowing(given: BTreeSet<String>) -> Self {
+        Self {
+            given,
+            ..Self::default()
+        }
+    }
+
     /// Send the operations of each definition among `items`, which the crawl
     /// from `start` brought, and return them as items. What the run has
     /// `audited` is not sent again.
@@ -235,7 +244,10 @@ impl Definitions {
                 req_raw: op.raw.clone().into(),
                 ..Default::default()
             });
-            if run.audited.contains(&location) || !self.sent.insert(location) {
+            if run.audited.contains(&location)
+                || self.given.contains(&location)
+                || !self.sent.insert(location)
+            {
                 continue;
             }
             if let Ok(item) = crate::crawl::fetch_operation(shared, op.https, &op.raw) {

@@ -1278,7 +1278,14 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
 /// add what it finds to the site map; nothing is audited, passively or
 /// actively.
 pub fn crawl_only(shared: &Arc<Shared>, start_urls: &[String]) {
-    crawl_run(shared, start_urls, false, true, 0);
+    crawl_run(
+        shared,
+        start_urls,
+        false,
+        true,
+        0,
+        GivenOperations::default(),
+    );
 }
 
 /// `collect_gen` is the REST API collection this crawl may write, or 0 when
@@ -1292,7 +1299,46 @@ pub fn crawl_and_audit_collecting(
     if !audit_can_run(shared) {
         return;
     }
-    crawl_run(shared, start_urls, audit_only, false, collect_gen);
+    let given = GivenOperations::default();
+    crawl_run(shared, start_urls, audit_only, false, collect_gen, given);
+}
+
+/// Operations of an API definition that the caller gave the scan and sent.
+#[derive(Default)]
+struct GivenOperations {
+    /// The locations of those audited already.
+    audited: std::collections::BTreeSet<String>,
+    /// Those that were refused for want of a login. A crawl sends them with the
+    /// scan's session, and only what it did not send is audited as it is.
+    refused: Vec<HistEntry>,
+}
+
+/// Audit the `operations` of an API definition, and crawl and audit from
+/// `start_urls`. A definition the crawl finds by itself is mostly the same
+/// one: an operation in both is audited, and its issues listed, once.
+pub fn audit_operations_and_crawl(
+    shared: &Arc<Shared>,
+    start_urls: &[String],
+    audit_only: bool,
+    operations: Vec<HistEntry>,
+) {
+    if audit_only || start_urls.is_empty() {
+        if !operations.is_empty() {
+            audit_requests(shared, operations);
+        }
+        return crawl_and_audit(shared, start_urls, audit_only);
+    }
+    if !audit_can_run(shared) {
+        return;
+    }
+    let (refused, answered): (Vec<_>, Vec<_>) =
+        (operations.into_iter()).partition(|e| matches!(e.status.trim(), "401" | "403"));
+    let audited = answered.iter().map(super::item_location).collect();
+    if !answered.is_empty() {
+        audit_requests(shared, answered);
+    }
+    let given = GivenOperations { audited, refused };
+    crawl_run(shared, start_urls, false, false, 0, given);
 }
 
 /// Engines `crawl::browser_crawl` drives over DevTools: Chromium (the
@@ -1352,6 +1398,7 @@ fn crawl_run(
     audit_only: bool,
     crawl_only: bool,
     collect_gen: u64,
+    given: GivenOperations,
 ) {
     // Started outside the task queue (the REST API, headless): a stop left
     // by an earlier cancelled scan must not end this one before it starts.
@@ -1421,7 +1468,7 @@ fn crawl_run(
     // `Answers`.
     let mut answers = Answers::default();
     // The API definitions the run has read.
-    let mut definitions = super::api_definitions::Definitions::default();
+    let mut definitions = super::api_definitions::Definitions::knowing(given.audited);
     // Pages the run's crawls fetched and expanded, so a later crawl does not
     // fetch what an earlier one covered (#828).
     let mut memory = crate::crawl::CrawlMemory::default();
@@ -1716,6 +1763,12 @@ fn crawl_run(
         // #2259: links that only the answers to the audit have.
         let late = (!audit_only).then(|| crate::net::late_links::watch(shared, &pending));
         let mut state = AuditState::default();
+        let left: Vec<HistEntry> = (given.refused.into_iter())
+            .filter(|e| !audited.contains(&super::item_location(e)))
+            .collect();
+        if !left.is_empty() && !audit_items(shared, left, collect_gen, false, &mut state) {
+            return;
+        }
         if !audit_items(shared, pending, collect_gen, true, &mut state) {
             return;
         }
