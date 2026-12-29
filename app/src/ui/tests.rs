@@ -6314,6 +6314,7 @@ mod site_map_window_tests {
                 "Scan",
                 "Passively scan this host",
                 "Actively scan this host",
+                "Send to Authorization",
                 "Engagement tools",
                 "Issues",
                 "Delete item",
@@ -6328,6 +6329,38 @@ mod site_map_window_tests {
                 "Site map documentation",
             ]
         );
+    }
+
+    /// Only what the node holds, and only what is in scope is sent.
+    #[test]
+    fn send_to_authorization_tests_what_the_node_holds() {
+        use webprobe_core::authz;
+        let mut app = App::new(net::Shared::in_memory());
+        item(&app, 1, "h.test", "/one");
+        item(&app, 2, "h.test", "/two");
+        item(&app, 3, "api.test", "/elsewhere");
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx, host_menu);
+        click_text(
+            &ctx,
+            &mut app,
+            host_menu,
+            "Send to Authorization",
+            egui::PointerButton::Primary,
+        );
+        crate::item_commands::settle(&mut app);
+        assert!(app.tab == crate::ui::Tab::Target);
+        assert_eq!(app.target.sub, crate::authz_view::SUB_TAB);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while authz::progress(&app.shared).running {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let rows = authz::current(&app.shared).rows.clone();
+        let urls: Vec<&str> = rows.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(urls.len(), 2, "{urls:?}");
+        assert!(urls.iter().all(|u| u.contains("h.test/")), "{urls:?}");
+        assert!(rows.iter().all(|r| r.note == "out of scope"));
     }
 
     #[test]

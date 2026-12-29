@@ -157,7 +157,7 @@ session and with none, and marks which ones are not enforced.
 
 - **Native:** Target > Authorization (`api_client/src/authz/mod.rs`, `src/authz_view.rs`): each request
   again as up to 8 identities and with no credential, a verdict per identity, the lowest one that
-  still gets the answer. For history items, a URL prefix, or live as proxied traffic arrives
+  still gets the answer. For history items, a site map branch, or live as proxied traffic arrives
   (`api_client/src/authz/follow.rs`). `webprobe-headless authz` and the `authz_*` agent tools run it on
   items and prefixes, `webprobe-headless proxy --authz-live` and `authz_live` live. An expression
   says which requests live replay takes (`api_client/src/authz/live_filter.rs`); without one it
@@ -173,9 +173,8 @@ session and with none, and marks which ones are not enforced.
   `a_rule_alone_says_what_is_taken`, `a_headless_proxy_tests_what_it_sees_and_saves_the_rows`,
   `live_replay_is_switched_by_its_tool_and_keeps_to_the_origins`,
   `a_csv_has_a_group_of_columns_for_each_identity_and_no_formula`.
-- **Missing:** "Send to Authorization" on a site map branch; match and replace rules for one
-  identity's requests with regular expressions and in headers (a placeholder is a plain text in the
-  URL and body).
+- **Missing:** match and replace rules for one identity's requests with regular expressions and in
+  headers (a placeholder is a plain text in the URL and body).
 - **Not compared:** the BApp was not run on the same site.
 
 ### 7. Active Scan++: partly
