@@ -306,12 +306,21 @@ fn one_search(app: &mut App, ui: &mut Ui) {
             SearchKind::References => "https://host/path, host or /path",
             SearchKind::Parameters => "Name, value or name=value",
         };
+        // Opened with no term yet: what is typed is the term.
+        let drawn = egui::Id::unique("locator_drawn");
+        let pass = ui.ctx().cumulative_pass_nr();
+        let before: Option<u64> = ui.data(|d| d.get_temp(drawn));
+        ui.data_mut(|d| d.insert_temp(drawn, pass));
+        let opened = before.is_none_or(|before| before + 1 < pass);
         let field = ui.add(
             egui::TextEdit::singleline(&mut app.search.query)
                 .desired_width((ui.available_width() - 520.0).clamp(160.0, 520.0))
                 .hint_text(hint)
                 .font(egui::TextStyle::Monospace),
         );
+        if opened && app.search.query.is_empty() {
+            field.request_focus();
+        }
         go |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.label(RichText::new("Where").size(12.0).color(theme::ink_faint()));
         let field = ui.add(
@@ -586,6 +595,35 @@ mod mark_tests {
         let found = (count(true), count(false), delay.as_secs_f64());
         out.drop_without_applying_deltas();
         found
+    }
+
+    /// The magnifier, then the term: no click on the field in between.
+    #[test]
+    fn a_search_without_a_term_opens_with_the_keyboard_in_its_field() {
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<egui::Event>, search: bool| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                if search {
+                    search_view(&mut app, ui);
+                }
+            })
+            .drop_without_applying_deltas();
+            app.search.query.clone()
+        };
+        frame(vec![], false);
+        frame(vec![], true);
+        let typed = |text: &str| vec![egui::Event::Text(text.into())];
+        assert_eq!(frame(typed("key"), true), "key");
+        // Back from another tab the term stands, and nothing is typed into it.
+        frame(vec![], false);
+        frame(vec![], false);
+        frame(vec![], true);
+        assert_eq!(frame(typed("x"), true), "key");
     }
 
     #[test]
