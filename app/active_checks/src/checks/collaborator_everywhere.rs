@@ -360,6 +360,7 @@ pub fn run_point_checks_counted(
                 cmd_reported: false,
                 xpath_reported: false,
                 in_script_or_attribute: false,
+                slow_pattern: false,
             };
             // scanner.frequently_occurring_insertion_points: a frequent
             // point whose lightweight audit shows no processing is done.

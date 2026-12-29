@@ -680,7 +680,7 @@ fn note_cookies(cookies: &mut Vec<TokenCookie>, request: &[u8], resp: &[u8]) {
 
 /// The answered rows of a host that came after `at`. All of them when older
 /// rows were removed: what was found in those stays known.
-fn ids_after(store: &ProxyHistory, at: &mut Cursor, host: &str, port: u16) -> Vec<u64> {
+pub(super) fn ids_after(store: &ProxyHistory, at: &mut Cursor, host: &str, port: u16) -> Vec<u64> {
     let mut read = || {
         store.read_new(at, |row| {
             let its = row.source.is_proxy() && row.port == port && row.host() == host;

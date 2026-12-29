@@ -198,7 +198,7 @@ fn listed(issue_name: &str) -> Option<&'static str> {
         | "Server-side parameter pollution (structured data)"
         | "LLM prompt injection" => SOME,
         "XML external entity injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:L",
-        "XML entity expansion" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+        "Regular expression denial of service" | "XML entity expansion" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
         "Server-side prototype pollution" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
         "HTTP PUT method is enabled" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
         "HTTP request smuggling" => ANY_USER_HARD,

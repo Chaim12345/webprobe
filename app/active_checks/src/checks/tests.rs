@@ -347,6 +347,7 @@ fn registry_order_is_pinned() {
     assert_eq!(
         points,
         [
+            "active.regular-expression-dos",
             "active.light-probes",
             "active.external-interaction",
             "active.os-command-injection",
@@ -390,6 +391,7 @@ fn registry_order_is_pinned() {
             "active.ssrf-in-band",
             "active.xxe-in-value",
             "active.xml-entity-expansion-in-value",
+            "active.markdown-link-xss",
         ]
     );
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.
@@ -406,6 +408,7 @@ fn registry_order_is_pinned() {
             "active.suspicious-input-transformation-stored",
             "active.static-js-stored",
             "active.server-side-template-injection-stored",
+            "active.markdown-link-xss-stored",
         ]
     );
     let requests: Vec<(&str, Scope, Option<&str>)> = REQUEST_CHECKS
@@ -669,6 +672,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.log4shell",
         "active.struts-content-type",
         "active.jsonp-callback",
+        "active.regular-expression-dos",
     ];
     let issues = POINT_CHECKS
         .iter()

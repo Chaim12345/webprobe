@@ -230,6 +230,8 @@ const USER_FIELDS: &[&str] = &[
 /// Accounts most applications have. The name a crawl types into a login is
 /// mostly one that does not exist.
 const COMMON_ACCOUNTS: [&str; 4] = ["admin", "administrator", "test", "user"];
+/// How often a name is tried when its answers do not agree.
+const NAME_ATTEMPTS: usize = 3;
 const PASSWORD_FIELDS: &[&str] = &["password", "pass", "pwd", "passwd"];
 
 /// The top-level string fields of a form or JSON object body, in order.
@@ -407,20 +409,37 @@ impl RequestCheck for UsernameEnumeration {
             return;
         }
         let mut found = None;
-        for name in &names {
-            let Some(first) = ask(name) else { return };
-            if first.0 == nobody.0 {
-                continue;
-            }
+        // Another check may change the accounts meanwhile: one answer that does
+        // not fit is asked again, and then has to fit twice. Not at a sign-up,
+        // where asking makes the account.
+        let attempts = if sign_up(&cx.entry.path) {
+            1
+        } else {
+            NAME_ATTEMPTS
+        };
+        'names: for name in &names {
             let letters = name.split('@').next().unwrap_or_default().chars().count();
-            let (Some(again), Some(control)) =
-                (ask(name), ask(&named(&rnd_letters(letters.max(3)))))
-            else {
-                return;
-            };
-            if again.0 == first.0 && control.0 == nobody.0 {
-                found = Some((name.clone(), first));
-                break;
+            for attempt in 1..=attempts {
+                let Some(first) = ask(name) else { return };
+                if first.0 == nobody.0 {
+                    continue 'names;
+                }
+                let mut fits = true;
+                for _ in 0..attempt.min(2) {
+                    let (Some(again), Some(control)) =
+                        (ask(name), ask(&named(&rnd_letters(letters.max(3)))))
+                    else {
+                        return;
+                    };
+                    fits = again.0 == first.0 && control.0 == nobody.0;
+                    if !fits {
+                        break;
+                    }
+                }
+                if fits {
+                    found = Some((name.clone(), first));
+                    break 'names;
+                }
             }
         }
         let Some((known, first)) = found else {
@@ -753,6 +772,19 @@ pub fn auth_guess_field(fields: &[(String, String)]) -> Option<(String, String)>
         .map(|(k, v)| (k.clone(), v.clone()))
 }
 
+/// Whether `path` is where an account is made.
+fn sign_up(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or_default();
+    path.rsplit('/').any(|part| {
+        let part: String = (part.chars().filter(char::is_ascii_alphabetic))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        ["register", "registration", "signup", "createaccount"]
+            .iter()
+            .any(|w| part.starts_with(w))
+    })
+}
+
 /// A wrong guess shaped like `original`: digits for a code, letters and
 /// digits for a password; never the original.
 fn wrong_guess(original: &str) -> String {
@@ -823,6 +855,10 @@ impl RequestCheck for AuthAttemptsNotRateLimited {
         let Some((json, fields)) = body_fields(&cx.req) else {
             return;
         };
+        // Nothing is guessed at a sign-up: the second time the account exists.
+        if sign_up(&cx.entry.path) {
+            return;
+        }
         let Some((field, original)) = auth_guess_field(&fields) else {
             return;
         };
@@ -907,6 +943,16 @@ impl RequestCheck for AuthAttemptsNotRateLimited {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sign_up_is_known_by_its_path() {
+        for path in ["/users/v1/register", "/sign-up?next=/", "/signup.php"] {
+            assert!(super::sign_up(path), "{path}");
+        }
+        for path in ["/users/v1/login", "/sessions?from=/register", "/"] {
+            assert!(!super::sign_up(path), "{path}");
+        }
+    }
+
     #[test]
     fn throttled_answers_are_recognised() {
         let r =

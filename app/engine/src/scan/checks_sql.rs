@@ -247,7 +247,9 @@ pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
         };
         // The quote must bring the error again and the value as it was must
         // not: a page whose errors come and go by themselves proves nothing.
-        if reported.is_some() && probe("").is_none() && probe(added[0]) == Some(found) {
+        let mut again = || probe("").is_none() && probe(added[0]) == Some(found);
+        // Nothing but the time tells a general error from any other failure.
+        if reported.is_some() && again() && (db != usize::MAX || again()) {
             return reported;
         }
     }

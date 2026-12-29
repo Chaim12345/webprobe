@@ -464,6 +464,7 @@ pub static STORED_CHECKS: &[&dyn StoredCheck] = &[
     &SuspiciousInputTransformationStored,
     &StaticJsStored,
     &stored_template::TemplateInjectionStored,
+    &MarkdownLinkStored,
 ];
 
 /// Before stage A4 of a batch: every GET or HEAD item is requested once

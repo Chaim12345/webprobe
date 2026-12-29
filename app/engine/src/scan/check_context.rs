@@ -672,6 +672,10 @@ pub struct PointRun<'a> {
     pub xpath_reported: bool,
     /// A plain word sent at this point came back in a script or an attribute.
     pub in_script_or_attribute: bool,
+    /// A regular expression takes exponential time on this value: an ordinary
+    /// payload with a long word in it would keep the server busy for good, so
+    /// no further check runs here.
+    pub slow_pattern: bool,
 }
 
 #[cfg(test)]
