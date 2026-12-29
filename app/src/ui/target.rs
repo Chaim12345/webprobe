@@ -2512,7 +2512,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     )
                                     .clicked()
                                 {
-                                    app.target.node = Some((origin.clone(), path.clone()));
+                                    let node = Some((origin.clone(), path.clone()));
+                                    app.target.links.node_picked(&app.target.node, &node);
+                                    app.target.node = node;
                                 }
                             }
                             return;
@@ -2535,6 +2537,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 0,
                             );
                         }
+                        app.target.links.node_picked(&app.target.node, &picked);
                         app.target.node = picked;
                     });
             });
@@ -2555,11 +2558,14 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     (&mut app.target.site_rows, &mut app.target.site_rows_build),
                     &mut app.target.site_multi,
                     "site-rows",
-                    shown,
+                    shown.clone(),
                     &contents,
                 );
                 let rows = app.target.site_rows.clone();
                 let items = Items::of(&app.shared);
+                let current = rows.unread(&shown, &contents) == Some(0);
+                let (entry, node) = (&mut app.target.entry, &app.target.node);
+                (app.target.links).follow(&contents, node, &rows, current, &items, entry);
                 let tabs = app.target.site_tabs;
                 if tabs && let Some(tab) = sub_tabs(ui, &SITE_TABS, app.target.site_tab) {
                     app.target.site_tab = tab;
@@ -2585,6 +2591,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 |r| r.key,
                             ) && let Some(entry) = app.target.entry
                             {
+                                app.target.links.leave();
                                 let shift = ui.input(|i| i.modifiers.shift);
                                 app.target.site_multi.click(
                                     &rows.keys,
@@ -2597,25 +2604,43 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let mut tab_view = app.target.site_tabs;
                             let team = crate::team_ui::row_map(app);
                             let job_free = app.eng.job.is_none();
-                            let clicks = site_contents_table(
-                                ui,
-                                "site_contents",
-                                &app.shared,
-                                &items,
-                                &rows.rows,
-                                &rows.keys,
-                                &mut st,
-                                app.target.entry,
-                                &multi,
-                                &team,
-                                job_free,
-                                &mut tab_view,
-                            );
+                            let found = (app.target.links).height(rows.rows.len(), ui);
+                            let size = ui.available_size() - egui::vec2(0.0, found);
+                            let table = |ui: &mut Ui| {
+                                site_contents_table(
+                                    ui,
+                                    "site_contents",
+                                    &app.shared,
+                                    &items,
+                                    &rows.rows,
+                                    &rows.keys,
+                                    &mut st,
+                                    app.target
+                                        .entry
+                                        .filter(|_| app.target.links.shown().is_none()),
+                                    &multi,
+                                    &team,
+                                    job_free,
+                                    &mut tab_view,
+                                )
+                            };
+                            let clicks = if rows.rows.is_empty() && found > 0.0 {
+                                TableClicks::default()
+                            } else {
+                                ui.allocate_ui(size, table).inner
+                            };
+                            if found > 0.0
+                                && let Some((e, cmd)) =
+                                    app.target.links.show(ui, "site_links", &contents)
+                            {
+                                site_rows_command(app, &[e], cmd);
+                            }
                             app.target.table = st;
                             app.target.site_multi = multi;
                             app.target.site_tabs = tab_view;
                             if clicks.pick.is_some() {
                                 app.target.entry = clicks.pick;
+                                app.target.links.leave();
                             }
                             if let Some((key, ctrl, shift)) = clicks.click {
                                 app.target.site_multi.click(&rows.keys, key, ctrl, shift);
@@ -2657,7 +2682,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 return;
                             }
                             let e = app.target.entry;
-                            let e = e.and_then(|key| contents.find_shown(&app.shared, key));
+                            let found = app.target.links.shown();
+                            let only_found = found.is_some();
+                            let e = found.or_else(|| contents.find_shown(&app.shared, e?));
                             // #2099: how a crawled page looked and was found.
                             app.target.page.follow(&app.shared, e.as_deref());
                             if app.target.page.tabs(ui) {
@@ -2668,7 +2695,12 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let (req, resp) = site_messages(e.as_deref());
                             let menu = e.as_deref().map(|e| {
                                 let crawled = app.target.entry.is_some_and(|key| key.0);
-                                ViewMenu::new(app, "Target", || e.clone()).row_of(crawled)
+                                let menu = ViewMenu::new(app, "Target", || e.clone());
+                                if only_found {
+                                    menu
+                                } else {
+                                    menu.row_of(crawled)
+                                }
                             });
                             // #1693: stored bodies are known by their place in
                             // the store; the panes need not fingerprint them.
@@ -3617,6 +3649,7 @@ fn site_window_body(
                                 0,
                             );
                         }
+                        w.links.node_picked(&w.node, &picked);
                         w.node = picked;
                     });
             });
@@ -3643,10 +3676,12 @@ fn site_window_contents(
         (&mut w.rows, &mut w.rows_build),
         &mut w.multi,
         "site-window-rows",
-        shown,
+        shown.clone(),
         contents,
     );
     let items = Items::of(&app.shared);
+    let current = w.rows.unread(&shown, contents) == Some(0);
+    (w.links).follow(contents, &w.node, &w.rows, current, &items, &mut w.entry);
     // Filtered again only when the rows or the text change.
     let at = std::sync::Arc::as_ptr(&w.rows) as usize;
     let count = w.rows.keys.len();
@@ -3686,33 +3721,52 @@ fn site_window_contents(
         .vertical(|mut col| {
             col.cell(|ui| {
                 if show_table {
-                    clicks = site_contents_table(
-                        ui,
-                        "site_window_contents",
-                        &app.shared,
-                        &items,
-                        rows,
-                        order,
-                        &mut w.table,
-                        w.entry,
-                        &w.multi,
-                        &team,
-                        job_free,
-                        &mut tab_view,
-                    );
+                    let found = w.links.height(rows.len(), ui);
+                    let size = ui.available_size() - egui::vec2(0.0, found);
+                    if !rows.is_empty() || found == 0.0 {
+                        let table = |ui: &mut Ui| {
+                            site_contents_table(
+                                ui,
+                                "site_window_contents",
+                                &app.shared,
+                                &items,
+                                rows,
+                                order,
+                                &mut w.table,
+                                w.entry.filter(|_| w.links.shown().is_none()),
+                                &w.multi,
+                                &team,
+                                job_free,
+                                &mut tab_view,
+                            )
+                        };
+                        clicks = ui.allocate_ui(size, table).inner;
+                    }
+                    if found > 0.0
+                        && let Some((e, cmd)) = w.links.show(ui, "site_window_links", contents)
+                    {
+                        site_rows_command(app, &[e], cmd);
+                    }
                 }
             });
             col.cell(|ui| {
                 if !show_messages {
                     return;
                 }
-                let e = (w.entry)
-                    .and_then(|key| contents.find_shown(&app.shared, key))
+                let found = w.links.shown();
+                let only_found = found.is_some();
+                let e = found
+                    .or_else(|| contents.find_shown(&app.shared, w.entry?))
                     .filter(|e| crate::detail_view::at_hand(&app.shared, e));
                 let (req, resp) = site_messages(e.as_deref());
                 let menu = e.as_deref().map(|e| {
                     let crawled = w.entry.is_some_and(|key| key.0);
-                    ViewMenu::new(app, "Target", || e.clone()).row_of(crawled)
+                    let menu = ViewMenu::new(app, "Target", || e.clone());
+                    if only_found {
+                        menu
+                    } else {
+                        menu.row_of(crawled)
+                    }
                 });
                 w.req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
                 w.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
@@ -3748,6 +3802,7 @@ fn site_window_contents(
     app.target.site_tabs = tab_view;
     if clicks.pick.is_some() {
         w.entry = clicks.pick;
+        w.links.leave();
     }
     if let Some((key, ctrl, shift)) = clicks.click {
         w.multi.click(order, key, ctrl, shift);
