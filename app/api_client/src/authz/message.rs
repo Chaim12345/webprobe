@@ -99,6 +99,7 @@ pub fn unsupplied_token(raw: &[u8], identity: &Identity) -> Option<String> {
                 Place::Placeholder => util::find_sub(raw, r.field().as_bytes()).is_some(),
                 Place::Cookie => false,
             })
+            && !identity.remove_params.contains(name)
     })
 }
 
@@ -230,10 +231,23 @@ pub fn url_carries_credential(target: &str) -> bool {
     let Some((_, query)) = target.split_once('?') else {
         return false;
     };
-    query.split('&').any(|pair| {
-        let name = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
-        CREDENTIAL_PARAMS.contains(&name.as_str())
-    })
+    query
+        .split('&')
+        .any(|pair| is_credential_param(pair.split('=').next().unwrap_or("")))
+}
+
+/// Whether the name of a parameter says that its value is a secret. Wider
+/// than [`is_credential_param`]: hiding too much does no harm.
+pub fn names_secret(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    is_credential_param(name)
+        || CREDENTIAL_PARTS.iter().any(|p| lower.contains(p))
+        || ["pass", "pwd"].iter().any(|p| lower.contains(p))
+}
+
+/// Whether a parameter called `name` usually holds a credential.
+pub fn is_credential_param(name: &str) -> bool {
+    CREDENTIAL_PARAMS.contains(&name.to_ascii_lowercase().as_str())
 }
 
 /// The bytes of the words `a` and `b` both have, wherever they stand.
