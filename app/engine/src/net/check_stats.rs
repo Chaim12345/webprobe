@@ -8,6 +8,7 @@
 //! crawl and stage requests that belong to no single check count there too).
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,11 @@ pub struct ScanWaits {
     timed_alone: AtomicU64,
     timed_again: AtomicU64,
     phases: webprobe_support::sync::Mutex<Vec<(&'static str, Duration)>>,
+    /// When the first phase began.
+    began: OnceLock<Instant>,
+    /// How long after that the first issue of each kind of check came.
+    first_passive: OnceLock<Duration>,
+    first_active: OnceLock<Duration>,
 }
 
 /// The scan's waits, to add to.
@@ -132,10 +138,25 @@ pub struct PhaseClock {
 
 /// Begin `phase`. The same phase of a later run is added to it.
 pub fn phase(shared: &Shared, phase: &'static str) -> PhaseClock {
+    let (waits, started) = (waits(shared), Instant::now());
+    waits.began.get_or_init(|| started);
     PhaseClock {
-        waits: waits(shared),
+        waits,
         phase,
-        started: Instant::now(),
+        started,
+    }
+}
+
+/// A check reported an issue. Before a scan's first phase nothing is timed.
+pub fn found(shared: &Shared, active: bool) {
+    let waits = waits(shared);
+    let first = if active {
+        &waits.first_active
+    } else {
+        &waits.first_passive
+    };
+    if let Some(began) = waits.began.get() {
+        first.get_or_init(|| began.elapsed());
     }
 }
 
@@ -164,6 +185,10 @@ pub struct Report {
     pub requests_total: u64,
     pub unattributed: u64,
     pub phases: Vec<PhaseTime>,
+    /// From the start of the first phase to the first issue of a passive and
+    /// of an active check.
+    pub first_passive_millis: Option<u64>,
+    pub first_active_millis: Option<u64>,
     pub waits: WaitReport,
     pub checks: Vec<CheckStat>,
 }
@@ -182,9 +207,15 @@ pub fn report(shared: &Shared) -> Report {
                 millis: time.as_millis() as u64,
             })
             .collect(),
+        first_passive_millis: millis_of(&waits(shared).first_passive),
+        first_active_millis: millis_of(&waits(shared).first_active),
         waits: waits(shared).report(),
         checks,
     }
+}
+
+fn millis_of(time: &OnceLock<Duration>) -> Option<u64> {
+    time.get().map(|time| time.as_millis() as u64)
 }
 
 /// Count one run of `check` that sent `sent` requests and took `elapsed`.
@@ -275,6 +306,23 @@ mod tests {
                 .iter()
                 .any(|r| r.check == "c" && r.runs == 1)
         );
+    }
+
+    #[test]
+    fn the_first_finding_of_each_kind_is_timed() {
+        let shared = Shared::in_memory();
+        // An issue of no scan.
+        found(&shared, true);
+        assert_eq!(report(&shared).first_active_millis, None);
+        let _clock = phase(&shared, "crawl");
+        std::thread::sleep(Duration::from_millis(5));
+        found(&shared, true);
+        let first = report(&shared).first_active_millis;
+        assert!(first.is_some_and(|ms| ms >= 5), "{first:?}");
+        std::thread::sleep(Duration::from_millis(5));
+        found(&shared, true);
+        assert_eq!(report(&shared).first_active_millis, first);
+        assert_eq!(report(&shared).first_passive_millis, None);
     }
 
     #[test]
