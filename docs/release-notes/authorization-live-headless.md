@@ -21,4 +21,6 @@ seconds for the requests that are left.
 
 **The agent tool `authz_live`** switches it on and off, pauses it, sets the filter
 and tells what is waiting. It keeps to the origins the call names, inside the
-project's scope. `authz_results` reads the rows.
+project's scope. State-changing methods are sent only when that call allows them:
+the permission ends with that live replay, and your own "Include state-changing
+methods" box and runs are not touched. `authz_results` reads the rows.
