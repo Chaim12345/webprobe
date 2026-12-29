@@ -243,6 +243,8 @@ pub(crate) mod late_links;
 #[cfg(test)]
 mod late_links_tests;
 mod log_store;
+#[cfg(test)]
+mod send_stages_tests;
 mod tool_hooks;
 #[cfg(test)]
 mod tool_hooks_tests;
