@@ -82,6 +82,7 @@ fn points_reported(check: &dyn PointCheck, port: u16, req: &str) -> Vec<String> 
                 cmd_reported: false,
                 xpath_reported: false,
                 in_script_or_attribute: false,
+                slow_pattern: false,
             };
             let before = cx.shared.issues.lock().len();
             check.run(&cx, &mut ScanState::default(), &mut run);
@@ -383,6 +384,24 @@ fn a_login_that_knows_admin_tells_which_accounts_exist() {
                 "Invalid password"
             } else {
                 "Invalid username"
+            },
+        )
+    }));
+}
+
+#[test]
+fn accounts_that_are_gone_for_a_moment_do_not_hide_the_difference() {
+    // As in VAmPI, whose other pages reset the database while the login is
+    // tested: the second question about admin finds no accounts.
+    let asked = AtomicUsize::new(0);
+    assert!(usernames_told_apart(move |req| {
+        let known = req.contains("\"admin\"") && asked.fetch_add(1, Ordering::SeqCst) % 5 != 1;
+        page(
+            "200 OK",
+            if known {
+                "Password is not correct for the given username."
+            } else {
+                "Username does not exist"
             },
         )
     }));

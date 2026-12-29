@@ -296,6 +296,22 @@ fn structured(cx: &ScanCtx, v: &str, send: &Sender) -> Found {
     if a(&cresp) != a(&plain) && !member {
         return None;
     }
+    // As for the query string: a server that wavers. Each value again, in
+    // other orders.
+    for order in [[2, 0, 3, 1], [1, 3, 0, 2]] {
+        for i in order {
+            let plain_value = v.to_string();
+            let (value, before) = [
+                (&closed, &cresp),
+                (&bare, &bresp),
+                (&control, &ctl),
+                (&plain_value, &plain),
+            ][i];
+            if a(&send(value)?.1) != a(before) {
+                return None;
+            }
+        }
+    }
     Some((
         SSPP_JSON_ISSUE,
         format!(

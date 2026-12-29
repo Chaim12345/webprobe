@@ -112,6 +112,13 @@ fn probe(
     if fc == sc || class(&third, &v) != sc {
         return None;
     }
+    // Another fresh value has to go the same way: a page may differ because
+    // something else on it changed meanwhile.
+    let v2 = rnd();
+    let q2 = with_param(req, name, &v2, in_body);
+    if class(&send(&q2)?, &v2) != fc || class(&send(&q2)?, &v2) != sc {
+        return None;
+    }
     let mut best = 0;
     for _ in 0..2 {
         let w = rnd();
@@ -123,7 +130,8 @@ fn probe(
             .flatten()
             .filter(|r| class(r, &w) == fc)
             .count();
-        if wins < 2 {
+        // By now the value is used up.
+        if wins < 2 || class(&send(&group[0])?, &w) != sc {
             return None;
         }
         best = best.max(wins);
@@ -261,6 +269,36 @@ mod tests {
     #[test]
     fn an_atomic_redemption_is_not() {
         assert_eq!(run(false), None);
+    }
+
+    #[test]
+    fn a_page_that_changes_by_itself_is_not_a_race() {
+        // As NodeGoat's list of benefits: the answer shows another row too,
+        // which other requests set back and forth.
+        let asked = std::cell::Cell::new(0);
+        let page = |text: &str| format!("HTTP/1.1 200 OK\r\n\r\n{text}").into_bytes();
+        for turns in [vec![1, 3], vec![1, 4, 6, 8]] {
+            asked.set(0);
+            let row = || {
+                if turns.iter().filter(|t| **t <= asked.get()).count() % 2 == 1 {
+                    "b"
+                } else {
+                    "a"
+                }
+            };
+            let mut n = 0;
+            let mut rnd = || {
+                n += 1;
+                format!("c{n}")
+            };
+            let mut send = |_: &str| {
+                let answer = page(row());
+                asked.set(asked.get() + 1);
+                Some(answer)
+            };
+            let mut burst = |g: &[String]| g.iter().map(|_| Some(page("a"))).collect();
+            assert!(probe(REQ, "coupon", false, &mut rnd, &mut send, &mut burst).is_none());
+        }
     }
 
     #[test]
