@@ -32,7 +32,7 @@ pub fn run_single_connection(
     let _tool = crate::net::tool_scope("Repeater");
     // Opened for the first request that is sent: a group with nothing to
     // send makes no connection.
-    let mut conn: Option<Result<Conn<UpstreamConn>, String>> = None;
+    let mut conn: Option<Result<Conn<UpstreamConn>, H2GroupError>> = None;
     for (n, item) in items.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return SequenceEnd::Cancelled(n);
@@ -47,7 +47,7 @@ pub fn run_single_connection(
             }
         };
         let conn = conn.get_or_insert_with(|| open(shared, first));
-        let outcome = conn.as_mut().map_err(|e| e.clone()).and_then(|conn| {
+        let outcome = conn.as_mut().map_err(|e| e.to_string()).and_then(|conn| {
             h2::request_from_raw(ready.request(), "https")
                 .ok_or_else(|| "h2: request without Host header".to_string())
                 .and_then(|h2req| conn.exchange(&h2req, None).map_err(|e| e.message()))
@@ -66,13 +66,25 @@ pub fn run_single_connection(
     SequenceEnd::Completed
 }
 
+/// Why a group's connection, or one of its requests, got no response. The
+/// text is what the tab shows.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{0}")]
+struct H2GroupError(String);
+
+impl<E: Into<String>> From<E> for H2GroupError {
+    fn from(why: E) -> Self {
+        Self(why.into())
+    }
+}
+
 /// The group's connection, to the target of its first item.
-fn open(shared: &Shared, first: &GroupItem) -> Result<Conn<UpstreamConn>, String> {
+fn open(shared: &Shared, first: &GroupItem) -> Result<Conn<UpstreamConn>, H2GroupError> {
     let sni = first.sni.as_deref();
     match group_exchange::open_conn(shared, &first.host, first.port, first.https, true, sni)? {
         conn @ UpstreamConn::Tls(_) => Ok(Conn::new(conn)),
         // h2 without TLS (h2c) is not a Repeater group case.
-        _ => Err("h2 group over cleartext is not supported".to_string()),
+        _ => Err("h2 group over cleartext is not supported".into()),
     }
 }
 
@@ -118,7 +130,7 @@ pub fn run_parallel_single_packet(
         (burst.iter())
             .map(|(_, ready)| {
                 h2::request_from_raw(ready.request(), "https")
-                    .ok_or_else(|| "h2: request without Host header".to_string())
+                    .ok_or_else(|| H2GroupError::from("h2: request without Host header"))
             })
             .collect::<Result<Vec<_>, _>>()
             .and_then(|reqs| {
@@ -137,8 +149,8 @@ pub fn run_parallel_single_packet(
             .position(|s| *s == sid)
             .map(|p| (p + 1, total));
         let response = responses.get_mut(at).and_then(Option::take);
-        let response = response.unwrap_or_else(|| Err("h2: no response".to_string()));
-        let outcome = response.map(|r| (r, place));
+        let response = response.unwrap_or_else(|| Err("h2: no response".into()));
+        let outcome = response.map(|r| (r, place)).map_err(|e| e.0);
         results[n] = Some(group_exchange::finish_item(
             shared, &items[n], ready, outcome,
         ));
@@ -152,14 +164,14 @@ pub fn run_parallel_single_packet(
 }
 
 /// The order the streams were first answered in, and each request's response.
-type Burst = (Vec<u32>, Vec<Result<Vec<u8>, String>>);
+type Burst = (Vec<u32>, Vec<Result<Vec<u8>, H2GroupError>>);
 
 /// Everything of `reqs` but their ends, then the ends in one write.
 fn single_packet(
     shared: &Shared,
     first: &GroupItem,
     reqs: &[h2::H2Request],
-) -> Result<Burst, String> {
+) -> Result<Burst, H2GroupError> {
     use std::io::Write as _;
     let sni = first.sni.as_deref();
     let conn = group_exchange::open_conn(shared, &first.host, first.port, first.https, true, sni)?;
@@ -177,7 +189,7 @@ fn single_packet(
     write(&burst.release)?;
     let arrival = conn.pump_all().map_err(|e| e.message())?;
     let responses = (burst.ids.into_iter())
-        .map(|sid| conn.finish_stream(sid).map_err(|e| e.message()))
+        .map(|sid| conn.finish_stream(sid).map_err(|e| e.message().into()))
         .collect();
     Ok((arrival, responses))
 }
