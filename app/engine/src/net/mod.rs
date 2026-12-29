@@ -252,6 +252,8 @@ mod tool_hooks;
 mod tool_hooks_tests;
 mod tool_log;
 pub mod traffic_log;
+#[cfg(test)]
+mod ws_steps_tests;
 pub use log_store::*;
 pub use tool_log::*;
 mod ui_events;
