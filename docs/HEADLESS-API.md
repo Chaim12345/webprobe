@@ -241,9 +241,10 @@ does not advertise, in the manner of x8 and Burp's Param Miner:
    `--location cookie`. `--list NAME` takes a built-in payload list
    instead, and `--wordlist FILE` a file.
 
-   The agent tool (`word_list`, `word_file`, `record_issues`) and the
-   desktop dialog record each name found as an Information issue with its
-   request and response.
+   The agent tool (`word_list`, `word_file`, `record_issues`), the desktop
+   dialog and the site-map item record each name found as an Information
+   issue with its request and response. `params --issues` prints the same
+   issues after the names; it has no project, so it saves nothing.
 2. Names are sent in batches (128 per request, 32 for headers), each with
    a unique value. A batch whose response differs from the baseline (status,
    or word or line count beyond the noise between two identical requests) is
@@ -262,6 +263,7 @@ does not advertise, in the manner of x8 and Burp's Param Miner:
 | `--batch N` | 128 (32 for headers) | Names per request. |
 | `--threads N` | 8 | Batches at once, up to 64. |
 | `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--issues` | off | After the names, print the issue each one is recorded as: `issue: NAME [severity, confidence] HOST/PATH (location:name)`, or with `--json` one object with `issue`, `severity`, `confidence`, `host`, `path`, `ident` and `insertion_point`. |
 | `--json` | off | One JSON object per name. |
 
 On the BurpSy demo target each page costs 53 requests and finds its

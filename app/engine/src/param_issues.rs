@@ -89,6 +89,37 @@ pub fn record(shared: &Shared, host: &str, base: &[u8], hits: &[ParamHit]) -> us
     added
 }
 
+/// What a command line prints for one recorded issue: the fields that say
+/// what was found and where, without the request and response.
+pub fn summary(issue: &ScanIssue) -> serde_json::Value {
+    serde_json::json!({
+        "issue": issue.name,
+        "severity": issue.sev,
+        "confidence": issue.confidence,
+        "host": issue.host,
+        "path": issue.path,
+        "ident": issue.ident,
+        "insertion_point": issue.insertion_point,
+    })
+}
+
+/// Record `hits` as issues on `host` and return the summary of each issue
+/// now held for that host. Sends nothing.
+pub fn record_and_summarize(
+    shared: &Shared,
+    host: &str,
+    base: &[u8],
+    hits: &[ParamHit],
+) -> Vec<serde_json::Value> {
+    record(shared, host, base, hits);
+    let known = shared.issues.lock();
+    known
+        .iter()
+        .filter(|i| i.host == host)
+        .map(summary)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +145,25 @@ mod tests {
         assert_eq!(issues[0].name, "Hidden cookie");
         assert_eq!(issues[0].path, "/a");
         assert_eq!(issues[0].evidence.len(), 1);
+    }
+
+    #[test]
+    fn the_summary_says_what_was_found_and_where() {
+        let shared = Shared::in_memory();
+        let base = b"GET /a?x=1 HTTP/1.1\r\nHost: h.test\r\n\r\n";
+        let mut other = hit("trace");
+        other.reason = "status 200 -> 500".into();
+        let out = record_and_summarize(&shared, "h.test", base, &[hit("debug"), other]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["issue"], "Hidden cookie");
+        assert_eq!(out[0]["severity"], "info");
+        assert_eq!(out[0]["confidence"], "Firm");
+        assert_eq!(out[0]["host"], "h.test");
+        assert_eq!(out[0]["path"], "/a");
+        assert_eq!(out[0]["ident"], "cookie:debug");
+        assert_eq!(out[1]["confidence"], "Tentative");
+        // No hits, no issues.
+        let empty = Shared::in_memory();
+        assert!(record_and_summarize(&empty, "h.test", base, &[]).is_empty());
     }
 }

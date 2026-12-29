@@ -144,11 +144,13 @@ poisoning.
 - **Exists:** `engine/src/param_discovery.rs` (query, form, JSON, header and cookie names; cache
   buster; names mined from the page), "Guess parameters" on the site map and, with a choice of
   location and word list, on a request in Proxy history and Repeater (`src/param_guess_ui.rs`),
-  findings recorded as issues (`engine/src/param_issues.rs`), `webprobe-headless params`, the
-  `discover_params` agent tool and a crawl option. Cache poisoning is a scan check
-  (`engine/src/scan_checks/cache_checks.rs`).
-- **Missing:** running by itself on traffic as it arrives; issues from the site-map entry and from
-  `webprobe-headless params`.
+  findings recorded as issues (`engine/src/param_issues.rs`) from the dialog, the site-map entry
+  and the agent tool, `webprobe-headless params` (`--issues` prints the issues; the command has no
+  project, so it saves none), the `discover_params` agent tool and a crawl option. Cache poisoning
+  is a scan check (`engine/src/scan_checks/cache_checks.rs`).
+- **Missing:** running by itself on traffic as it arrives. That sends requests nobody asked for,
+  so it waits for the owner's decision and is not built. `webprobe-headless params` cannot save
+  its issues into a project file.
 
 ### 6. Autorize: partly
 

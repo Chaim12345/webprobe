@@ -163,7 +163,13 @@ impl ToolJob {
                     words,
                     ..Default::default()
                 };
-                match pd::run_on(shared, &origin, &base, &cfg, stop) {
+                let run = pd::run_on(shared.clone(), &origin, &base, &cfg, stop);
+                // Each name found is also kept as an issue, as the dialog on
+                // a request does.
+                if let Ok(run) = &run {
+                    webprobe_core::param_issues::record(&shared, &host, &base, &run.hits);
+                }
+                match run {
                     Ok(run) if run.hits.is_empty() => vec![(
                         u,
                         format!(
