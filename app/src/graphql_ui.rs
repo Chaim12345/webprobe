@@ -694,9 +694,17 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
             }
         }
     });
-    batch_section(ui, w);
-    cycles_section(ui, w);
-    interest_section(ui, w);
+    // The sections scroll together in a space of their own: open, they
+    // would otherwise make the window taller than the screen.
+    egui::ScrollArea::vertical()
+        .id_salt("graphql_sections")
+        .max_height(240.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            batch_section(ui, w);
+            cycles_section(ui, w);
+            interest_section(ui, w);
+        });
     w.update_preview();
     if let Some((_, text, websocket)) = &w.preview {
         if websocket.is_some() {
