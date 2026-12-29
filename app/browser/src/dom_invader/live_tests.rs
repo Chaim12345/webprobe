@@ -36,6 +36,12 @@ if (location.pathname === '/in/messages') { window.postMessage('hello canary77',
 // A page that copies its query into an object key by key, then reads an
 // option no object of its own has; and one that takes a name it did not
 // define for its own, which an element of the document has as its id.
+// A page that pollutes the prototype long after it has loaded, when a
+// message comes.
+if (location.pathname === '/in/late') {
+  window.addEventListener('message', function (e) { if (e.data === 'now') { ({})['__proto__']['late_canary77'] = 'x'; } });
+  setTimeout(function () { window.postMessage('now', '*'); }, 2200);
+}
 if (location.pathname === '/in/merge') {
   new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
   var options = {};
@@ -334,6 +340,16 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
         (second.origin.as_str(), second.trusted),
         ("https://evil.test", false)
     );
+
+    // Pollution that comes long after the page has loaded, when a message
+    // arrives, is seen too.
+    open_tab(&shared, &format!("{origin}/in/late"));
+    wait_for("the late pollution", || {
+        (results(&shared).visits.iter())
+            .filter(|v| shows(v, "/in/late"))
+            .flat_map(|v| &v.findings)
+            .any(|f| f.kind == Kind::Pollution && f.value == "late_canary77=x")
+    });
 
     // Prototype pollution: the address writes a property to the object all
     // others inherit from. Then, on request, the page is loaded again with
