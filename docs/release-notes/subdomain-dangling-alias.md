@@ -13,8 +13,8 @@ Beanstalk. Whoever registers the name gets the host.
 - To learn the alias, WebProbe asks the machine's own DNS servers for the
   name's CNAME record. The question goes to the servers the system resolver
   uses already, and to nobody else.
-- The DNS servers are read from `/etc/resolv.conf`. On Windows no alias is
-  asked for yet, so nothing is marked there.
+- On Linux and macOS the DNS servers are read from `/etc/resolv.conf`. On
+  Windows the question goes through the system's own DNS client.
 
 The mark says the name is free to register, as far as DNS shows. WebProbe does
 not try to register it.

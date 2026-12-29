@@ -190,8 +190,8 @@ fn exchange(server: SocketAddr, packet: &[u8]) -> Option<Vec<u8>> {
     Some(answer[..len].to_vec())
 }
 
-/// The machine's DNS servers, from `/etc/resolv.conf`. Empty on a system
-/// without that file (Windows): no alias is asked for there.
+/// The machine's DNS servers, from `/etc/resolv.conf`.
+#[cfg(not(windows))]
 fn system_servers() -> Vec<SocketAddr> {
     let text = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     servers_in(&text)
@@ -211,9 +211,17 @@ fn servers_in(resolv_conf: &str) -> Vec<SocketAddr> {
         .collect()
 }
 
-/// The alias of `name`, asked of the machine's DNS servers in turn.
+/// The alias of `name`: asked of the machine's DNS servers in turn, and on
+/// Windows of the system's DNS client, which knows its servers.
 pub fn system_alias(name: &str) -> Option<String> {
-    alias_from(&system_servers(), name)
+    #[cfg(windows)]
+    {
+        webprobe_support::dns::windows_alias(name)
+    }
+    #[cfg(not(windows))]
+    {
+        alias_from(&system_servers(), name)
+    }
 }
 
 /// The alias of `name` from the first of `servers` that answers.

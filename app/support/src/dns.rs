@@ -613,3 +613,119 @@ mod tests {
         assert_eq!(socket_timeout(5), Some(Duration::from_millis(5)));
     }
 }
+
+/// The end of the chain of aliases that starts at `name`, from (owner,
+/// target) pairs in any order. None when `name` has no alias among them. A
+/// chain that goes in a circle ends after a few steps.
+pub fn alias_chain_end(name: &str, aliases: &[(String, String)]) -> Option<String> {
+    let tidy = |n: &str| n.trim_end_matches('.').to_ascii_lowercase();
+    let mut end = tidy(name);
+    let mut found = false;
+    for _ in 0..8 {
+        match aliases.iter().find(|(owner, _)| tidy(owner) == end) {
+            Some((_, target)) => (end, found) = (tidy(target), true),
+            None => break,
+        }
+    }
+    (found && !end.is_empty()).then_some(end)
+}
+
+/// The alias (CNAME) of `name`, asked of Windows' own DNS client, which
+/// knows the DNS servers in use (#2298). The system's name lookup gives no
+/// alias for a name that has no address. None when the name has no alias or
+/// the question could not be asked.
+#[cfg(windows)]
+pub fn windows_alias(name: &str) -> Option<String> {
+    use windows_sys::Win32::NetworkManagement::Dns::{
+        DNS_QUERY_STANDARD, DNS_RECORDA, DNS_RECORDW, DNS_TYPE_CNAME, DnsFree, DnsFreeRecordList,
+        DnsQuery_W,
+    };
+    if name.is_empty() || name.contains('\0') {
+        return None;
+    }
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let mut records: *mut DNS_RECORDA = std::ptr::null_mut();
+    // SAFETY: `wide` ends in a zero and lives through the call, and
+    // `records` is a place for the list the system makes.
+    let status = unsafe {
+        DnsQuery_W(
+            wide.as_ptr(),
+            DNS_TYPE_CNAME,
+            DNS_QUERY_STANDARD,
+            std::ptr::null_mut(),
+            &mut records,
+            std::ptr::null_mut(),
+        )
+    };
+    if records.is_null() {
+        return None;
+    }
+    let mut aliases = Vec::new();
+    if status == 0 {
+        // The wide form of the list: `DnsQuery_W` fills it with wide text.
+        let mut at = records.cast::<DNS_RECORDW>();
+        // No answer has more records than this.
+        for _ in 0..64 {
+            // SAFETY: `at` is null or a record of the list, which is the
+            // system's and unchanged until `DnsFree` below.
+            let Some(record) = (unsafe { at.as_ref() }) else {
+                break;
+            };
+            if record.wType == DNS_TYPE_CNAME {
+                // SAFETY: a CNAME record holds the alias in `Data.CNAME`,
+                // and both texts are null or end in a zero.
+                let pair = unsafe {
+                    (
+                        wide_text(record.pName),
+                        wide_text(record.Data.CNAME.pNameHost),
+                    )
+                };
+                aliases.push(pair);
+            }
+            at = record.pNext;
+        }
+    }
+    // SAFETY: `records` came from `DnsQuery_W` and is freed once.
+    unsafe { DnsFree(records.cast(), DnsFreeRecordList) };
+    alias_chain_end(name, &aliases)
+}
+
+/// A wide text of the system as a string; empty for null. At most the
+/// length of a DNS name is read.
+///
+/// # Safety
+/// `text` is null or points to wide characters that end in a zero.
+#[cfg(windows)]
+unsafe fn wide_text(text: *const u16) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    // SAFETY: the caller says the text ends in a zero; reading stops there.
+    while len < 256 && unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: `len` characters before the zero were just read.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) })
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::alias_chain_end;
+
+    #[test]
+    fn a_chain_of_aliases_is_followed_to_its_end() {
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let chain = [
+            pair("A.corp.test.", "b.corp.test"),
+            pair("shop.corp.test", "a.corp.test"),
+        ];
+        let end = alias_chain_end("Shop.corp.test", &chain);
+        assert_eq!(end.as_deref(), Some("b.corp.test"));
+        assert_eq!(alias_chain_end("other.corp.test", &chain), None);
+        assert_eq!(alias_chain_end("shop.corp.test", &[]), None);
+        // A circle ends.
+        let circle = [pair("a.test", "b.test"), pair("b.test", "a.test")];
+        assert!(alias_chain_end("a.test", &circle).is_some());
+    }
+}
