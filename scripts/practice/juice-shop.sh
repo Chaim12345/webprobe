@@ -75,6 +75,7 @@ done
 sleep 3
 
 # A throwaway account with a password made for this run.
+# The API takes its token as a bearer, the pages under /profile as a cookie.
 PASS=Lab-$(openssl rand -hex 6)
 J='Content-Type: application/json'
 ns curl -s -m 20 -o /dev/null -H "$J" \
@@ -125,9 +126,11 @@ sudo nsenter -t "$PID" -n unshare -m bash -c '
 ' _ "$W" bash -c "$LIMITED" _ "$LIMIT" "$W/limit-reached" \
   env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME="$W/home" XDG_CONFIG_HOME="$W/xdg" \
   WEBPROBE_CONFIG_DIR="$W/cfg" TMPDIR="$W/tmp" WEBPROBE_EXTRA_CA="$W/oast/ca.pem" WEBPROBE_CHROMIUM="$BROWSER" \
+  JUICE_SESSION="token=$TOKEN" \
   "$BIN" --config-file "$W/rule.json" --data-dir "$W/data" scan "$URL" \
   --crawl --extended-crawl --extra-checks --desync-checks --discover-params --discover-content \
   --static-js --stored-dom --speed thorough --scan-concurrency 100 \
+  --session-cookie-env JUICE_SESSION \
   --collaborator oast.test --collaborator-wait 30 \
   --check-stats stats.json --logger-export log.jsonl --report report.xml >"$W/scan.log" 2>&1 || rc=$?
 
