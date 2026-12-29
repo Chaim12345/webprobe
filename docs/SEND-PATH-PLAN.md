@@ -127,9 +127,9 @@ pub fn after_receive(shared: &Shared, ctx: &SendContext, to: SendTarget<'_>,
 
 **Interfaces:** produces `pub fn handle_websocket<C: ProxyIo>(shared: &Shared, client: &mut C, req: Vec<u8>, to: SendTarget<'_>)`; `handle_tls_websocket` and `TlsWsTunnel` go.
 
-- [ ] **Step 1:** Write `plain_and_tls_upgrades_take_the_same_steps`: for both schemes the session rule, match and replace rule, extension handler and scope drop are each applied once and in that order; and `a_redirected_upgrade_keeps_the_clients_target` from Review focus. Expected: PASS today; the order found is the one to keep.
-- [ ] **Step 2:** Write one preparation, one `connect_upstream(shared, to) -> Result<UpstreamConn, _>` (plain, TLS, or the legacy TLS connector) and one finish. Log lines and the 502 answer keep their text.
-- [ ] **Step 3:** Run `-E 'test(websocket) | test(ws_) | test(tunnel)'`. Expected: PASS. Commit.
+- [x] **Step 1:** Write `plain_and_tls_upgrades_take_the_same_steps`: for both schemes the session rule, match and replace rule, extension handler and scope drop are each applied once and in that order; and `a_redirected_upgrade_keeps_the_clients_target` from Review focus. Expected: PASS today; the order found is the one to keep.
+- [x] **Step 2:** Write one preparation, one `connect_upstream(shared, to) -> Result<UpstreamConn, _>` (plain, TLS, or the legacy TLS connector) and one finish. The event log now names the server for both kinds, and a client whose server cannot be reached for a TLS reason gets the 502 answer in every case.
+- [x] **Step 3:** Run `-E 'test(websocket) | test(ws_) | test(tunnel)'`. Expected: PASS. Commit.
 
 ---
 

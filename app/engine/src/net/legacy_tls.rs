@@ -551,7 +551,8 @@ mod tests {
             let req = format!(
                 "GET /ws HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
             );
-            handle_tls_websocket(&proxy, &mut client, req.into_bytes(), "localhost".into(), port);
+            let to = crate::net::SendTarget::new("localhost", port, true);
+            crate::net::handle_websocket(&proxy, &mut client, req.into_bytes(), to);
         })
         .unwrap();
         browser

@@ -927,8 +927,6 @@ pub(crate) fn server_answer(response: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
 }
 
-/// Capture and relay a plain-HTTP WebSocket upgrade; frames are recorded and
-/// held by `intercept_ws_stream` (the TLS path is `handle_tls_websocket`).
 /// #904: the upgrade response passes the HTTP response rules and the
 /// extension response hooks before the client sees it, as other proxied
 /// responses do. None: a hook dropped it.
@@ -1067,20 +1065,29 @@ fn keep_own_server(shared: &Shared, ann: &mut webprobe_support::ext::Annotations
     }
 }
 
-/// The handshake goes to `host` and `port`, as every other request of the
-/// connection would (`serve_plain`), whatever its Host header says.
+/// Pass a client's WebSocket on: the handshake to the server, its answer to the
+/// client, then frames both ways until one side closes. The handshake goes to
+/// `to`, as every other request of the connection would, whatever its Host
+/// header says, over TLS or not.
+///
+/// The client stream is borrowed: a caller with a TLS client keeps the
+/// connection, so that it can send close_notify when the relay ends. Frames
+/// read ahead of the upgrade arrive through a [`Preloaded`] wrapper.
 pub fn handle_websocket<C: ProxyIo>(
-    shared: Arc<Shared>,
-    mut client: C,
+    shared: &Shared,
+    client: &mut C,
     req: Vec<u8>,
-    (host, port): (String, u16),
+    to: SendTarget<'_>,
 ) {
     let parts = util::parse_http(&req);
-    if super::engine::redirect_forces_tls(&shared, listener_port(&client, &shared)) {
-        // The listener's redirect asks for TLS to the server.
-        return handle_tls_websocket(&shared, &mut client, req, host, port);
-    }
-    let req_session = match apply_session_rules_at(&shared, &req, (&host, port, false)) {
+    let path = path_of(&parts);
+    let came_in_on = listener_port(&*client, shared);
+    let SendTarget { host, port, .. } = to;
+    // The listener's redirect may ask for TLS to the server.
+    let https = to.https || super::engine::redirect_forces_tls(shared, came_in_on);
+    let kind = if https { "TLS WebSocket" } else { "WebSocket" };
+    let service = webprobe_support::ext::HttpService::new(host, port, https);
+    let req_session = match apply_session_rules_at(shared, &req, (host, port, https)) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error.0);
@@ -1088,14 +1095,14 @@ pub fn handle_websocket<C: ProxyIo>(
         }
     };
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
-    let mr_on = mr_applies(&shared, &host, port, false, &req_session);
+    let mr_on = mr_applies(shared, host, port, https, &req_session);
     // They ran on the request before interception (`receive_request`).
     let mut req_out = req_session;
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
     // #2025: a "sign request" rule for the Proxy signs the handshake too.
-    match sign_proxied_at(&shared, &req_out, (&host, port, false)) {
+    match sign_proxied_at(shared, &req_out, (host, port, https)) {
         Ok(Some(signed)) => req_out = signed,
         Ok(None) => {}
         Err(error) => {
@@ -1103,54 +1110,47 @@ pub fn handle_websocket<C: ProxyIo>(
             return;
         }
     }
-    // #1101: the handshake follows the listener's redirect, as HTTP
+    // #1101: the handshake follows the listener's redirect, as other
     // requests on the same listener do; the destination is where it goes.
-    let (up_host, up_port) =
-        super::engine::upstream_target(&shared, listener_port(&client, &shared), &host, port);
+    let (up_host, up_port) = super::engine::upstream_target(shared, came_in_on, host, port);
     let mut ann = webprobe_support::ext::Annotations {
-        listener: super::engine::listener_name(&client, &shared),
-        source_ip: super::engine::client_ip(&client),
-        destination_host: super::engine::destination_host(&shared, &up_host),
+        listener: super::engine::listener_name(client, shared),
+        source_ip: super::engine::client_ip(client),
+        destination_host: super::engine::destination_host(shared, &up_host),
         ..Default::default()
     };
-    if !shared.ext_handle_request(
-        &webprobe_support::ext::HttpService::new(&host, port, false),
-        &parts.method,
-        &path_of(&parts),
-        &mut req_out,
-        &mut ann,
-    ) {
-        shared.log("WebSocket handshake dropped by an extension hook");
+    if !shared.ext_handle_request(&service, &parts.method, &path, &mut req_out, &mut ann) {
+        shared.log(&format!("{kind} handshake dropped by an extension hook"));
         return;
     }
-    keep_own_server(&shared, &mut ann);
+    keep_own_server(shared, &mut ann);
     // #831: "Drop all out-of-scope requests" covers upgrades too; they do
     // not pass through the shared send path that enforces it.
-    let came_in_on = listener_port(&client, &shared);
     if let Some(why) =
-        super::out_of_scope::proxied_drop(&shared, came_in_on, false, &host, port, &req_out)
+        super::out_of_scope::proxied_drop(shared, came_in_on, https, host, port, &req_out)
     {
         shared.log(&why);
         return;
     }
     let config = shared.upstream_for(&up_host);
-    // scope: asked just above, `proxied_drop`
-    let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &up_host, up_port)
-    {
-        Ok(s) => s,
+    let mut upstream = match connect_upgrade(shared, &config, &up_host, up_port, https) {
+        Ok(upstream) => upstream,
         Err(e) => {
             shared.log(&format!(
-                "WebSocket upstream connect to {up_host}:{up_port} failed: {e}"
+                "{kind} upstream connect to {up_host}:{up_port} failed: {e}"
             ));
-            let _ = client.write_all(upstream_unreachable(&e));
+            let _ = client.write_all(e.answer());
             return;
         }
     };
-    let routed_request =
-        webprobe_upstream::upstream::absolute_form_request(&config, &req_out, &up_host, up_port);
-    if let Err(e) = upstream.write_all(&routed_request) {
+    let wire = if https {
+        util::origin_form(&req_out).into_owned()
+    } else {
+        webprobe_upstream::upstream::absolute_form_request(&config, &req_out, &up_host, up_port)
+    };
+    if let Err(e) = upstream.write_all(&wire) {
         shared.log(&format!(
-            "WebSocket upstream write to {up_host}:{up_port} failed: {e}"
+            "{kind} upstream write to {up_host}:{up_port} failed: {e}"
         ));
         return;
     }
@@ -1158,46 +1158,100 @@ pub fn handle_websocket<C: ProxyIo>(
         Ok(r) if !r.is_empty() => r,
         _ => {
             shared.log(&format!(
-                "WebSocket upstream {up_host}:{up_port} closed without a response"
+                "{kind} upstream {up_host}:{up_port} closed without a response"
             ));
             return;
         }
     };
     let Some(delivered) = handshake_response(
-        &shared,
-        &webprobe_support::ext::HttpService::new(&host, port, false),
+        shared,
+        &service,
         &parts.method,
-        &path_of(&parts),
+        &path,
         &req_out,
         mr_on,
         &response,
         &mut ann,
     ) else {
-        shared.log("WebSocket handshake response dropped by an extension hook");
+        shared.log(&format!(
+            "{kind} handshake response dropped by an extension hook"
+        ));
         return;
     };
     let handshake = Handshake {
-        host: &host,
+        host,
         port,
-        secure: false,
+        secure: https,
         req_out: &req_out,
         response: &response,
         delivered: &delivered,
     };
-    let Ok(setup) = finish_handshake(&shared, &mut client, &handshake) else {
+    let Ok(setup) = finish_handshake(shared, client, &handshake) else {
         return;
     };
     let Some(setup) = setup else {
         shared.log(&format!(
-            "WebSocket upgrade for {host}:{port} was not accepted"
+            "{kind} upgrade for {host}:{port} was not accepted"
         ));
         return;
     };
     shared.log(&format!(
-        "WebSocket upgraded for {host}:{port}; capturing frames"
+        "{kind} upgraded for {host}:{port}; capturing frames"
     ));
-    let (mut client, mut upstream) = (client, upstream);
-    relay_ws_tls(&shared, &mut client, &mut upstream, host, setup);
+    relay_ws_tls(shared, client, &mut upstream, host.to_string(), setup);
+    if let UpstreamConn::Tls(tls) = &mut upstream {
+        tls.conn.send_close_notify();
+    }
+    let _ = client.flush();
+    let _ = upstream.flush();
+}
+
+/// Why the server of a WebSocket handshake was not reached.
+#[derive(Debug, thiserror::Error)]
+enum UpgradeConnectError {
+    #[error(transparent)]
+    Upstream(#[from] webprobe_upstream::upstream::UpstreamError),
+    #[error("{0}")]
+    Tls(String),
+}
+
+impl UpgradeConnectError {
+    /// What the client gets.
+    fn answer(&self) -> &'static [u8] {
+        match self {
+            Self::Upstream(e) => upstream_unreachable(e),
+            Self::Tls(_) => b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: connect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        }
+    }
+}
+
+/// The connection a WebSocket handshake goes out on. Over TLS it offers
+/// HTTP/1.1 only; the TLS handshake runs with the first write.
+fn connect_upgrade(
+    shared: &Shared,
+    config: &webprobe_upstream::upstream::UpstreamConfig,
+    host: &str,
+    port: u16,
+    https: bool,
+) -> Result<UpstreamConn, UpgradeConnectError> {
+    use webprobe_upstream::upstream::{connect_target, connect_tls_target};
+    let broken = |e: &dyn std::fmt::Display| UpgradeConnectError::Tls(e.to_string());
+    if !https {
+        // scope: asked in `handle_websocket`, `proxied_drop`
+        return Ok(UpstreamConn::Plain(connect_target(config, host, port)?));
+    }
+    // scope: asked in `handle_websocket`, `proxied_drop`
+    let tcp = connect_tls_target(config, host, port)?;
+    if super::legacy_tls::wanted(shared, host) {
+        // #1709: a host listed as speaking only old TLS.
+        return super::legacy_tls::connect(shared, tcp, host, host).map_err(|e| broken(&e));
+    }
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| broken(&e))?;
+    let conn = rustls::ClientConnection::new(super::upgrade_tls_config(shared, host), name)
+        .map_err(|e| broken(&e))?;
+    Ok(UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(
+        conn, tcp,
+    ))))
 }
 
 pub fn write_nonblocking<W: ProxyIo + ?Sized>(
@@ -1448,198 +1502,4 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     // The service is recorded before the live entry goes: a lookup during
     // teardown finds it in one place or the other (#998).
     shared.ws.connection_ended(socket);
-}
-
-/// The client stream is borrowed: the caller keeps the concrete TLS
-/// connection so it can send close_notify when the relay ends. Frames read
-/// ahead of the upgrade arrive through a [`Preloaded`] wrapper.
-pub fn handle_tls_websocket<C: ProxyIo>(
-    shared: &Shared,
-    client: &mut C,
-    req: Vec<u8>,
-    host: String,
-    port: u16,
-) {
-    let parts = util::parse_http(&req);
-    let req_session = match apply_session_rules_at(shared, &req, (&host, port, true)) {
-        Ok(request) => request,
-        Err(error) => {
-            shared.log(&error.0);
-            return;
-        }
-    };
-    // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
-    let mr_on = mr_applies(shared, &host, port, true, &req_session);
-    // They ran on the request before interception (`receive_request`).
-    let mut req_out = req_session;
-    if shared.ws.strip_extensions.load(Ordering::SeqCst) {
-        req_out = ws_strip_extensions(&req_out);
-    }
-    // #2025: a "sign request" rule for the Proxy signs the handshake too.
-    match sign_proxied_at(shared, &req_out, (&host, port, true)) {
-        Ok(Some(signed)) => req_out = signed,
-        Ok(None) => {}
-        Err(error) => {
-            shared.log(&error.0);
-            return;
-        }
-    }
-    // #1101: the handshake follows the listener's redirect, as HTTPS
-    // requests on the same listener do; the destination is where it goes.
-    let (up_host, up_port) =
-        super::engine::upstream_target(shared, listener_port(&*client, shared), &host, port);
-    let mut ann = webprobe_support::ext::Annotations {
-        listener: super::engine::listener_name(client, shared),
-        source_ip: super::engine::client_ip(client),
-        destination_host: super::engine::destination_host(shared, &up_host),
-        ..Default::default()
-    };
-    if !shared.ext_handle_request(
-        &webprobe_support::ext::HttpService::new(&host, port, true),
-        &parts.method,
-        &path_of(&parts),
-        &mut req_out,
-        &mut ann,
-    ) {
-        shared.log("TLS WebSocket handshake dropped by an extension hook");
-        return;
-    }
-    keep_own_server(shared, &mut ann);
-    // #831: "Drop all out-of-scope requests" covers upgrades too.
-    let came_in_on = listener_port(&*client, shared);
-    if let Some(why) =
-        super::out_of_scope::proxied_drop(shared, came_in_on, true, &host, port, &req_out)
-    {
-        shared.log(&why);
-        return;
-    }
-    let config = shared.upstream_for(&up_host);
-    // scope: asked just above, `proxied_drop`
-    let upstream_tcp =
-        match webprobe_upstream::upstream::connect_tls_target(&config, &up_host, up_port) {
-            Ok(stream) => stream,
-            Err(e) => {
-                shared.log(&format!("TLS WebSocket upstream connection failed: {e}"));
-                let _ = client.write_all(upstream_unreachable(&e));
-                return;
-            }
-        };
-    let tunnel = TlsWsTunnel {
-        host: &host,
-        port,
-        parts: &parts,
-        req_out: &req_out,
-        mr_on,
-    };
-    if super::legacy_tls::wanted(shared, &up_host) {
-        // #1709: a host listed as speaking only old TLS.
-        match super::legacy_tls::connect(shared, upstream_tcp, &up_host, &up_host) {
-            Ok(mut upstream) => {
-                finish_tls_websocket(shared, client, &mut upstream, &tunnel, &mut ann);
-            }
-            Err(e) => {
-                shared.log(&format!("TLS WebSocket upstream connection failed: {e}"));
-                let _ = client.write_all(
-                    b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: connect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-            }
-        }
-        return;
-    }
-    let server_name = match rustls::pki_types::ServerName::try_from(up_host.clone()) {
-        Ok(name) => name,
-        Err(e) => {
-            shared.log(&format!("TLS WebSocket hostname invalid: {e}"));
-            return;
-        }
-    };
-    let conn = match rustls::ClientConnection::new(
-        super::upgrade_tls_config(shared, &up_host),
-        server_name,
-    ) {
-        Ok(conn) => conn,
-        Err(e) => {
-            shared.log(&format!("TLS WebSocket client setup failed: {e}"));
-            return;
-        }
-    };
-    let mut upstream = rustls::StreamOwned::new(conn, upstream_tcp);
-    if finish_tls_websocket(shared, client, &mut upstream, &tunnel, &mut ann) {
-        upstream.conn.send_close_notify();
-
-        let _ = client.flush();
-        let _ = upstream.flush();
-    }
-}
-
-/// What a TLS WebSocket handshake carries from the client's side of the
-/// proxy to its upstream side.
-struct TlsWsTunnel<'a> {
-    host: &'a str,
-    port: u16,
-    parts: &'a util::HttpParts,
-    req_out: &'a [u8],
-    mr_on: bool,
-}
-
-/// The upstream half of a TLS WebSocket, over whichever TLS connection
-/// `upstream` is: send the handshake, answer the client, and relay frames
-/// until one side closes. False when it ended before the relay.
-fn finish_tls_websocket<C: ProxyIo, U: ProxyIo + ResponseRead>(
-    shared: &Shared,
-    client: &mut C,
-    upstream: &mut U,
-    tunnel: &TlsWsTunnel<'_>,
-    ann: &mut webprobe_support::ext::Annotations,
-) -> bool {
-    let TlsWsTunnel {
-        host,
-        port,
-        parts,
-        req_out,
-        mr_on,
-    } = *tunnel;
-    if let Err(e) = upstream.write_all(&util::origin_form(req_out)) {
-        shared.log(&format!("TLS WebSocket upstream write failed: {e}"));
-        return false;
-    }
-    let response = match upgrade_answer(upstream, &parts.method) {
-        Ok(response) if !response.is_empty() => response,
-        _ => {
-            shared.log("TLS WebSocket upstream closed without an upgrade response");
-            return false;
-        }
-    };
-    let Some(delivered) = handshake_response(
-        shared,
-        &webprobe_support::ext::HttpService::new(host, port, true),
-        &parts.method,
-        &path_of(parts),
-        req_out,
-        mr_on,
-        &response,
-        ann,
-    ) else {
-        shared.log("TLS WebSocket handshake response dropped by an extension hook");
-        return false;
-    };
-    let handshake = Handshake {
-        host,
-        port,
-        secure: true,
-        req_out,
-        response: &response,
-        delivered: &delivered,
-    };
-    let Ok(setup) = finish_handshake(shared, client, &handshake) else {
-        return false;
-    };
-    let Some(setup) = setup else {
-        return false;
-    };
-    shared.log(&format!(
-        "TLS WebSocket upgraded for {host}:{port}; capturing frames"
-    ));
-    relay_ws_tls(shared, client, upstream, host.to_string(), setup);
-    true
 }

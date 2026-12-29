@@ -188,13 +188,8 @@ fn proxied_upgrade(
     let proxy = shared.clone();
     let relay = std::thread::spawn(move || {
         let request = b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
-        handle_tls_websocket(
-            &proxy,
-            &mut client,
-            request.to_vec(),
-            "localhost".into(),
-            port,
-        );
+        let to = SendTarget::new("localhost", port, true);
+        handle_websocket(&proxy, &mut client, request.to_vec(), to);
         port
     });
     browser
