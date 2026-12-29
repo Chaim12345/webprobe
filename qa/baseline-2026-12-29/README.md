@@ -5,8 +5,8 @@
 | Step | Found |
 |---|---:|
 | One scan of all vulnerable rows on the main port and their support pages, extra checks on, 313 s | 265 |
-| Rows that need another setup or were missed, scanned again (see below) | 287 |
-| With the two fixes of this change | 289 |
+| Rows that need another setup or were missed, scanned again (see below) | 291 |
+| With the two fixes of this change | 293 |
 
 No safe twin is reported above Information. Two are reported as reflected XSS at Information, on a `text/plain` answer; the text says that browsers do not run it there.
 
@@ -22,8 +22,9 @@ A row was missed for one of these reasons, not because of a check:
 - **Smuggling rows:** each has its own port; `--desync-checks`.
 - **`/login`:** the request in the list has no body. With `user` and `pass` in it, both are found.
 - **Rows reported once for a host**, such as the missing charset, appear at the first page only.
+- **Rows that need a Collaborator** (`/ssrf/preview`, `/ssrf/thumbnail`, `/fn/jwt/jku`, `/fn/jwt/x5u`): scanned with interactsh-server 1.4.1 on loopback, set up as in `../collab-interactsh-2026-12-11`. The target trusts its test certificate through `SSL_CERT_FILE`. All four are found, none of their safe twins.
 
-Target and scanner ran in a network namespace that has only loopback, without a Collaborator.
+Target and scanner ran in a network namespace that has only loopback.
 
 ## Gaps that were real, and are fixed
 
@@ -43,7 +44,7 @@ Target and scanner ran in a network namespace that has only loopback, without a 
 | `/px/override` | Request URL override | The server ignores the header. |
 | `/px/unencrypted` | Unencrypted communications | Reported at the host's root. |
 | `/an/spoofable-ip` | Spoofable client IP address | The server answers the same with and without the header. |
-| `/an/frameable` | Frameable response (potential Clickjacking) | The page has no link or form to click. |
+| `/an/frameable` | Frameable response (potential Clickjacking) | The page has no element with an address (link, form, image), so there is nothing to click. As in Burp. |
 | `/an/frameable/any-ancestor` | Frameable response (potential Clickjacking) | As above. |
 | `/an/xss-filter-disabled` | Browser cross-site scripting filter disabled | An old browser feature, not reported, as in Burp. |
 | `/an/wrong-content-type` | Content type incorrectly stated | The check reads signatures of binary formats, as Burp's does. HTML in a text answer has none. |
@@ -61,16 +62,12 @@ Target and scanner ran in a network namespace that has only loopback, without a 
 | `/burpsy-put-probe/seed.txt` | HTTP PUT method is enabled | Found, at the file the check wrote. |
 | `/fn/reflect/mask` | Suspicious input transformation (reflected) | The page changes the last two digits. That is none of the changes the check looks for (decoding, evaluation). |
 | `/fn/reflect/checkout` | Form action hijacking (reflected) | The value reaches only the query of a fixed address, so the form cannot be sent elsewhere. Reported as XSS and parameter pollution. |
-| `/fn/jwt/jku` | JWT arbitrary jku header supported | Needs a Collaborator. Found with one on 2026-12-18; not repeated. |
-| `/fn/jwt/x5u` | JWT arbitrary x5u header supported | As above. |
 | `/st/account/password` | Password returned in later response | No password form, see `/px/pwdcookie`. |
 | `/st/profile/nickname` | Suspicious input transformation (stored) | Upper case only, as above. Reported as stored XSS. |
 | `/st/support/ticket` | SQL injection (second order) | The later page shows no SQL behaviour. |
 | `/st/bookmark` | Open redirection (stored) | The value lands in a link, not in a redirect. Reported as Link manipulation (stored). |
 | `/ij/attachments` | File path manipulation | The seed names no file, so there is nothing to compare. Reported as File path traversal. |
 | `/fu/upload` | File upload functionality | No form with a file field. The holes themselves are reported. |
-| `/ssrf/preview` | Out-of-band resource load (HTTP) | Needs a Collaborator for this name. Reported as Server-side request forgery (in-band). |
-| `/ssrf/thumbnail` | Out-of-band resource load (HTTP) | As above. |
 | `/takeover/s3` | Subdomain takeover | The scanner has no check for it (#2298, #2302: the subdomain finder). |
 | `/takeover/azure` | Subdomain takeover | As above. |
 | `/fr/xml/import` | XML external entity injection | Loads a DTD only from an address on loopback, which no Collaborator has. |
