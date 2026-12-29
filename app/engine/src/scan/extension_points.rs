@@ -55,7 +55,12 @@ pub fn extension_points(
     entry: &HistEntry,
     config: &ScanConfig,
 ) -> Vec<InsertionPoint> {
-    let (points, left_out) = points_of(&crate::ext_host::active_hooks(shared), entry, config);
+    let (points, left_out) = points_of(
+        &crate::ext_host::active_hooks(shared),
+        &shared.scan.binary_builds,
+        entry,
+        config,
+    );
     for p in left_out {
         shared.log(&format!(
             "Scanner: the insertion point {} of an extension is left out: the extension built no request for it",
@@ -65,19 +70,9 @@ pub fn extension_points(
     points
 }
 
-/// Where the scan finds the bytes of the requests at `points` that are not
-/// text.
-pub fn binary_builds(points: &[InsertionPoint]) -> Vec<Arc<BinaryBuilds>> {
-    (points.iter())
-        .filter_map(|p| match &p.kind {
-            IpKind::Extension(own) => Some(own.1.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 fn points_of(
     extensions: &[Arc<dyn ProxyHooks>],
+    binary: &Arc<BinaryBuilds>,
     entry: &HistEntry,
     config: &ScanConfig,
 ) -> (Vec<InsertionPoint>, Vec<InsertionPoint>) {
@@ -104,7 +99,7 @@ fn points_of(
                 index,
             };
             InsertionPoint::new(
-                IpKind::Extension(ExtensionPoint::new(Arc::new(place))),
+                IpKind::Extension(ExtensionPoint(Arc::new(place), binary.clone())),
                 p.name,
                 p.base,
             )
@@ -191,7 +186,11 @@ mod tests {
         });
         let config = ScanConfig::default();
         let shown: Arc<dyn ProxyHooks> = hex.clone();
-        let (points, left_out) = points_of(std::slice::from_ref(&shown), &entry(), &config);
+        let binary = Arc::new(BinaryBuilds::default());
+        let (points, left_out) = {
+            let shown = std::slice::from_ref(&shown);
+            points_of(shown, &binary, &entry(), &config)
+        };
         let names = |of: &[InsertionPoint]| -> Vec<(String, usize)> {
             (of.iter())
                 .map(|p| (p.name.clone(), p.occurrence))
@@ -232,21 +231,19 @@ mod tests {
         assert_eq!(points[0].kind, points[0].clone().kind);
         assert_ne!(points[0].kind, points[1].kind);
         // Of a request that is not text the checks have the text, and the
-        // scan finds its bytes; the other points know nothing of it.
+        // scan finds its bytes.
         let text = inject_payload(REQ, &points[2], "'<");
         assert!(text.ends_with("\u{fffd}\u{fffd}"), "{text:?}");
-        let raw: Vec<_> = (binary_builds(&points).iter())
-            .map(|kept| kept.raw_of(text.as_bytes()))
-            .collect();
         let sent = [built.as_bytes(), b"\xac\xed"].concat();
-        assert_eq!(raw, [None, None, Some(sent)]);
+        assert_eq!(binary.raw_of(text.as_bytes()).as_deref(), Some(&sent[..]));
+        assert_eq!(binary.raw_of(built.as_bytes()), None);
         let last = points[1].clone();
         drop((points, left_out));
         assert!(hex.dropped.lock().is_empty());
         drop(last);
         assert_eq!(*hex.dropped.lock(), [7]);
         // A point that is still held does not keep the extension.
-        let held = points_of(std::slice::from_ref(&shown), &entry(), &config).0;
+        let held = points_of(std::slice::from_ref(&shown), &binary, &entry(), &config).0;
         let gone = Arc::downgrade(&hex);
         drop((hex, shown));
         assert!(gone.upgrade().is_none());
@@ -266,7 +263,9 @@ mod tests {
                 providers,
                 ..Default::default()
             });
-            points_of(&[hex], &entry(), &config).0.len()
+            points_of(&[hex], &Arc::default(), &entry(), &config)
+                .0
+                .len()
         };
         assert_eq!((with(1), with(0)), (1, 0));
     }

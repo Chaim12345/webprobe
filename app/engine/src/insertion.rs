@@ -2060,8 +2060,9 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
         return compose_into_parent(req, parent, &content);
     }
     // The extension encodes for its own point. When it cannot build this
-    // request there is none: an empty one, which gets no answer (`ScanCtx`).
-    // The original in its place would read as the answer to the payload.
+    // request there is none: an empty one, which is not sent and gets no
+    // answer (`scan_send`). The original in its place would read as the
+    // answer to the payload.
     if let IpKind::Extension(p) = &ip.kind {
         return p.build_text(value.as_bytes()).unwrap_or_default();
     }

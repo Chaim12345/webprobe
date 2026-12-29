@@ -92,8 +92,6 @@ pub struct ScanCtx {
     /// `mk_point`, the time-based injection checks among them, left it
     /// empty, so a point that raised one of their issues counted as clean).
     pub point: String,
-    /// The bytes of the requests at extensions' points that are not text.
-    pub binary: Vec<Arc<webprobe_support::insertion::BinaryBuilds>>,
 }
 
 /// How often a request that was answered with 429 is sent again.
@@ -151,7 +149,6 @@ impl ScanCtx {
             host_scope,
             collect_gen,
             point: String::new(),
-            binary: Vec::new(),
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
         // slow or dead target used to freeze the window for the full read
@@ -493,10 +490,28 @@ impl ScanCtx {
         format!("{}:{}", self.host, self.port)
     }
 
-    /// The bytes an extension built, when `raw` is the text of a request of
-    /// its own that is not text.
-    fn exact(&self, raw: &[u8]) -> Option<Vec<u8>> {
-        self.binary.iter().find_map(|kept| kept.raw_of(raw))
+    /// `raw` with the bytes of the audited request's body, when `raw` has
+    /// the text of that body and the body is not text. Without them the
+    /// baseline and every payload in the URL or a header went out with a
+    /// damaged body.
+    fn with_own_body(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        let own = body_of(&self.entry.req_raw);
+        if std::str::from_utf8(own).is_ok() {
+            return None;
+        }
+        let body = body_of(raw);
+        if String::from_utf8_lossy(own).as_bytes() != body {
+            return None;
+        }
+        let head = &raw[..raw.len() - body.len()];
+        let sent = [head, own].concat();
+        // A BCheck writes the length of the text it has.
+        let of_text = crate::net::content_length(head) == Some(body.len());
+        Some(if of_text {
+            util::update_content_length(&sent)
+        } else {
+            sent
+        })
     }
 
     /// [`ScanCtx::exchange_with`] without taking the timing gate: the caller
@@ -506,20 +521,7 @@ impl ScanCtx {
         raw: &[u8],
         ctx: &crate::net::SendContext,
     ) -> (crate::net::Upstream, std::time::Duration) {
-        // An extension could not build the request for its point (`inject`).
-        if raw.is_empty() {
-            let up = crate::net::Upstream {
-                resp: None,
-                error: Some("the extension built no request".into()),
-                protocol: "HTTP/1.1",
-                timing: None,
-                handled: None,
-                reusable: false,
-                interim: Vec::new(),
-            };
-            return (up, std::time::Duration::ZERO);
-        }
-        let exact = self.exact(raw);
+        let exact = self.with_own_body(raw);
         let raw = exact.as_deref().unwrap_or(raw);
         // #1467: a gRPC request audited through its JSON view leaves as gRPC.
         let grpc = webprobe_support::grpc_view::unview_request(raw);
@@ -628,16 +630,10 @@ impl ScanCtx {
                 i.insertion_point = self.point.clone();
             }
         }
-        // An issue shows the bytes that were sent. The highlights are places
-        // in the text, so they go.
-        if !self.binary.is_empty() {
-            for e in issues.iter_mut().flat_map(|i| i.evidence.iter_mut()) {
-                if let Some(exact) = self.exact(&e.request) {
-                    e.request = exact.into();
-                    e.request_marks.clear();
-                }
-            }
-        }
+        show_sent_bytes(&mut issues, |text| {
+            let builds = &self.shared.scan.binary_builds;
+            (builds.raw_of(text).map(|b| b.to_vec())).or_else(|| self.with_own_body(text))
+        });
         if !crate::scan_config::run_extra_checks(&self.shared) {
             issues.retain(|i| is_burp_issue(&i.name));
         }
@@ -664,6 +660,24 @@ impl ScanCtx {
             .stop
             .sleep(std::time::Duration::from_millis(ms));
     }
+}
+
+/// An issue shows the bytes that were sent where the check had a text of
+/// them. Highlights after the first byte that is not text are places in the
+/// text, so they go.
+pub(crate) fn show_sent_bytes(issues: &mut [ScanIssue], sent: impl Fn(&[u8]) -> Option<Vec<u8>>) {
+    for e in issues.iter_mut().flat_map(|i| i.evidence.iter_mut()) {
+        if let Some(exact) = sent(&e.request) {
+            let same = (exact.iter().zip(e.request.iter())).take_while(|(a, b)| a == b);
+            let same = same.count();
+            e.request_marks.retain(|m| m.1 <= same);
+            e.request = exact.into();
+        }
+    }
+}
+
+fn body_of(raw: &[u8]) -> &[u8] {
+    &raw[util::parse_http(raw).head_len.min(raw.len())..]
 }
 
 /// A value sent at an insertion point, looked for in later responses.

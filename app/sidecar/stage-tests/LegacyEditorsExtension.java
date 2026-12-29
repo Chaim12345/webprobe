@@ -22,8 +22,11 @@ import java.awt.event.MouseEvent;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.swing.JLabel;
 import javax.swing.JMenuItem;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 
 public class LegacyEditorsExtension implements BurpExtension, IBurpExtender {
@@ -73,6 +76,7 @@ public class LegacyEditorsExtension implements BurpExtension, IBurpExtender {
             drop.addActionListener(e -> cb.removeMessageEditorTabFactory(factory));
             return List.of(drop);
         });
+        cb.printOutput("removed beside the Swing thread: " + removedBesideTheSwingThread(cb));
         ITextEditor text = cb.createTextEditor();
         text.setText("a\u00e9".getBytes(L1));
         cb.printOutput("editor: " + text.isTextModified() + " " + text.getText().length + " " + text.getSelectionBounds().length + " " + (text.getSelectedText() == null));
@@ -82,6 +86,28 @@ public class LegacyEditorsExtension implements BurpExtension, IBurpExtender {
         IResponseInfo info = helpers.analyzeResponse("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n<html><body><p>x</p></body></html>".getBytes(L1));
         cb.printOutput("types: " + info.getStatedMimeType() + " " + info.getInferredMimeType());
         cb.printOutput("editors done");
+    }
+
+    /** Removes a tab factory, which waits for the Swing thread, while code
+     *  there registers something else: neither may hold up the other. */
+    private static boolean removedBesideTheSwingThread(IBurpExtenderCallbacks cb) {
+        IMessageEditorTabFactory other = (controller, editable) -> null;
+        cb.registerMessageEditorTabFactory(other);
+        Thread remover = new Thread(() -> cb.removeMessageEditorTabFactory(other));
+        remover.setDaemon(true);
+        CountDownLatch registered = new CountDownLatch(1);
+        SwingUtilities.invokeLater(() -> {
+            try {
+                for (int i = 0; i < 1000 && remover.getState() != Thread.State.WAITING; i++) Thread.sleep(5);
+            } catch (InterruptedException e) { return; }
+            cb.registerExtensionStateListener(() -> {});
+            registered.countDown();
+        });
+        remover.start();
+        try {
+            remover.join(10_000);
+            return !remover.isAlive() && registered.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) { return false; }
     }
 
     @Override

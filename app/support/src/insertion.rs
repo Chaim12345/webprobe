@@ -83,15 +83,11 @@ pub enum IpKind {
 #[derive(Clone)]
 pub struct ExtensionPoint(
     pub std::sync::Arc<dyn BuildsPoint>,
-    /// The point's requests that are not text.
+    /// Where its requests that are not text are kept.
     pub std::sync::Arc<BinaryBuilds>,
 );
 
 impl ExtensionPoint {
-    pub fn new(builder: std::sync::Arc<dyn BuildsPoint>) -> Self {
-        ExtensionPoint(builder, Default::default())
-    }
-
     /// The request with `payload` at the point as text, which the checks
     /// work on. The bytes of one that is not text are kept beside it.
     pub fn build_text(&self, payload: &[u8]) -> Option<String> {
@@ -107,31 +103,52 @@ impl ExtensionPoint {
     }
 }
 
-/// The latest requests of a point whose bytes are not text, by the text the
-/// checks have of them: the scan sends the bytes in the text's place. Of two
-/// with the same text the later one counts.
+/// The latest requests extensions built whose bytes are not text, by the
+/// text the checks have of them: the bytes are sent in the text's place. Of
+/// two with the same text the later one counts.
 #[derive(Default)]
-pub struct BinaryBuilds(crate::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>>);
+pub struct BinaryBuilds(crate::sync::Mutex<Builds>);
+
+#[derive(Default)]
+struct Builds {
+    kept: std::collections::VecDeque<(String, std::sync::Arc<[u8]>)>,
+    /// Of the texts and the bytes together.
+    size: usize,
+}
 
 impl BinaryBuilds {
-    /// More than the requests of one check that are under way together.
-    const KEPT: usize = 64;
+    /// A request is sent, sent again and reported soon after it was built.
+    /// This is many times what the scans have under way together.
+    const KEPT: usize = 1024;
+    const SIZE: usize = 64 << 20;
 
     fn keep(&self, text: String, raw: Vec<u8>) {
-        let mut kept = self.0.lock();
-        kept.retain(|(t, _)| *t != text);
-        if kept.len() == Self::KEPT {
-            kept.pop_front();
+        let mut builds = self.0.lock();
+        if let Some(at) = builds.kept.iter().rposition(|(t, _)| *t == text) {
+            builds.remove(at);
         }
-        kept.push_back((text, raw));
+        builds.size += text.len() + raw.len();
+        builds.kept.push_back((text, raw.into()));
+        while builds.kept.len() > Self::KEPT || (builds.size > Self::SIZE && builds.kept.len() > 1)
+        {
+            builds.remove(0);
+        }
     }
 
     /// The bytes of the request whose text is `text`.
-    pub fn raw_of(&self, text: &[u8]) -> Option<Vec<u8>> {
-        let kept = self.0.lock();
-        (kept.iter().rev())
+    pub fn raw_of(&self, text: &[u8]) -> Option<std::sync::Arc<[u8]>> {
+        let builds = self.0.lock();
+        (builds.kept.iter().rev())
             .find(|(t, _)| t.as_bytes() == text)
             .map(|(_, raw)| raw.clone())
+    }
+}
+
+impl Builds {
+    fn remove(&mut self, at: usize) {
+        if let Some((text, raw)) = self.kept.remove(at) {
+            self.size -= text.len() + raw.len();
+        }
     }
 }
 

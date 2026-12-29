@@ -54,6 +54,9 @@ pub struct ScanRun {
     /// any other generation is ignored, which keeps a desktop scan's issues
     /// out of an API task.
     collected: Mutex<Option<(u64, Vec<webprobe_support::issues::ScanIssue>)>>,
+    /// The bytes of the requests at extensions' insertion points that are
+    /// not text (#633).
+    pub binary_builds: Arc<webprobe_support::insertion::BinaryBuilds>,
     /// Next collection generation. Zero is reserved for "not an API scan".
     next_collect_gen: AtomicU64,
     /// Time-based probes run alone on their host (see [`crate::timing_gate`]).
