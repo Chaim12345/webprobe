@@ -2040,17 +2040,44 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
                     ),
                 );
             } else {
+                for note in &notes {
+                    app.shared.log(&format!("Load project options: {note}"));
+                }
                 toast(
                     Level::Warn,
                     format!(
-                        "Project options loaded; restart WebProbe for listener changes. Notes: {}",
-                        notes.join("; ")
+                        "Project options loaded; restart WebProbe for listener changes. {}",
+                        notes_in_short(&notes)
                     ),
                 );
             }
         }
         Err(e) => toast(Level::Error, format!("Could not load project options: {e}")),
     }
+}
+
+/// The notes of a loaded settings file for a message. Burp writes every
+/// setting it has, so a file with nothing but defaults has a long list of
+/// settings WebProbe does not have. Those are counted; what is said of a
+/// setting that was read comes in full, as far as there is room. The event log
+/// has all of them.
+fn notes_in_short(notes: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let absent = |note: &&String| {
+        note.starts_with("unsupported setting `")
+            || note.starts_with("unsupported section `")
+            || note.ends_with(" (not applied by WebProbe)")
+    };
+    let (absent, read): (Vec<&String>, Vec<&String>) = notes.iter().partition(absent);
+    let shown: Vec<&str> = (read.iter().chain(&absent).take(SHOWN))
+        .map(|note| note.as_str())
+        .collect();
+    let more = notes.len() - shown.len();
+    let rest = match more {
+        0 => String::new(),
+        _ => format!("; and {more} more in the event log"),
+    };
+    format!("Notes: {}{rest}", shown.join("; "))
 }
 
 /// Put the project options of a file (`text`, read as `json`) in force; what
@@ -2250,11 +2277,14 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
                     format!("User options loaded from {}", path.trim()),
                 );
             } else {
+                for note in &notes {
+                    app.shared.log(&format!("Load user options: {note}"));
+                }
                 toast(
                     Level::Warn,
                     format!(
-                        "User options loaded; existing API servers require restart for changes. Notes: {}",
-                        notes.join("; ")
+                        "User options loaded; existing API servers require restart for changes. {}",
+                        notes_in_short(&notes)
                     ),
                 );
             }
