@@ -95,7 +95,14 @@ struct Inner {
     seen: HashSet<(usize, usize)>,
     /// The pairs of `pairs` linked by influence rather than by a token.
     influence: HashSet<(usize, usize)>,
+    /// Pages the audit left out because they repeated others.
+    copies: Vec<Item>,
+    /// Where the copies begin in `items`, once they were taken in.
+    copies_from: Option<usize>,
 }
+
+/// The most left out pages that are looked at for stored input.
+const MOST_COPIES: usize = 500;
 
 #[derive(Default)]
 pub struct StoredInputs {
@@ -149,9 +156,30 @@ impl StoredInputs {
         self.inner.lock().items.get(idx).cloned()
     }
 
-    /// Every registered item, by index.
+    /// Every audited item, by index.
     pub fn items(&self) -> Vec<Item> {
-        self.inner.lock().items.clone()
+        let g = self.inner.lock();
+        g.items[..g.copies_from.unwrap_or(g.items.len())].to_vec()
+    }
+
+    /// Register a page that is not audited because it repeats others: what
+    /// the audit stores may show on it all the same.
+    pub fn add_copy(&self, item: Item) {
+        let mut g = self.inner.lock();
+        if g.copies.len() < MOST_COPIES {
+            g.copies.push(item);
+        }
+    }
+
+    /// The pages of [`StoredInputs::add_copy`] with the index that names each
+    /// from now on. For the end of the audit: no item may be added after it.
+    pub fn take_copies(&self) -> Vec<(usize, Item)> {
+        let mut g = self.inner.lock();
+        let copies = std::mem::take(&mut g.copies);
+        let from = g.items.len();
+        g.copies_from.get_or_insert(from);
+        g.items.extend(copies.iter().cloned());
+        (from..).zip(copies).collect()
     }
 
     /// Whether any point was given a token (something may have been stored).

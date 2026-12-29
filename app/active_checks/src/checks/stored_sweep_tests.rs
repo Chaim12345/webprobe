@@ -148,3 +148,21 @@ fn a_stopped_scan_reads_no_page() {
     sweep_once(&shared, 0);
     assert_eq!(seen.lock().unwrap().asked, Vec::<String>::new());
 }
+
+/// #2259: a page the audit left out as a copy of others is looked at as well,
+/// once for each stored value, and stays out of what counts as audited.
+#[test]
+fn a_page_left_out_as_a_copy_is_looked_at() {
+    let (port, seen) = site(1);
+    let shared = batch(port, 10, &["/save?note=old", "/a"]);
+    let run = shared.scan.run();
+    let mut copy = run.stored.item(1).unwrap();
+    copy.req = copy.req.replace("GET /a ", "GET /copy ");
+    copy.entry.path = "/copy".into();
+    run.stored.add_copy(copy);
+    sweep_retrievals(&shared, 0);
+    assert_eq!(found_on(&shared), ["/a", "/copy"]);
+    let asked = seen.lock().unwrap().asked.clone();
+    assert_eq!(asked.iter().filter(|p| *p == "/copy").count(), 1);
+    assert_eq!(run.stored.items().len(), 2);
+}
