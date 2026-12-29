@@ -639,8 +639,33 @@ fn retrievable(item: &webprobe_stored::stored::Item) -> bool {
     method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
 }
 
+/// A page whose URL has no query string: it brings no parameter that could
+/// take the place of what another request has just planted. Its cookies and
+/// headers are the original ones, as they were when the pages were read in turn.
+fn plain(item: &webprobe_stored::stored::Item) -> bool {
+    !(item.req.split_whitespace().nth(1).unwrap_or("")).contains('?')
+}
+
+/// How many pages of a sweep are asked for at once: what the request pool
+/// takes. One when the run keeps a login session up, as for whole items.
+fn pages_at_once(shared: &Shared) -> usize {
+    let config = crate::scan_config::run_config(shared);
+    let keeps_login = {
+        let config = config.lock();
+        config.crawl.login.is_some() && config.maintain_session
+    };
+    if keeps_login {
+        1
+    } else {
+        crate::resource_pool::run_concurrency(shared)
+    }
+}
+
 /// Every GET or HEAD item requested once and searched for the tokens of
-/// the other items' points.
+/// the other items' points. The plain pages go first and side by side: asked
+/// one by one, they made the stage as long as the site has pages (#2162).
+/// Those with parameters follow one at a time, since each may put its own
+/// value where the token is.
 fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
     let report = {
         let slot = crate::scan_config::run_config(shared);
@@ -649,26 +674,74 @@ fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
             && (is_burp_issue(STORED_INPUT_ISSUE) || crate::scan_config::run_extra_checks(shared))
             && config.issue_allowed(STORED_INPUT_ISSUE, true)
     };
-    for (index, item) in shared.scan.run().stored.items().into_iter().enumerate() {
-        if shared.scan.run().stop.load(Ordering::SeqCst) {
-            break;
-        }
-        if !retrievable(&item) {
-            continue;
-        }
-        let request = item.req.as_bytes();
-        let response = send_one(shared, item.https, &item.host, item.port, request);
+    let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    let ask = |item: &webprobe_stored::stored::Item| {
+        let response = send_one(
+            shared,
+            item.https,
+            &item.host,
+            item.port,
+            item.req.as_bytes(),
+        );
         bump_progress(shared);
-        let Some(response) = response else {
-            continue;
-        };
-        for pair in shared.scan.run().stored.observe(index, request, &response) {
+        response
+    };
+    let look = |index: usize, item: &webprobe_stored::stored::Item, response: &[u8]| {
+        let request = item.req.as_bytes();
+        for pair in shared.scan.run().stored.observe(index, request, response) {
             if report {
-                let issue = stored_input_issue(&pair, request, &response);
+                let issue = stored_input_issue(&pair, request, response);
                 PairCtx::new(shared.clone(), pair)
                     .with_collect_gen(collect_gen)
                     .report(vec![issue]);
             }
+        }
+    };
+    let (first, then): (Vec<_>, Vec<_>) = (shared.scan.run().stored.items().into_iter())
+        .enumerate()
+        .filter(|(_, item)| retrievable(item))
+        .partition(|(_, item)| plain(item));
+    // Only answers that show a token are kept, and they are looked at in the
+    // items' order, so the pairs do not depend on which page was quickest.
+    let showing = webprobe_support::sync::Mutex::new(Vec::new());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        while !stopped()
+            && let Some((index, item)) = first.get(next.fetch_add(1, Ordering::SeqCst))
+        {
+            if let Some(response) = ask(item)
+                && !webprobe_stored::stored::find_tokens(&response).is_empty()
+            {
+                showing.lock().push((*index, item, response));
+            }
+        }
+    };
+    let workers = pages_at_once(shared).min(first.len());
+    if workers <= 1 {
+        read();
+    } else {
+        let context = crate::net::SendContext::capture();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let _worker = webprobe_support::util::enter_worker("scan-stored-pages");
+                    let _context = context.install();
+                    read();
+                });
+            }
+        });
+    }
+    let mut showing = showing.into_inner();
+    showing.sort_by_key(|(index, ..)| *index);
+    for (index, item, response) in &showing {
+        look(*index, item, response);
+    }
+    for (index, item) in &then {
+        if stopped() {
+            break;
+        }
+        if let Some(response) = ask(item) {
+            look(*index, item, &response);
         }
     }
 }
@@ -710,3 +783,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "stored_sweep_tests.rs"]
+mod sweep_tests;
