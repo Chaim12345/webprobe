@@ -46,11 +46,17 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
     let lens: Vec<usize> = (0..previews.len())
         .map(|i| app.comparer.len_of(i))
         .collect();
+    // Two responses of one application often start alike.
+    let from: Vec<String> = (app.comparer.items.iter().enumerate())
+        .map(|(i, item)| (app.comparer.sent_of(i)).map_or_else(String::new, |s| s.label(item)))
+        .collect();
     let cols = [
-        table::Column::new("#", 70.0),
+        table::Column::new("#", 40.0),
         table::Column::new("Length", 70.0),
+        table::Column::new("From", 300.0),
         table::Column::new("Data", 900.0),
     ];
+    let mut remove = None;
     // #2094: both lists show the items that have this text.
     ui.horizontal(|ui| {
         ui.label(RichText::new("Filter:").size(12.5));
@@ -101,6 +107,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     table::sort_rows(&mut rows, &st, |r, col| match col {
                         0 => format!("{:020}", r.0),
                         1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
+                        2 => from.get(r.0).cloned().unwrap_or_default(),
                         _ => r.1.to_string(),
                     });
                     let h = (full_h / 2.0 - 70.0).max(100.0);
@@ -148,11 +155,19 @@ let view = st.view();
                                                     .to_string(),
                                                 None,
                                             ),
-                                            (2, d.to_string(), None),
+                                            (2, from.get(*i).cloned().unwrap_or_default(), None),
+                                            (3, d.to_string(), None),
                                         ],
                                     );
                                 });
-                                row.context_menu(table::copy_menu);
+                                row.context_menu(|ui| {
+                                    if ui.button("Remove item").clicked() {
+                                        remove = Some(*i);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    table::copy_menu(ui);
+                                });
 if row.clicked() {
                                     pick = Some(*i);
                                 }
@@ -173,6 +188,17 @@ if row.clicked() {
                     ui.add_space(8.0);
                 }
             });
+            if let Some(i) = remove {
+                app.comparer.remove(i);
+                // The items after it moved up, the selected ones with them.
+                for sel in [&mut app.comparer.sel1, &mut app.comparer.sel2] {
+                    *sel = match *sel {
+                        Some(at) if at == i => None,
+                        Some(at) if at > i => Some(at - 1),
+                        at => at,
+                    };
+                }
+            }
             strip.cell(|ui| {
                 ui.add_space(26.0);
                 let b = |ui: &mut Ui, t: &str| {
@@ -417,6 +443,14 @@ if row.clicked() {
                         };
                         let drawn = app.comparer.drawn.side(side, &result, look);
                         let (len, starts) = (drawn.len, &drawn.starts);
+                        let item = [a, b].get(side).copied();
+                        if let Some(i) = item
+                            && let Some(sent) = app.comparer.sent_of(i)
+                            && let Some(text) = app.comparer.items.get(i)
+                        {
+                            let from = RichText::new(sent.label(text)).size(12.5);
+                            col.add(egui::Label::new(from.color(theme::ink())).truncate());
+                        }
                         // Burp's previous/next difference arrows for each pane.
                         let mut moved = false;
                         col.horizontal(|ui| {
