@@ -113,7 +113,9 @@ The names are those of the interface; what is not in a row throws, as any unsupp
 | `makeHttpRequest`, `makeHttp2Request` | full | the "force HTTP/1" and "force HTTP/2" arguments are followed; a connection id is accepted and not pinned, as in the http row |
 | `sendToSpider`, `saveConfig`, `loadConfig`, `saveState`, `restoreState`, `registerMenuItem` | not planned | withdrawn from the API long ago |
 | `exitSuite` | not planned | as `shutdown` |
-| scanner and scope listeners, insertion point providers, payload generators, session actions, message editor tabs, the Collaborator client | to do | |
+| scanner and scope listeners, `registerScannerInsertionPointProvider`, `registerIntruderPayloadGeneratorFactory`, `registerSessionHandlingAction` | full | a check gets an old provider's point as the object the provider made. An attack's template has the one-byte `§` around its positions |
+| `createBurpCollaboratorClientContext` | full | an interaction is fetched once. The property names and the format of `time_stamp` (`2026-Dec-29 07:30:00 UTC`) are the ones extensions read, not compared with a running Burp. The Infiltrator calls answer with empty lists: WebProbe has none |
+| message editor tabs | to do | |
 
 ## Unmodified BApps checked on the QA display (screenshots in `qa/r03-2026-11-18/`)
 
