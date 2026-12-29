@@ -36,6 +36,51 @@ struct Loaded {
     /// The cycles among the schema's types, written out, and whether
     /// there are more than are listed.
     cycles: (Vec<String>, bool),
+    /// The same cycles, for a query that follows one.
+    cycle_list: Vec<graphql::attacks::Cycle>,
+    /// Names that point at something worth a look, written out one a line
+    /// under their kind, how many there are, and whether there are more.
+    interest: (String, usize, bool),
+}
+
+/// What the user asked of a cycle: a query that follows it round and round.
+struct CycleForm {
+    /// Which of the listed cycles.
+    pick: usize,
+    rounds: usize,
+    /// "Build in Repeater" was pressed.
+    asked: bool,
+}
+
+impl Default for CycleForm {
+    fn default() -> Self {
+        Self {
+            pick: 0,
+            rounds: graphql::attacks::DEFAULT_ROUNDS,
+            asked: false,
+        }
+    }
+}
+
+/// The points of interest as the window shows them: each kind once, its
+/// places under it.
+fn interest_text(found: &[graphql::attacks::PointOfInterest]) -> String {
+    let mut text = String::new();
+    let mut kind = "";
+    for point in found {
+        if point.category != kind {
+            kind = point.category;
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(kind);
+            text.push('\n');
+        }
+        text.push_str("  ");
+        text.push_str(&point.place);
+        text.push('\n');
+    }
+    text
 }
 
 /// What the user asked of an alias batch: one operation many times in one
@@ -101,6 +146,7 @@ pub struct Window {
     captured: Option<Endpoint>,
     depth: usize,
     batch: BatchForm,
+    cycle: CycleForm,
     loaded: Option<Loaded>,
     /// Where the schema came from, in words.
     from: String,
@@ -137,6 +183,7 @@ impl State {
             captured,
             depth: DEFAULT_DEPTH,
             batch: BatchForm::default(),
+            cycle: CycleForm::default(),
             loaded: None,
             from: String::new(),
             error: None,
@@ -185,7 +232,11 @@ impl Window {
                 self.selected = Default::default();
                 self.preview = None;
                 let cycles = schema.cycles();
+                let (interest, more_interest) = schema.points_of_interest();
+                self.cycle.pick = 0;
                 self.loaded = Some(Loaded {
+                    interest: (interest_text(&interest), interest.len(), more_interest),
+                    cycle_list: cycles.found.clone(),
                     order: (0..ops.len() as u64).collect(),
                     args: ops.iter().map(Operation::args_text).collect(),
                     ops,
@@ -329,6 +380,22 @@ impl Window {
             )
         };
         Ok((endpoint.entry(endpoint.request(&made.built)), said))
+    }
+
+    /// A query that follows the picked cycle, as a request for Repeater,
+    /// and what to tell the user about it. Nothing is sent.
+    fn cycle_query(&self) -> Result<(HistEntry, String), GraphqlError> {
+        let endpoint = self.endpoint()?;
+        let cycle =
+            (self.loaded.as_ref()).and_then(|l| Some((l, l.cycle_list.get(self.cycle.pick)?)));
+        let Some((loaded, cycle)) = cycle else {
+            return Err(GraphqlError::NoOperation("cycle".into()));
+        };
+        let built = loaded.schema.cycle_query(cycle, self.cycle.rounds)?;
+        let said = format!(
+            "A query that follows {cycle} is in Repeater. It is not sent until you send it"
+        );
+        Ok((endpoint.entry(endpoint.request(&built)), said))
     }
 
     /// Write out the one selected operation, when it or the depth changed.
@@ -627,8 +694,17 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
             }
         }
     });
-    batch_section(ui, w);
-    cycles_section(ui, w);
+    // The sections scroll together in a space of their own: open, they
+    // would otherwise make the window taller than the screen.
+    egui::ScrollArea::vertical()
+        .id_salt("graphql_sections")
+        .max_height(240.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            batch_section(ui, w);
+            cycles_section(ui, w);
+            interest_section(ui, w);
+        });
     w.update_preview();
     if let Some((_, text, websocket)) = &w.preview {
         if websocket.is_some() {
@@ -745,10 +821,11 @@ fn batch_section(ui: &mut Ui, w: &mut Window) {
 }
 
 /// The cycles among the schema's types, for reading.
-fn cycles_section(ui: &mut Ui, w: &Window) {
+fn cycles_section(ui: &mut Ui, w: &mut Window) {
     let Some(loaded) = &w.loaded else {
         return;
     };
+    let form = &mut w.cycle;
     let (cycles, more) = &loaded.cycles;
     if cycles.is_empty() {
         return;
@@ -773,6 +850,70 @@ fn cycles_section(ui: &mut Ui, w: &Window) {
                 .max_height(120.0)
                 .show(ui, |ui| {
                     let text = cycles.join("\n");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text.as_str())
+                            .code_editor()
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            // A query that follows one of them, for Repeater.
+            form.pick = form.pick.min(cycles.len() - 1);
+            ui.horizontal(|ui| {
+                ui.label("Follow");
+                egui::ComboBox::from_id_salt("graphql_cycle_pick")
+                    .width(320.0)
+                    .selected_text(cycles[form.pick].as_str())
+                    .show_ui(ui, |ui| {
+                        for (i, cycle) in cycles.iter().enumerate() {
+                            ui.selectable_value(&mut form.pick, i, cycle);
+                        }
+                    });
+                ui.label("times round");
+                ui.add(egui::DragValue::new(&mut form.rounds).range(1..=100));
+                if ui
+                    .button("Build in Repeater")
+                    .on_hover_text(
+                        "A query that goes round this cycle that many times. Its answer grows \
+                         with every round, and a server without a depth limit can be slowed \
+                         down by it. It is built, not sent.",
+                    )
+                    .clicked()
+                {
+                    form.asked = true;
+                }
+            });
+        });
+}
+
+/// The names of the schema that point at something worth a look.
+fn interest_section(ui: &mut Ui, w: &Window) {
+    let Some(loaded) = &w.loaded else {
+        return;
+    };
+    let (text, count, more) = &loaded.interest;
+    if *count == 0 {
+        return;
+    }
+    let title = if *more {
+        format!("Names worth a look ({count} shown, there are more)")
+    } else {
+        format!("Names worth a look ({count})")
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt("graphql_interest")
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(
+                    "Types, fields and arguments whose names point at credentials, tokens, \
+                     roles, personal data, files, addresses, debug switches or deletes. \
+                     Found by name only: nothing was sent.",
+                )
+                .color(theme::ink_dim()),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("graphql_interest_list")
+                .max_height(160.0)
+                .show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut text.as_str())
                             .code_editor()
@@ -806,6 +947,15 @@ pub(crate) fn window(app: &mut App, ctx: &egui::Context) -> Option<TabRequest> {
     let mut send = action.and_then(|a| run(app, &w, a));
     if std::mem::take(&mut w.batch.asked) {
         match w.alias_batch() {
+            Ok((entry, said)) => {
+                feedback::toast(Level::Success, said);
+                send = Some(TabRequest::Repeater(vec![entry]));
+            }
+            Err(e) => feedback::toast(Level::Error, e.to_string()),
+        }
+    }
+    if std::mem::take(&mut w.cycle.asked) {
+        match w.cycle_query() {
             Ok((entry, said)) => {
                 feedback::toast(Level::Success, said);
                 send = Some(TabRequest::Repeater(vec![entry]));
@@ -1002,6 +1152,66 @@ mod tests {
     /// #1752: "Subscribe" opens the selected subscription in a WebSocket
     /// Repeater tab, connected to the endpoint, with the connection's first
     /// message sent. The server is this test's own, on 127.0.0.1.
+    /// #1752 (InQL): a query that follows a listed cycle is built for
+    /// Repeater and not sent, and the names worth a look are listed.
+    #[test]
+    fn a_cycle_query_is_built_for_repeater_and_names_worth_a_look_are_listed() {
+        let schema = Schema::from_document(
+            b"type Query { me: User } \
+              type Mutation { resetPassword(token: String!): Boolean } \
+              type User { name: String friends: [User] apiKey: String }",
+        );
+        let mut state = State::default();
+        state.open_for(None, "https://api.test/graphql");
+        let w = state.open.as_mut().unwrap();
+        w.load(schema, "the file");
+        assert_eq!(
+            w.cycle.rounds, 5,
+            "a few rounds unless the user asks for more"
+        );
+        assert!(!w.cycle.asked);
+        w.cycle.rounds = 2;
+        let (entry, said) = w.cycle_query().unwrap();
+        assert!(
+            said.contains("User.friends > User") && said.contains("not sent"),
+            "{said}"
+        );
+        assert_eq!(
+            (entry.host.as_str(), entry.port, entry.https),
+            ("api.test", 443, true)
+        );
+        let request = String::from_utf8_lossy(&entry.req_raw).into_owned();
+        let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+        let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            sent["query"]
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            "query User_cycle { me { friends { friends { __typename } } } }"
+        );
+        // A cycle that is not there is refused, not guessed.
+        w.cycle.pick = 7;
+        assert!(w.cycle_query().is_err());
+        let loaded = w.loaded.as_ref().unwrap();
+        assert_eq!(
+            loaded.interest,
+            (
+                "Credentials\n  Mutation.resetPassword\n\nTokens and keys\n  Mutation.resetPassword(token)\n  User.apiKey\n"
+                    .to_string(),
+                3,
+                false
+            )
+        );
+        // A schema without either shows neither.
+        w.load(Schema::from_document(b"type Query { n: Int }"), "the file");
+        let loaded = w.loaded.as_ref().unwrap();
+        assert!(loaded.cycle_list.is_empty() && loaded.interest.1 == 0);
+        assert!(w.cycle_query().is_err());
+    }
+
     #[test]
     fn subscribe_opens_a_websocket_tab_that_starts_the_subscription() {
         use std::io::{Read, Write};
