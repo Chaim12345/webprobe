@@ -641,12 +641,9 @@ pub struct PoolState {
     page_answered: std::sync::Condvar,
     /// Woken when the settings change, to cut a start wait short.
     changed: std::sync::Condvar,
-    /// How long the latest requests waited for their answers.
-    times: std::sync::Mutex<std::collections::VecDeque<Duration>>,
+    /// Requests that are out and have no answer yet.
+    unanswered: std::sync::atomic::AtomicUsize,
 }
-
-/// How many of the latest answers say how long an answer takes now.
-const LATEST_TIMES: usize = 32;
 
 crate::net::tool_slot!(
     /// [`PoolState`] as a tool-state slot of `Shared`.
@@ -925,20 +922,9 @@ impl PoolState {
             .observe(Instant::now(), status, &options);
     }
 
-    fn note_time(&self, took: Duration) {
-        let mut times = self.times.lock().unwrap_or_else(|e| e.into_inner());
-        if times.len() == LATEST_TIMES {
-            times.pop_front();
-        }
-        times.push_back(took);
-    }
-
-    /// How long the pool's requests take now: half of the latest took longer.
-    pub(crate) fn typical_time(&self) -> Option<Duration> {
-        let times = self.times.lock().unwrap_or_else(|e| e.into_inner());
-        let mut times: Vec<Duration> = times.iter().copied().collect();
-        times.sort_unstable();
-        times.get(times.len() / 2).copied()
+    /// How many of the pool's requests wait for their answers.
+    pub(crate) fn unanswered(&self) -> usize {
+        self.unanswered.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Start no request of the pool for `wait`.
@@ -1198,20 +1184,22 @@ pub(crate) fn pooled_timed(
     let Some(_place) = place else {
         return Default::default();
     };
+    let pool = run_pool_state(shared);
+    pool.unanswered
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let up = if https {
         crate::net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {
         crate::net::send_raw_with(shared, ctx, host, port, raw, None)
     };
+    pool.unanswered
+        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     let took = started.elapsed();
-    if up.resp.is_some() {
-        run_pool_state(shared).note_time(took);
-    }
     // A page that answers every request with "too many" tells a check
     // nothing: such a request counts as failed for `scanner.error_handling`,
     // which leaves out the rest of the item.
     if let Some(resp) = &up.resp
-        && run_pool_state(shared).observe_page(started, Page::of(host, port, raw), resp)
+        && pool.observe_page(started, Page::of(host, port, raw), resp)
         && ctx.tool == Some("Scanner")
     {
         crate::net::fail_last_scanner_send();

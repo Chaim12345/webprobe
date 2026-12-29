@@ -35,6 +35,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// Pages timed before the first attack: enough to have one among them that
 /// asks the server's database.
 const SETTLE_PAGES: usize = 40;
+/// The most that `Gauge::allowed` is raised to.
+const ALLOWED_AT_MOST: Duration = Duration::from_secs(20);
 /// The longest wait for a server to catch up.
 const CATCH_UP_FOR: Duration = Duration::from_secs(60);
 
@@ -46,6 +48,8 @@ type Origin = (bool, String, u16);
 struct Gauge {
     page: HistEntry,
     best: Duration,
+    /// How long it may take on a server that works before it answers.
+    allowed: Duration,
 }
 
 /// What a look at an item's server found.
@@ -95,14 +99,6 @@ fn patience(best: Duration, at_once: usize) -> Duration {
     in_flight.clamp(LATE_AT_LEAST, LATE_AT_MOST)
 }
 
-/// Whether the scan's own requests, which take `typical` now, wait about as
-/// long as the gauge, which took `took`. Then the server works before it
-/// answers: it never has more to do than the requests in flight, and to send
-/// it less only makes the scan longer.
-fn waits_too(typical: Option<Duration>, took: Duration) -> bool {
-    typical.is_some_and(|typical| typical >= took / 2)
-}
-
 /// Whether the scan may send its timing requests, which go past the resource
 /// pool. A tester who set a delay between requests, or fewer at once than the
 /// default, said how much the target is to get, and such a scan is no flood.
@@ -121,11 +117,8 @@ fn look(shared: &Shared, page: &HistEntry, patience: Duration) -> Option<Duratio
     std::thread::scope(|s| {
         s.spawn(move || {
             let mut wait = patience;
-            let since = Instant::now();
             while waiting.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-                if !waits_too(pool.typical_time(), since.elapsed()) {
-                    pool.hold(LOOK_AGAIN * 2);
-                }
+                pool.hold(LOOK_AGAIN * 2);
                 wait = LOOK_AGAIN;
             }
         });
@@ -204,7 +197,14 @@ impl TargetHealth {
         let mut gauges = self.gauges.lock();
         if gauges.get(&origin(e)).is_none_or(|g| g.best < took) {
             let page = e.clone();
-            gauges.insert(origin(e), Gauge { page, best: took });
+            gauges.insert(
+                origin(e),
+                Gauge {
+                    page,
+                    best: took,
+                    allowed: Duration::ZERO,
+                },
+            );
         }
     }
 
@@ -215,7 +215,12 @@ impl TargetHealth {
             return;
         }
         let at = origin(e);
-        let Some(Gauge { page, best }) = self.gauges.lock().get(&at).cloned() else {
+        let Some(Gauge {
+            page,
+            best,
+            allowed,
+        }) = self.gauges.lock().get(&at).cloned()
+        else {
             return;
         };
         // One worker looks for all of them.
@@ -223,7 +228,7 @@ impl TargetHealth {
             return;
         };
         let at_once = crate::resource_pool::run_concurrency(shared);
-        let patience = patience(best, at_once);
+        let patience = patience(best, at_once).max(allowed);
         let Some(took) = look(shared, &page, patience) else {
             return;
         };
@@ -233,17 +238,15 @@ impl TargetHealth {
             }
             return;
         }
-        let pool = crate::resource_pool::run_pool_state(shared);
-        if waits_too(pool.typical_time(), took) {
-            return;
-        }
         shared.event(
             Level::Info,
             "scan.target.behind",
             "Scanner: the target is behind with the requests it was sent; waiting for it",
             &[Field::Count("milliseconds", took.as_millis() as u64)],
         );
+        let pool = crate::resource_pool::run_pool_state(shared);
         let since = Instant::now();
+        let mut works_afterwards = false;
         while since.elapsed() < CATCH_UP_FOR {
             pool.hold(LOOK_AGAIN * 2);
             let run = shared.scan.run();
@@ -252,8 +255,20 @@ impl TargetHealth {
                 return;
             }
             pool.hold(LOOK_AGAIN * 2);
+            let all_answered = pool.unanswered() == 0;
             match look(shared, &page, LOOK_AGAIN) {
-                Some(took) if took > (best * 3).max(LATE_AT_LEAST / 4) => {}
+                Some(now) if now > (best * 3).max(LATE_AT_LEAST / 4) => {
+                    works_afterwards |= all_answered;
+                }
+                Some(_) if !works_afterwards => {
+                    // It was never behind with more than the requests in
+                    // flight. To hold them back gained nothing, and would
+                    // gain nothing the next time.
+                    if let Some(g) = self.gauges.lock().get_mut(&at) {
+                        g.allowed = (took * 2).min(ALLOWED_AT_MOST);
+                    }
+                    return;
+                }
                 _ => return,
             }
         }
@@ -331,15 +346,6 @@ fn origin(e: &HistEntry) -> Origin {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A server that works before it answers makes every request wait.
-    #[test]
-    fn a_server_whose_answers_all_take_long_is_not_behind() {
-        let ms = Duration::from_millis;
-        assert!(waits_too(Some(ms(4_000)), ms(5_000)));
-        assert!(!waits_too(Some(ms(20)), ms(5_000)));
-        assert!(!waits_too(None, ms(5_000)));
-    }
 
     #[test]
     fn a_page_is_late_when_the_requests_in_flight_do_not_explain_it() {

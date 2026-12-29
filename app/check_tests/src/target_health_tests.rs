@@ -133,6 +133,12 @@ fn dropped_payloads_do_not_stop_the_audit() {
 /// A server that answers at once and works afterwards: each attack request
 /// adds `each` to what a page of its database waits for.
 fn scan_a_server_that_works_afterwards(each: std::time::Duration, delay: bool) -> Vec<String> {
+    scan_a_busy_server(each, delay, true)
+}
+
+/// A server that does one thing at a time, `each` long, before it answers or
+/// `afterwards`.
+fn scan_a_busy_server(each: std::time::Duration, delay: bool, afterwards: bool) -> Vec<String> {
     crate::test_checks();
     webprobe_core::register_runtime();
     let shared = crate::net::Shared::in_memory();
@@ -145,7 +151,7 @@ fn scan_a_server_that_works_afterwards(each: std::time::Duration, delay: bool) -
             *busy = (*busy).max(now) + each;
             *busy - now
         };
-        if target == "/item?id=1" {
+        if !afterwards || target == "/item?id=1" {
             std::thread::sleep(wait.max(std::time::Duration::from_millis(2)));
         }
         let links = (1..=12).map(|n| format!("<a href=/page{n}>page</a>"));
@@ -179,6 +185,15 @@ fn a_target_that_falls_behind_is_waited_for() {
     // With a delay between requests the tester sets the pace.
     let paced = scan_a_server_that_works_afterwards(std::time::Duration::from_millis(8), true);
     assert!(!waited(&paced), "{paced:?}");
+}
+
+/// A server that works before it answers never has more to do than the
+/// requests in flight: the scan learns that and holds them back no more.
+#[test]
+fn a_target_that_is_only_slow_is_not_waited_for_again() {
+    let events = scan_a_busy_server(std::time::Duration::from_millis(30), false, false);
+    let waits = events.iter().filter(|l| l.contains("scan.target.behind"));
+    assert!(waits.count() <= 2, "{events:?}");
 }
 
 /// A server that never answered is most likely a wrong address: the scan
