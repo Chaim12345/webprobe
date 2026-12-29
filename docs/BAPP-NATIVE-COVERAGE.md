@@ -123,8 +123,14 @@ as issues.
   secrets (masked), source map files, npm package names, cloud storage and API addresses,
   subdomains and endpoints as issues while traffic arrives; endpoints also become unrequested
   site map items. Like other WebProbe-only checks they need "WebProbe extra checks".
-- **Missing:** writing a source map's original files out; a source map is read only when it is in
-  the traffic audited.
+- **Added:** `source_files` and `write_source_files`
+  (`passive_checks/src/passive/js_mining/source_files.rs`) take a source map's JSON text, give its
+  original files (`sources` with `sourcesContent`) under safe relative paths, and write them
+  below a folder the caller names. At most 2,000 files and 64 MiB are taken, and an existing file
+  is not replaced. Tests `source_map_paths_are_made_safe` and
+  `source_map_files_are_written_inside_the_folder` there.
+- **Missing:** no command, tool or button calls these functions yet, so a user cannot write the
+  files out; a source map is read only when it is in the traffic audited.
 
 ### 4. JSON Web Tokens: yes
 

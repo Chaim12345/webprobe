@@ -740,5 +740,7 @@ pub fn endpoints(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     );
 }
 
+pub mod source_files;
+
 #[cfg(test)]
 mod tests;
