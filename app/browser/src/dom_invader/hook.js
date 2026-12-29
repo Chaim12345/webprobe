@@ -550,6 +550,17 @@
       for (var f = 0; f < first.length; f++) { rootKnown[first[f]] = 1; }
       var again = [0, 300, 1500];
       for (var t = 0; t < again.length; t++) { apply(realTimeout, window, [polluted, again[t]]); }
+      // Later, a page writes there when something happens to it: the user
+      // does something, or a message comes. One look shortly after such an
+      // event, however many come together; nothing runs while a page rests.
+      var waiting = false;
+      var soon = function () {
+        if (waiting) { return; }
+        waiting = true;
+        apply(realTimeout, window, [function () { waiting = false; polluted(); }, 50]);
+      };
+      var stirs = ["click", "submit", "change", "keyup", "message"];
+      for (var e = 0; e < stirs.length; e++) { apply(listen, window, [stirs[e], soon, true]); }
     } catch (e) {}
 
     look();
