@@ -2830,7 +2830,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             if let Some(e) = tab_entry(app) {
                 app.sequencer.requests.push(e);
                 app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
-                app.tab = Tab::Sequencer;
+                app.sent_to_tool(Tab::Sequencer);
             }
         }
         RepAction::ToComparerRequest => {
@@ -2842,19 +2842,21 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 app.comparer.push_sent(&wire, sent);
             }
             toast(Level::Success, "Sent to Comparer");
+            app.sent_to_tool(Tab::Comparer);
         }
         RepAction::ToComparerResponse => {
             let sent = answered(app, &req, &svc);
             app.comparer
                 .push_sent(resp.as_deref().unwrap_or_default(), sent);
             toast(Level::Success, "Sent to Comparer");
+            app.sent_to_tool(Tab::Comparer);
         }
         RepAction::ToDecoder => {
             app.decoder.input = match selected_text(&req, app.repeater.req_pane.sel) {
                 Some(text) => text.into_bytes(),
                 None => wire_of(app, &req),
             };
-            app.tab = Tab::Decoder;
+            app.sent_to_tool(Tab::Decoder);
         }
         RepAction::ToOrganizer => {
             tab_to_organizer(app);

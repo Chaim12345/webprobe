@@ -898,6 +898,9 @@ pub struct UiPrefs {
     pub hidden_toolbar: Vec<String>,
     /// Tool tabs renamed in the tab row: tab name to label.
     pub tab_labels: std::collections::BTreeMap<String, String>,
+    /// "Send to Repeater" and the like open that tool. Off: its tab is marked
+    /// and the user stays where they are, as in Burp.
+    pub open_tool_on_send: bool,
     /// Hide the whole status bar.
     pub hide_status_bar: bool,
     pub fonts: Fonts,
@@ -935,6 +938,7 @@ impl Default for UiPrefs {
             accent_selected_tab: false,
             hidden_toolbar: Vec::new(),
             tab_labels: std::collections::BTreeMap::new(),
+            open_tool_on_send: false,
             hide_status_bar: false,
             fonts: Fonts::default(),
             tool_tabs: ToolTabs::default(),
@@ -1391,6 +1395,7 @@ mod tests {
             accent_selected_tab: true,
             hidden_toolbar: vec!["WebProbe AI".into()],
             tab_labels: [("Repeater".to_string(), "Rep".to_string())].into(),
+            open_tool_on_send: true,
             hide_status_bar: true,
             fonts: Fonts {
                 heading_scale: 1.5,

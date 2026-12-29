@@ -317,7 +317,7 @@ fn run_shared(app: &mut App, ctx: &egui::Context, action: RepAction) {
         RepAction::ToDecoder => {
             let selected = rep::selected_text(&app.icpt.text, sel);
             app.decoder.input = selected.map_or_else(|| app.icpt.bytes(), String::into_bytes);
-            app.tab = crate::nav::Tab::Decoder;
+            app.sent_to_tool(crate::nav::Tab::Decoder);
         }
         RepAction::InsertCollaboratorPayload => {
             if webprobe_core::tool_settings::get(&app.shared).collaborator_off {
