@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::net::Shared;
 use crate::scan::ScanIssue;
+use webprobe_core::search::IssueServices;
 
 /// The origins of the listed issues, looked up in the traffic once for each.
 #[derive(Default)]
@@ -13,7 +14,9 @@ pub struct IssueOrigins {
     /// The history these are for: another project's issues use the ids again.
     loads: u64,
     of_issue: HashMap<u64, Arc<str>>,
-    of_service: HashMap<(String, Vec<u8>), Arc<str>>,
+    /// The traffic `services` was made from, and its hosts.
+    traffic: [(usize, u64); 2],
+    services: IssueServices,
 }
 
 impl IssueOrigins {
@@ -29,30 +32,16 @@ impl IssueOrigins {
         if let Some(known) = self.of_issue.get(&issue.id) {
             return Arc::clone(known);
         }
-        let find = || webprobe_core::search::issue_origin(shared, issue);
-        let named = |origin: Option<String>| Arc::from(origin.as_deref().unwrap_or(&issue.host));
-        let origin = match (&issue.base_url, issue.evidence.first()) {
-            // The same host and Host header give the same answer.
-            (None, Some(ev)) => {
-                let key = (issue.host.clone(), host_line(&ev.request).to_vec());
-                let known = self.of_service.entry(key);
-                Arc::clone(known.or_insert_with(|| named(find())))
-            }
-            _ => named(find()),
-        };
+        // A host may have been seen on another service since.
+        let traffic = [shared.history.stamp(), shared.crawl.items.stamp()];
+        if self.traffic != traffic {
+            self.traffic = traffic;
+            self.services = Default::default();
+        }
+        let origin: Arc<str> = self.services.origin(shared, issue).into();
         self.of_issue.insert(issue.id, Arc::clone(&origin));
         origin
     }
-}
-
-/// The Host header's line of a request.
-fn host_line(request: &[u8]) -> &[u8] {
-    let is_host = |line: &&[u8]| {
-        line.get(..5)
-            .is_some_and(|name| name.eq_ignore_ascii_case(b"host:"))
-    };
-    let mut lines = request.split(|b| *b == b'\n');
-    lines.find(is_host).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -103,6 +92,20 @@ mod tests {
             ..issue(5, "gone.test", "")
         };
         assert_eq!(of(&bare), "gone.test");
+        // Nothing was seen there: no protocol is claimed.
+        assert_eq!(of(&issue(6, "new.test", "new.test")), "new.test");
+        // Traffic that came since is looked at, and two protocols are told
+        // apart by the path.
+        let page = |id: u64, https: bool, path: &str| HistEntry {
+            path: path.into(),
+            ..seen(id, if https { 443 } else { 80 }, https)
+        };
+        shared.history.push(page(3, false, "/old"));
+        assert_eq!(of(&issue(7, "h.test", "h.test")), "http://h.test");
+        shared.history.push(page(4, true, "/a"));
+        assert_eq!(of(&issue(8, "h.test", "h.test")), "https://h.test");
+        shared.history.push(page(5, false, "/a"));
+        assert_eq!(of(&issue(9, "h.test", "h.test")), "h.test");
         // Known by its id from now on.
         assert_eq!(of(&issue(1, "h.test", "h.test:9443")), "http://h.test:9001");
         // Another project: the ids start again.

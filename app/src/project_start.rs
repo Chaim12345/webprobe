@@ -1757,6 +1757,8 @@ mod tests {
             finished: None,
         });
         app.log.sel = Some(1);
+        app.log.multi.click(&[1, 2], 1, false, false);
+        app.org.multi.click(&[1, 2], 1, false, false);
         app.log.store.lock().seen = 77;
         app.decoder.input = "previous secret".into();
         app.hist.sel = Some(77);
@@ -1837,6 +1839,8 @@ mod tests {
         assert!(app.shared.repeaters.lock().is_empty());
         assert!(app.shared.tasks.lock().is_empty());
         assert!(app.log.sel.is_none());
+        assert!(app.log.multi.ids.is_empty() && app.log.multi.anchor.is_none());
+        assert!(app.org.multi.ids.is_empty() && app.org.multi.anchor.is_none());
         assert_eq!(app.log.store.lock().seen, 0);
         assert!(
             app.decoder.input.is_empty(),

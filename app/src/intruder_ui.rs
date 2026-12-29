@@ -1593,10 +1593,12 @@ pub(crate) fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(Strin
         ws: None,
     });
     app.repeater.sel = reps.len() - 1;
+    drop(reps);
     crate::feedback::toast(
         crate::feedback::Level::Success,
         format!("Sent request {} to Repeater tab {id}", r.number),
     );
+    app.sent_to_tool(crate::nav::Tab::Repeater);
 }
 
 /// #1253: starting a new attack in the shown tab: its previous attack

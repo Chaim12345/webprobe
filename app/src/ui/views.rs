@@ -190,14 +190,6 @@ if row.clicked() {
             });
             if let Some(i) = remove {
                 app.comparer.remove(i);
-                // The items after it moved up, the selected ones with them.
-                for sel in [&mut app.comparer.sel1, &mut app.comparer.sel2] {
-                    *sel = match *sel {
-                        Some(at) if at == i => None,
-                        Some(at) if at > i => Some(at - 1),
-                        at => at,
-                    };
-                }
             }
             strip.cell(|ui| {
                 ui.add_space(26.0);
@@ -1367,6 +1359,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         }) {
             store.lock().logger.clear();
             app.log.sel = None;
+            app.log.multi = Default::default();
         }
         // L-04: export the rows the table shows (filtered, newest first).
         egui::menu::MenuButton::new("Export")
@@ -1718,6 +1711,7 @@ crate::table::copy_menu(ui);
                 if let Some(id) = clicked {
                     let held = ui.input(|i| i.modifiers);
                     app.log.multi.click(&rows[..], id, held.command, held.shift);
+                    app.log.sel = app.log.multi.current(&rows[..], id);
                 }
                 if drafting {
                     app.log.note_draft = draft;
@@ -2468,9 +2462,9 @@ crate::table::copy_menu(ui);
                             let order = app.org.order();
                             app.org.multi.retain_visible(&order);
                             if let Some(id) = pick {
-                                app.org.sel = pick;
                                 let held = ui.input(|i| i.modifiers);
                                 app.org.multi.click(&order, id, held.command, held.shift);
+                                app.org.sel = app.org.multi.current(&order, id);
                             }
                             // Extension hotkeys of the Organizer entries:
                             // on the selected item, while no text field

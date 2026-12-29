@@ -313,6 +313,7 @@ fn run_shared(app: &mut App, ctx: &egui::Context, action: RepAction) {
                 None => app.comparer.push_bytes(&bytes),
             }
             toast(Level::Success, "Sent to Comparer");
+            app.sent_to_tool(crate::nav::Tab::Comparer);
         }
         RepAction::ToDecoder => {
             let selected = rep::selected_text(&app.icpt.text, sel);
@@ -540,6 +541,7 @@ mod tests {
         assert_eq!(app.sequencer.requests[0].path, "/edited?q=1");
         pick(&mut app, &ctx, RepAction::ToComparerRequest);
         assert!(app.comparer.items[0].starts_with("POST /edited?q=1 "));
+        assert!(app.shell.arrivals.contains(&Tab::Comparer));
         assert_eq!(app.shared.intercept.queue.lock().len(), 1);
     }
 

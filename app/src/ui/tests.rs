@@ -873,6 +873,33 @@ mod logger_menu_tests {
         assert!(app.tab == Tab::Intruder);
     }
 
+    /// The sends that make their own tab or item mark the tool too.
+    #[test]
+    fn sends_from_intruder_and_repeater_mark_the_tool() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.tab = Tab::Intruder;
+        app.intr.req = "GET /\u{a7}a\u{a7} HTTP/1.1\r\nHost: h.test\r\n\r\n".into();
+        app.intr.target = "http://h.test:81".into();
+        intruder_request_to_repeater(&mut app);
+        assert!(app.tab == Tab::Intruder);
+        assert_eq!(std::mem::take(&mut app.shell.arrivals), [Tab::Repeater]);
+        let row = webprobe_core::intruder_run::ResultRow {
+            request: b"GET /b HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec(),
+            ..Default::default()
+        };
+        crate::intruder_ui::send_row_to_repeater(&mut app, &row, &("h.test".into(), 81, false));
+        assert_eq!(std::mem::take(&mut app.shell.arrivals), [Tab::Repeater]);
+        app.tab = Tab::Repeater;
+        let ctx = egui::Context::default();
+        crate::repeater_ops::apply_action(
+            &mut app,
+            &ctx,
+            crate::repeater_ops::RepAction::BothToComparer,
+        );
+        assert_eq!(app.comparer.items.len(), 2);
+        assert_eq!(app.shell.arrivals, [Tab::Comparer]);
+    }
+
     /// Logger rows offer the Proxy history Send-to commands (Burp parity).
     #[test]
     fn logger_menu_lists_burp_send_to_actions() {
@@ -1672,6 +1699,98 @@ mod logger_menu_tests {
         assert!(texts.contains("Copy URL"));
         assert_eq!(app.log.sel, Some(1), "right-click selects the row");
     }
+}
+
+/// A click on the row with this method, with Ctrl held or not.
+#[cfg(test)]
+fn click_row(
+    ctx: &egui::Context,
+    app: &mut App,
+    draw: fn(&mut App, &mut egui::Ui),
+    method: &str,
+    ctrl: bool,
+) {
+    let mut frame = |events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            modifiers: egui::Modifiers {
+                ctrl,
+                command: ctrl,
+                ..Default::default()
+            },
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| draw(app, ui));
+        });
+        let at = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == method => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        out.drop_without_applying_deltas();
+        at
+    };
+    frame(Vec::new());
+    frame(Vec::new());
+    let at = frame(Vec::new()).expect("the row is painted");
+    frame(vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        frame(vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }]);
+    }
+    frame(Vec::new());
+}
+
+/// Ctrl+click takes a row out of the selection: it is no longer the current
+/// one, which Delete and the message panes go by.
+#[test]
+fn a_row_taken_out_of_the_selection_is_not_the_current_one() {
+    let mut app = App::new(net::Shared::in_memory());
+    let slot = app.shared.organizer();
+    let methods = ["PUT", "PATCH", "DELETE"];
+    let ids = methods.map(|method| {
+        let request = format!("{method} /a HTTP/1.1\r\nHost: h.test\r\n\r\n");
+        let row = crate::logger::LogEntry {
+            method: method.into(),
+            host: "h.test".into(),
+            path: "/a".into(),
+            tool: "Repeater".into(),
+            ..Default::default()
+        };
+        app.log.store.lock().logger.push(row);
+        slot.lock().add("", "", &request, "", 1)
+    });
+    let ctx = egui::Context::default();
+    let mut click = |method, ctrl| {
+        click_row(&ctx, &mut app, organizer_view, method, ctrl);
+        app.org.sel
+    };
+    assert_eq!(click("PUT", false), Some(ids[0]));
+    assert_eq!(click("PATCH", true), Some(ids[1]));
+    assert_eq!(click("PATCH", true), Some(ids[0]), "PUT is still selected");
+    assert_eq!(click("PUT", true), None, "nothing is");
+    assert_eq!(click("DELETE", true), Some(ids[2]));
+
+    let ctx = egui::Context::default();
+    let mut click = |method, ctrl| {
+        click_row(&ctx, &mut app, logger_view, method, ctrl);
+        app.log.sel
+    };
+    let put = click("PUT", false);
+    assert!(put.is_some());
+    assert_ne!(click("PATCH", true), put);
+    assert_eq!(click("PATCH", true), put);
+    assert_eq!(click("PUT", true), None);
 }
 
 /// #2047: a held message whose body is not text goes out with its own bytes

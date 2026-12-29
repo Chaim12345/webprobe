@@ -183,8 +183,9 @@ fn advanced_forms(rule: &ScopeRule) -> Vec<AdvancedScopeRule> {
 /// #953: the most a URL-list file may hold; a larger file is refused.
 pub const URL_LIST_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-/// What a URL-list import did: rules added, URLs whose rule was already
-/// there (in any state), and lines that were not URLs.
+/// What a URL-list import did, in lines of the list: those that added a rule,
+/// those whose rules were all there already (in any state), and those that
+/// were not URLs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UrlListImport {
     pub added: usize,
@@ -212,31 +213,44 @@ pub fn parse_url_list(text: &str, include: bool) -> (Vec<AdvancedScopeRule>, usi
     (out, bad)
 }
 
-/// The simple rule's prefix for a line of a URL list; `None` when it is
-/// neither a URL nor a host.
-fn simple_prefix(line: &str) -> Option<String> {
-    let whole = line.contains("://");
+/// The simple rules' patterns for a line of a URL list, each a whole URL: one
+/// for a URL, and one for each protocol for a host with or without a port and
+/// a path. Empty when it is neither.
+fn simple_prefixes(line: &str) -> Vec<String> {
     if line.contains(|c: char| c.is_whitespace() || c == '*') {
-        return None;
-    }
-    let url = if whole {
-        line.to_string()
-    } else {
-        format!("http://{line}")
-    };
-    let parts = UrlParts::parse(&url)?;
-    let of_host = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':');
-    if !parts.host.chars().all(of_host) {
-        return None;
+        return Vec::new();
     }
     let prefix = line.split(['?', '#']).next().unwrap_or_default();
-    // As `add_url`: a URL with no port is the default port's.
-    let path = if whole && is_bare_origin(prefix) {
-        "/"
+    // Not the "://" of a URL in the path.
+    let names_protocol = prefix
+        .split_once("://")
+        .is_some_and(|(protocol, _)| !protocol.contains('/'));
+    let urls = if names_protocol {
+        vec![prefix.to_string()]
     } else {
-        ""
+        // An IPv6 address without brackets would lose its end as a port.
+        let (host, path) = prefix.split_at(prefix.find('/').unwrap_or(prefix.len()));
+        let rest = match host.parse::<std::net::Ipv6Addr>() {
+            Ok(_) => format!("[{host}]{path}"),
+            Err(_) => prefix.to_string(),
+        };
+        ["http", "https"].map(|p| format!("{p}://{rest}")).into()
     };
-    Some(format!("{prefix}{path}"))
+    let of_host = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':');
+    let is_url =
+        |url: &String| UrlParts::parse(url).is_some_and(|parts| parts.host.chars().all(of_host));
+    if !urls.iter().all(is_url) {
+        return Vec::new();
+    }
+    // As `add_url`: a URL with no port is the default port's.
+    let whole = |url: String| {
+        if is_bare_origin(&url) {
+            format!("{url}/")
+        } else {
+            url
+        }
+    };
+    urls.into_iter().map(whole).collect()
 }
 
 /// Read a URL-list file, refusing one past [`URL_LIST_MAX_BYTES`].
@@ -947,8 +961,11 @@ impl ScopeRules {
     }
 
     /// The same for the simple list, whatever the mode: each line a URL, or
-    /// a host with or without a path (`example.com/admin`), which holds for
-    /// both protocols. The query is left out, as in an advanced rule.
+    /// a host with or without a port and a path (`example.com/admin`), which
+    /// becomes a rule for `http://` and one for `https://`. With a port they
+    /// hold for that port only, without one an include holds for the
+    /// protocol's own port and an exclude for every port, as for a URL. The
+    /// query is left out, as in an advanced rule.
     pub fn import_prefix_list(&mut self, text: &str, include: bool) -> UrlListImport {
         let mut out = UrlListImport::default();
         let mut seen: std::collections::HashSet<String> = self
@@ -962,14 +979,21 @@ impl ScopeRules {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let Some(prefix) = simple_prefix(line) else {
+            let prefixes = simple_prefixes(line);
+            if prefixes.is_empty() {
                 out.bad += 1;
                 continue;
-            };
-            if seen.insert(prefix.clone()) {
-                let mut rule = ScopeRule::include(prefix, false);
-                rule.include = include;
-                self.push(rule);
+            }
+            let mut added = false;
+            for prefix in prefixes {
+                if seen.insert(prefix.clone()) {
+                    let mut rule = ScopeRule::include(prefix, false);
+                    rule.include = include;
+                    self.push(rule);
+                    added = true;
+                }
+            }
+            if added {
                 out.added += 1;
             } else {
                 out.present += 1;
@@ -1784,8 +1808,10 @@ mod tests {
             [
                 "https://a.test/",
                 "https://a.test/shop",
-                "b.test/admin",
-                "10.0.0.5:8080"
+                "http://b.test/admin",
+                "https://b.test/admin",
+                "http://10.0.0.5:8080",
+                "https://10.0.0.5:8080"
             ]
         );
         assert!(s.in_scope("https://b.test/admin/x") && s.in_scope("http://10.0.0.5:8080/"));
@@ -1794,6 +1820,72 @@ mod tests {
         assert_eq!((again.added, again.present), (0, 4));
         assert_eq!(s.import_prefix_list("https://a.test/shop", false).added, 1);
         assert!(!s.in_scope("https://a.test/shop") && s.in_scope("https://a.test/"));
+        // One of a line's two rules is there: the other is added.
+        let mut half = ScopeRules::default();
+        half.import_prefix_list("https://a.test", true);
+        let out = half.import_prefix_list("a.test", true);
+        assert_eq!((out.added, out.present, half.rules().len()), (1, 0, 2));
+    }
+
+    /// A host in a URL list is that host, not a text to look for in a URL.
+    #[test]
+    fn a_host_of_a_url_list_names_that_host_only() {
+        let of = |include: &str, exclude: &str| {
+            let mut s = ScopeRules::default();
+            assert_eq!(s.import_prefix_list(include, true).bad, 0);
+            assert_eq!(s.import_prefix_list(exclude, false).bad, 0);
+            s
+        };
+        let scope = of(
+            "10.0.0.5\nexample.com\na.test\nd.test:443\n[::1]:81\nfe80::1\nr.test/to/http://x",
+            "Example.com/logout\na.test:443/logout",
+        );
+        let mut advanced = scope.clone();
+        assert_eq!(advanced.turn_advanced_on(), Ok(Vec::new()));
+        for (kind, scope) in [("simple", &scope), ("advanced", &advanced)] {
+            for (url, want) in [
+                ("http://10.0.0.5/", true),
+                ("https://10.0.0.5/x", true),
+                ("http://10.0.0.50/", false),
+                ("http://110.0.0.5/", false),
+                ("http://10.0.0.5:8080/", false),
+                ("https://EXAMPLE.com/a", true),
+                ("https://example.com:443/a", true),
+                ("https://example.com.evil.test/", false),
+                ("https://notexample.com/", false),
+                ("https://other.test/?u=example.com", false),
+                ("https://other.test/example.com", false),
+                ("https://example.com/logout", false),
+                ("https://example.com/LOGOUT?x", false),
+                ("http://example.com/logout", false),
+                ("https://a.test/logout", false),
+                ("https://a.test:443/logout", false),
+                ("http://a.test/logout", true),
+                ("https://a.test/", true),
+                ("https://d.test/", true),
+                ("https://d.test:8443/", false),
+                ("http://d.test/", false),
+                ("http://[::1]:81/", true),
+                ("http://[::1]/", false),
+                ("https://[fe80::1]/", true),
+                ("https://r.test/to/http://x/y", true),
+            ] {
+                assert_eq!(scope.in_scope(url), want, "{kind} {url}");
+            }
+        }
+        // An exclude without a port holds on every port.
+        let every = of("http://e.test:8080", "E.test/admin");
+        assert!(every.in_scope("http://e.test:8080/x"));
+        assert!(!every.in_scope("http://e.test:8080/admin/x"));
+        // Burp's simple list can hold every one of them.
+        for rule in scope.rules() {
+            assert_eq!(
+                crate::burp_config::burp_prefix_of(rule),
+                Some((rule.pattern.clone(), false))
+            );
+        }
+        let bad = "/admin\n//h.test/\nh.test:x\nh.test:70000\n:80";
+        assert_eq!(ScopeRules::default().import_prefix_list(bad, true).bad, 5);
     }
 
     /// #1825: every way of asking gives one answer, for a site on a port of

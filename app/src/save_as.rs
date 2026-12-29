@@ -2,6 +2,7 @@
 //! until the "Save as" chooser returns a path; nothing is written before
 //! the user picks one.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -159,19 +160,31 @@ pub(crate) fn item_bytes(e: &crate::net::HistEntry) -> Vec<u8> {
     bytes
 }
 
-/// Where each file goes: the first at `chosen`, the rest in its folder.
+/// Where each file goes: the first at `chosen`, the rest in its folder. One
+/// whose name another has already is numbered: `item-5-2.http`.
 fn targets(chosen: &Path, files: &[(String, Vec<u8>)]) -> Vec<PathBuf> {
     let dir = chosen.parent().unwrap_or(Path::new("."));
-    files
-        .iter()
-        .enumerate()
-        .map(|(k, (name, _))| {
-            if k == 0 {
-                chosen.to_path_buf()
-            } else {
-                dir.join(name)
-            }
-        })
+    // Some file systems do not tell upper case from lower.
+    let folded = |name: &str| name.to_lowercase();
+    let chosen_name = chosen.file_name().unwrap_or_default().to_string_lossy();
+    let mut taken = HashSet::from([folded(&chosen_name)]);
+    // A number is not given to a name that a later file has.
+    let own: HashSet<String> = files.iter().map(|(name, _)| folded(name)).collect();
+    let others = files.iter().skip(1).map(|(name, _)| {
+        if taken.insert(folded(name)) {
+            return dir.join(name);
+        }
+        let (stem, extension) = match name.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+            _ => (name.as_str(), String::new()),
+        };
+        let numbered = (2..)
+            .map(|n| format!("{stem}-{n}{extension}"))
+            .find(|name| !own.contains(&folded(name)) && taken.insert(folded(name)));
+        dir.join(numbered.expect("the numbers do not end"))
+    });
+    std::iter::once(chosen.to_path_buf())
+        .chain(others)
         .collect()
 }
 
@@ -245,6 +258,36 @@ mod tests {
             message.contains(&missing.display().to_string()),
             "{message}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A history item and a Logger row can have the same number, and the user
+    /// can give the first file another one's name: no file replaces another.
+    #[test]
+    fn files_with_the_same_name_are_all_kept() {
+        let dir = fresh_dir();
+        let names = [
+            "item-5.http",
+            "item-5.http",
+            "item-5-2.http",
+            "ITEM-5.http",
+            "item-7.http",
+        ];
+        let files: Vec<_> = (names.iter().enumerate())
+            .map(|(i, name)| (name.to_string(), vec![i as u8]))
+            .collect();
+        for chosen in ["item-5.http", "item-7.http"].map(|name| dir.join(name)) {
+            let (level, _) = write_all(&chosen, &files);
+            assert_eq!(level, Level::Success);
+            let paths = targets(&chosen, &files);
+            assert_eq!(paths[0], chosen);
+            for (path, (_, bytes)) in paths.iter().zip(&files) {
+                assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}", path.display());
+            }
+            for path in paths {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

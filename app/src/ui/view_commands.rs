@@ -36,6 +36,7 @@ fn run(app: &mut App, ctx: &egui::Context, asked: &Asked) {
                 super::send_to_comparer(app, e, picked.response);
             }
             toast(Level::Success, "Sent to Comparer");
+            app.sent_to_tool(crate::nav::Tab::Comparer);
         }
         "intruder" => {
             entry_command(app, e, "intruder", tool);
@@ -280,7 +281,9 @@ mod tests {
         assert_eq!(app.decoder.input, b"c2Vj");
         run(&mut app, &ctx, &asked("decoder", false, None));
         assert_eq!(app.decoder.input, REQUEST);
+        assert!(!app.shell.arrivals.contains(&Tab::Comparer));
         run(&mut app, &ctx, &asked("comparer", true, Some("c2Vj")));
+        assert!(app.shell.arrivals.contains(&Tab::Comparer));
         assert_eq!(app.comparer.items.last().unwrap(), "c2Vj");
     }
 }

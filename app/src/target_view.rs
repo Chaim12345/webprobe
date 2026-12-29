@@ -155,8 +155,9 @@ pub struct FilteredTree {
 }
 
 pub struct FilteredRows {
-    /// The contents' [`site_map::SiteContents::made`].
-    pub made: u64,
+    /// The contents' [`site_map::SiteContents::version`]: an item that stands
+    /// for an older one leaves as many rows as there were.
+    pub version: u64,
     /// Which rows (their address and number) and which filter text.
     pub from: (usize, usize, String),
     pub rows: Vec<site_rows::SiteRow>,

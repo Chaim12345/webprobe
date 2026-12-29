@@ -1899,6 +1899,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // The first Organizer render resets `tab` unless `tab_coll` matches the
     // selected collection; pin it to the restored one so the saved tab survives.
     app.org.tab_coll = app.org.coll;
+    app.org.multi = Default::default();
     drop(org);
     apply_history_filter(&mut app.hist.filter, &data.history_filter);
     app.log.filter.text = data.logger_filter.text.clone();
@@ -1960,6 +1961,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         log.seen = app.shared.history.max_id();
         drop(log);
         app.log.sel = None;
+        // Another project's rows have the same ids.
+        app.log.multi = Default::default();
     }
 }
 

@@ -286,6 +286,7 @@ fn to_repeater(app: &mut crate::App, target: &Target, location: ParamLocation, n
     app.repeater.sel = tabs.len() - 1;
     drop(tabs);
     toast(Level::Success, "Sent to Repeater");
+    app.sent_to_tool(crate::nav::Tab::Repeater);
 }
 
 /// Draw the dialog. Called every frame from `engagement::windows`.

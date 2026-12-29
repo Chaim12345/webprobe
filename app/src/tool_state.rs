@@ -268,10 +268,17 @@ impl ComparerState {
         }
     }
 
+    /// Remove item `i`. The items after it move up, and the selected and the
+    /// compared ones with them; a comparison of `i` itself is closed.
     pub fn remove(&mut self, i: usize) {
         self.comparing = Default::default();
         self.masked.close();
         if i < self.items.len() {
+            let moved = |at: usize| (at != i).then(|| at - usize::from(at > i));
+            self.sel1 = self.sel1.and_then(moved);
+            self.sel2 = self.sel2.and_then(moved);
+            self.window =
+                (self.window).and_then(|(a, b, bytes)| Some((moved(a)?, moved(b)?, bytes)));
             self.items.remove(i);
             if i < self.raws.len() {
                 self.raws.remove(i);
@@ -285,6 +292,7 @@ impl ComparerState {
     pub fn clear(&mut self) {
         self.comparing = Default::default();
         self.masked.close();
+        self.window = None;
         self.items.clear();
         self.raws.clear();
         self.sent.clear();
@@ -931,6 +939,28 @@ mod comparer_selection_tests {
         assert_eq!(c.sent_of(3), None);
         c.set_items(vec!["new".into()]);
         assert_eq!(c.sent_of(0), None);
+    }
+
+    /// The comparison window names its items by position: it follows them
+    /// when one before them is removed, and closes with them.
+    #[test]
+    fn the_comparison_window_follows_its_items() {
+        let mut c = ComparerState::default();
+        for text in ["a", "b", "c", "d"] {
+            c.push_bytes(text.as_bytes());
+        }
+        (c.sel1, c.sel2, c.window) = (Some(1), Some(3), Some((3, 1, false)));
+        c.remove(2);
+        assert_eq!((c.sel1, c.sel2), (Some(1), Some(2)));
+        assert_eq!(c.window, Some((2, 1, false)));
+        c.remove(0);
+        assert_eq!(c.window, Some((1, 0, false)));
+        c.remove(1);
+        assert_eq!((c.sel1, c.sel2, c.window), (Some(0), None, None));
+        c.push_bytes(b"e");
+        c.window = Some((0, 1, true));
+        c.clear();
+        assert_eq!(c.window, None);
     }
 
     /// #1875: a comparison is made on a worker, and one of items that were

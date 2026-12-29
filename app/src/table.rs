@@ -1131,6 +1131,16 @@ impl MultiSelect {
         }
     }
 
+    /// The row that is current after a click on `clicked`: that row, unless
+    /// Ctrl+click took it out of the selection. Then the first one still
+    /// selected, or none.
+    pub fn current(&self, order: &[u64], clicked: u64) -> Option<u64> {
+        if self.ids.contains(&clicked) {
+            return Some(clicked);
+        }
+        order.iter().copied().find(|id| self.ids.contains(id))
+    }
+
     /// Select every visible row (Ctrl+A).
     pub fn select_all(&mut self, order: &[u64]) {
         self.ids = order.iter().copied().collect();

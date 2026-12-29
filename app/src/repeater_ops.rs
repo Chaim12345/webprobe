@@ -3022,6 +3022,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 resp.as_deref().unwrap_or_default(),
             );
             toast(Level::Success, "Request and response sent to Comparer");
+            app.sent_to_tool(Tab::Comparer);
         }
         RepAction::CompareWithPrevious => {
             // The tab's send history ends with the current exchange; the one

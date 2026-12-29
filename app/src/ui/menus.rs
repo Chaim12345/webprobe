@@ -493,7 +493,7 @@ pub fn intruder_request_to_repeater(app: &mut App) {
     });
     app.repeater.sel = reps.len() - 1;
     drop(reps);
-    app.tab = Tab::Repeater;
+    app.sent_to_tool(Tab::Repeater);
 }
 
 /// Host, port and TLS flag of an Intruder target such as

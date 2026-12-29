@@ -3786,12 +3786,12 @@ fn site_window_contents(
     if w.filter.trim().is_empty() {
         w.filtered = None;
     } else if !w.filtered.as_ref().is_some_and(|f| {
-        f.made == contents.made && f.from.0 == at && f.from.1 == count && f.from.2 == w.filter
+        f.version == contents.version && f.from.0 == at && f.from.1 == count && f.from.2 == w.filter
     }) {
         let rows = site_rows_matching(&w.rows.rows, &items, &w.filter);
         let keys = rows.iter().map(|r| site_key(r.key)).collect();
         w.filtered = Some(crate::target_view::FilteredRows {
-            made: contents.made,
+            version: contents.version,
             from: (at, count, w.filter.clone()),
             rows,
             keys,
@@ -4305,6 +4305,44 @@ mod site_selection_tests {
         assert_eq!(ids(" admin "), [1]);
         assert_eq!(ids("h.test/p"), [2]);
         assert!(ids("none").is_empty());
+    }
+
+    /// A request made again takes the place of the older one: as many rows
+    /// as before, and the filter shows the new one.
+    #[test]
+    fn the_second_windows_filter_follows_a_replaced_item() {
+        let shared = net::Shared::in_memory();
+        let entry = |id: u64| net::HistEntry {
+            id,
+            host: "h.test".into(),
+            port: 80,
+            method: "GET".into(),
+            path: "/admin".into(),
+            status: "200".into(),
+            ..Default::default()
+        };
+        shared.history.push(entry(1));
+        let mut app = App::new(shared.clone());
+        app.target.window = Some(crate::target_view::SiteWindow {
+            filter: "admin".into(),
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let mut shown = |id: u64| {
+            crate::background_job::tests::wait_for(|| {
+                let out = ctx.run_ui(Default::default(), |ui| {
+                    second_site_window(&mut app, ui.ctx());
+                });
+                out.drop_without_applying_deltas();
+                let w = app.target.window.as_ref().unwrap();
+                (w.rows.keys == [site_key((false, id))]).then_some(())
+            });
+            let w = app.target.window.as_ref().unwrap();
+            assert_eq!(w.filtered.as_ref().unwrap().keys, w.rows.keys);
+        };
+        shown(1);
+        shared.history.push(entry(2));
+        shown(2);
     }
 
     /// The Contents row menu has Burp's entries in Burp's order

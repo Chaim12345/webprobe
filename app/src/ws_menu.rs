@@ -61,8 +61,14 @@ pub fn run(app: &mut crate::App, ctx: &egui::Context, e: &WsRow, url: &str, comm
         }
         // The table's own: it is what the button beside the message does.
         WsCommand::Repeater => {}
-        WsCommand::Comparer => app.comparer.push_bytes(&e.payload),
-        WsCommand::Decoder => app.decoder.input = e.payload.to_vec(),
+        WsCommand::Comparer => {
+            app.comparer.push_bytes(&e.payload);
+            app.sent_to_tool(crate::nav::Tab::Comparer);
+        }
+        WsCommand::Decoder => {
+            app.decoder.input = e.payload.to_vec();
+            app.sent_to_tool(crate::nav::Tab::Decoder);
+        }
         WsCommand::Highlight(colour) => shared.ws.annotate(e.id, |a| a.highlight = colour),
         WsCommand::Clear => confirm::open(ctx, clear_id()),
         WsCommand::CopyUrl => ctx.copy_text(url.to_string()),
@@ -136,6 +142,8 @@ mod tests {
         run(WsCommand::Highlight(Some(3)));
         assert_eq!(app.decoder.input, [0xff, b'a']);
         assert_eq!(app.comparer.items.len(), 1);
+        use crate::nav::Tab;
+        assert_eq!(app.shell.arrivals, [Tab::Decoder, Tab::Comparer]);
         let scope = shared.scope.lock();
         assert!(scope.in_scope_exchange(false, "ws.test", 8443, "/chat"));
         assert!(!scope.in_scope_exchange(false, "ws.test", 80, "/chat"));
