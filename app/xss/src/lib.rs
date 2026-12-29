@@ -119,6 +119,36 @@ fn js_context(script: &str, pos: usize) -> u8 {
     }
 }
 
+/// Where the tag that begins at `from` ends: at its first `>` that is in no
+/// quoted attribute value (`onclick="if(n>0)go()"`). A quote that nothing
+/// closes counts for nothing.
+fn tag_end(body: &str, from: usize) -> usize {
+    let b = body.as_bytes();
+    let first = || body[from..].find('>').map_or(b.len(), |x| x + from);
+    if !b.get(from + 1).is_some_and(u8::is_ascii_alphabetic) {
+        return first();
+    }
+    let mut i = from + 1;
+    // Whether the last character that is no blank was a `=`.
+    let mut value = false;
+    while i < b.len() {
+        match b[i] {
+            b'>' => return i,
+            quote @ (b'"' | b'\'') if value => {
+                let Some(end) = body[i + 1..].find(quote as char) else {
+                    return first();
+                };
+                i += 1 + end;
+                value = false;
+            }
+            c if c.is_ascii_whitespace() => {}
+            c => value = c == b'=',
+        }
+        i += 1;
+    }
+    b.len()
+}
+
 /// The context id (burp.Zgd7.ZP) of the reflection at byte offset `pos`.
 pub fn classify(body: &str, pos: usize) -> u8 {
     let b = body.as_bytes();
@@ -148,7 +178,7 @@ pub fn classify(body: &str, pos: usize) -> u8 {
             i = end;
             continue;
         }
-        let gt = body[i..].find('>').map(|x| x + i).unwrap_or(b.len());
+        let gt = tag_end(body, i);
         let inner = &body[i + 1..gt.min(b.len())];
         let closing = inner.starts_with('/');
         let name_start = i + 1 + usize::from(closing);
@@ -455,6 +485,9 @@ pub fn renders_as_markup(response: &[u8]) -> bool {
         || kind == "application/x-javascript")
 }
 
+/// What a URL that is a script begins with.
+const SCRIPT_URL: &str = "javascript:";
+
 /// Whether `javascript:` at `at` can run in a URL attribute of this context:
 /// only where the URL begins. A browser skips the blanks and control
 /// characters before it.
@@ -471,35 +504,66 @@ fn begins_url(body: &str, at: usize, context: u8) -> bool {
         .ends_with(opened_by)
 }
 
+/// How much of an attribute's script is read, before a value and after it.
+const MAX_ATTRIBUTE: usize = 16 << 10;
+
 /// The script a quoted attribute holds, an event handler or a URL that begins
-/// `javascript:`: what stands before `at` in it, and from there to its end.
-/// Both as the script engine gets them, which is after the browser has decoded
-/// the entities of the attribute.
-fn attribute_script(body: &str, at: usize) -> Option<(String, String)> {
-    let context = classify(body, at);
+/// `javascript:`: what stands before `at` in it, and what follows, up to
+/// [`MAX_ATTRIBUTE`]. Both as the script engine gets them: the browser has
+/// decoded the entities of the attribute by then, and the %xx of the URL. A
+/// backtick is no quote to a browser.
+fn attribute_script(body: &str, at: usize, context: u8) -> Option<(String, String)> {
     let quote = match context {
         8 | 12 => '"',
         9 | 13 => '\'',
-        10 | 14 => '`',
         _ => return None,
     };
     let from = body[..at].rfind(quote)? + 1;
-    let to = body[at..].find(quote).map_or(body.len(), |n| at + n);
-    let decode = webprobe_support::util::html_decode;
-    let (mut before, after) = (decode(&body[from..at]), decode(&body[at..to]));
-    if context < 12 {
-        const SCHEME: &str = "javascript:";
-        let url = before.trim_start_matches(|c: char| c <= ' ');
-        let scheme = url.get(..SCHEME.len())?;
-        if !scheme.eq_ignore_ascii_case(SCHEME) {
-            return None;
-        }
-        before = url[SCHEME.len()..].to_string();
+    if at - from > MAX_ATTRIBUTE {
+        return None;
     }
-    Some((before, after))
+    let mut to = body.len().min(at + MAX_ATTRIBUTE);
+    while !body.is_char_boundary(to) {
+        to -= 1;
+    }
+    to = body[at..to].find(quote).map_or(to, |n| at + n);
+    let decode = webprobe_support::util::html_decode;
+    let (before, after) = (decode(&body[from..at]), decode(&body[at..to]));
+    if context >= 12 {
+        return Some((before, after));
+    }
+    let url = before.trim_start_matches(|c: char| c <= ' ');
+    let scheme = url.get(..SCRIPT_URL.len())?;
+    (scheme.eq_ignore_ascii_case(SCRIPT_URL)).then(|| {
+        (
+            percent_decode(&url[SCRIPT_URL.len()..]),
+            percent_decode(&after),
+        )
+    })
 }
 
-/// The quote that ends the string `script` stops in, if it does in one.
+fn percent_decode(text: &str) -> String {
+    let b = text.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The quote that ends the string `script` stops in, if it does in one. A
+/// quote in a regular expression is taken for one that opens a string.
 fn open_string(script: &str) -> Option<char> {
     match js_context(script, script.len()) {
         16 => Some('"'),
@@ -528,16 +592,11 @@ fn places<'a>(body: &'a str, text: &'a str) -> impl Iterator<Item = usize> + 'a 
         .map(|(_, at)| at)
 }
 
-/// The contexts a value is reflected in, in page order and once each.
-fn reflection_contexts(body: &str, marker: &str) -> Vec<u8> {
-    let mut contexts = Vec::new();
-    for pos in places(body, marker) {
-        let context = classify(body, pos);
-        if !contexts.contains(&context) {
-            contexts.push(context);
-        }
-    }
-    contexts
+/// Where a value is reflected, in page order, and in which context.
+fn reflections(body: &str, marker: &str) -> Vec<(usize, u8)> {
+    places(body, marker)
+        .map(|at| (at, classify(body, at)))
+        .collect()
 }
 
 /// burp.Zi6p reflected XSS: classify where a marker reflects, then try those
@@ -590,11 +649,17 @@ pub fn run_xss_check_again<F: FnMut(&str) -> Option<Vec<u8>>>(
             let Some(resp) = send(&probe) else { break };
             body = body_of(&resp);
         }
-        let mut contexts = reflection_contexts(&body, &marker);
-        let other_case = contexts.is_empty();
+        let mut reflected = reflections(&body, &marker);
+        let other_case = reflected.is_empty();
         if other_case {
             // Shown in upper case, say: read without regard to case.
-            contexts = reflection_contexts(&body.to_ascii_lowercase(), &marker);
+            reflected = reflections(&body.to_ascii_lowercase(), &marker);
+        }
+        let mut contexts: Vec<u8> = Vec::new();
+        for (_, context) in &reflected {
+            if !contexts.contains(context) {
+                contexts.push(*context);
+            }
         }
         // Contexts that share a template share its requests.
         let mut attempts: Vec<(&'static str, Vec<u8>)> = Vec::new();
@@ -602,6 +667,12 @@ pub fn run_xss_check_again<F: FnMut(&str) -> Option<Vec<u8>>>(
             for t in xss_templates(context) {
                 // Script has a case, markup has none.
                 if other_case && !t.template.contains('<') {
+                    continue;
+                }
+                if t.template.starts_with(SCRIPT_URL)
+                    && !(reflected.iter())
+                        .any(|(at, c)| *c == context && begins_url(&body, *at, *c))
+                {
                     continue;
                 }
                 match attempts.iter_mut().find(|(sent, _)| *sent == t.template) {
@@ -612,7 +683,6 @@ pub fn run_xss_check_again<F: FnMut(&str) -> Option<Vec<u8>>>(
         }
         let mut probe = Probe {
             value: if append { value } else { "" },
-            contexts: &contexts,
             other_case,
             again: &mut again,
             send: &mut send,
@@ -626,8 +696,8 @@ pub fn run_xss_check_again<F: FnMut(&str) -> Option<Vec<u8>>>(
             }
         }
         if !other_case {
-            let mut strings: Vec<char> = places(&body, &marker)
-                .filter_map(|at| open_string(&attribute_script(&body, at)?.0))
+            let mut strings: Vec<char> = (reflected.iter())
+                .filter_map(|(at, context)| open_string(&attribute_script(&body, *at, *context)?.0))
                 .collect();
             strings.sort_unstable();
             strings.dedup();
@@ -671,7 +741,6 @@ fn body_of(response: &[u8]) -> String {
 struct Probe<'a, F> {
     /// Sent before each payload.
     value: &'a str,
-    contexts: &'a [u8],
     other_case: bool,
     again: &'a mut Again,
     send: &'a mut F,
@@ -704,38 +773,38 @@ impl<F: FnMut(&str) -> Option<Vec<u8>>> Probe<'_, F> {
         let v = format!("{}{expected}", self.value);
         let body = self.answer(&v, &expected)?;
         let word = expected.split(quote).next()?;
-        let at = places(&body, word).find(|at| {
-            attribute_script(&body, *at).is_some_and(|(before, after)| {
+        let (_, context) = reflections(&body, word).into_iter().find(|(at, context)| {
+            attribute_script(&body, *at, *context).is_some_and(|(before, after)| {
                 open_string(&before) == Some(quote) && after.starts_with(&expected)
             })
         })?;
         Some(XssHit {
             payload: v,
-            context: classify(&body, at),
+            context,
             other_case: false,
             in_attribute_script: true,
         })
     }
 
     /// Sends `payload`; a hit when `expected`, which ends with a random word,
-    /// comes back in a place of `made_for`.
+    /// comes back in a place of `made_for`. Markup runs as text as well, which
+    /// is where an error page may show it.
     fn comes_back(&mut self, payload: &str, expected: &str, made_for: &[u8]) -> Option<XssHit> {
         let v = format!("{}{payload}", self.value);
         let mut body = self.answer(&v, expected)?;
         // Elsewhere in a URL it is a part of the address.
-        let is_url = expected.starts_with("javascript:");
+        let is_url = expected.starts_with(SCRIPT_URL);
+        let is_markup = expected.contains('<');
         let mut expected = expected.to_string();
         if self.other_case {
             body.make_ascii_lowercase();
             expected.make_ascii_lowercase();
         }
         let (_, context) = places(&body, &expected)
-            .map(|at| match self.contexts {
-                [only] => (at, *only),
-                _ => (at, classify(&body, at)),
-            })
+            .map(|at| (at, classify(&body, at)))
             .find(|(at, context)| {
-                made_for.contains(context) && (!is_url || begins_url(&body, *at, *context))
+                (made_for.contains(context) || (is_markup && *context == 19))
+                    && (!is_url || begins_url(&body, *at, *context))
             })?;
         Some(XssHit {
             payload: v,
@@ -1273,6 +1342,52 @@ mod tests {
         }
         let hit = run_xss_check("x", |v| page(format!("<a href='/a/{v}'>x</a>"))).unwrap();
         assert!(hit.payload.contains("'><script>"), "{}", hit.payload);
+        assert_eq!(hit.context, 9);
+        let hit = run_xss_check("x", |v| page(format!("<a href=/a/{v}>x</a>"))).unwrap();
+        assert_eq!(hit.context, 11);
+        // What the page refuses, it shows elsewhere: in a comment that runs
+        // nothing, as text it runs.
+        let refused = |before: &str, after: &str| {
+            run_xss_check("x", |v| {
+                page(if v.contains('"') {
+                    format!("{before}{v}{after}")
+                } else {
+                    format!("<a href=\"/a/{v}\">x</a>")
+                })
+            })
+        };
+        assert!(refused("<!-- ", " -->").is_none());
+        assert!(refused("<textarea>", "</textarea>").is_none());
+        assert_eq!(refused("<p>", "</p>").unwrap().context, 19);
+    }
+
+    /// `javascript:` is sent only where the value begins the address.
+    #[test]
+    fn an_encoded_value_in_a_url_costs_what_it_does_in_any_attribute() {
+        let sent = |tag: &str| {
+            let sent = std::cell::Cell::new(0);
+            let hit = run_xss_check("x", |v| {
+                sent.set(sent.get() + 1);
+                let v = v.replace('"', "&quot;");
+                Some(format!("HTTP/1.1 200 OK\r\n\r\n<{tag}{v}\">").into_bytes())
+            });
+            assert!(hit.is_none(), "{tag}");
+            sent.get()
+        };
+        assert_eq!(sent("a href=\"/s?q="), sent("b title=\""));
+    }
+
+    /// A `>` in a quoted value does not end the tag.
+    #[test]
+    fn a_tag_ends_outside_its_quotes() {
+        let at = |html: &str| classify(html, html.find("zz").unwrap());
+        assert_eq!(at("<b onclick=\"if(n>0)go('zz')\">x</b>"), 12);
+        assert_eq!(at("<b title='a > b' class = \"c > d\" id='zz'>"), 5);
+        assert_eq!(at("<b title='a > b'>zz</b>"), 19);
+        // No quote of a value, or one that nothing closes.
+        assert_eq!(at("<b it's>zz it's</b>"), 19);
+        assert_eq!(at("<b title=\"a>zz</b>"), 19);
+        assert_eq!(at("a < b=\"c>zz\""), 19);
     }
 
     /// The browser decodes an attribute before it runs the script in it.
@@ -1298,6 +1413,8 @@ mod tests {
                 "\"-alert(1)-\"",
             ),
             ("<a href=\"javascript:go('", "')\">x</a>", "'-alert(1)-'"),
+            ("<b onclick=\"go(`", "`)\">x</b>", "`-alert(1)-`"),
+            ("<b onclick=\"if(n>0)go('", "')\">x</b>", "'-alert(1)-'"),
         ] {
             let hit = found(before, after, &encode).expect(before);
             assert!(hit.in_attribute_script);
@@ -1308,6 +1425,32 @@ mod tests {
         assert!(found("<b onclick=\"go('", "')\">x</b>", &escaped).is_none());
         assert!(found("<b title=\"go('", "')\">x</b>", &encode).is_none());
         assert!(found("<a href=\"/go('", "')\">x</a>", &encode).is_none());
+        assert!(found("<b onclick=\"go(", ")\">x</b>", &encode).is_none());
+        assert!(found("<b onclick=\"go('a');x=", "\">x</b>", &encode).is_none());
+        // To a browser this value has no quotes, and is one template string.
+        let no_backtick = |v: &str| encode(v).replace('`', "&#96;");
+        assert!(found("<b onclick=`go('", "')`>x</b>", &no_backtick).is_none());
+        // The %xx of a `javascript:` URL are decoded too, those of a handler
+        // are not.
+        let percent = |v: &str| encode(&v.replace('%', "%25").replace('\'', "%27"));
+        let hit = found("<a href=\"javascript:open('/p?q=", "')\">x</a>", &percent).unwrap();
+        assert!(hit.in_attribute_script);
+        assert!(found("<b onclick=\"open('/p?q=", "')\">x</b>", &percent).is_none());
+        // `go(''+VALUE)`: in no string.
+        assert!(found("<a href=\"javascript:go('%27+", ")\">x</a>", &encode).is_none());
+    }
+
+    /// Each place costs what is near it, not the rest of the page.
+    #[test]
+    fn a_handler_without_an_end_is_not_read_to_the_end_for_each_place() {
+        let started = std::time::Instant::now();
+        let page = |v: &str| format!("<b onclick=\"go('{}", format!("{v}é ").repeat(20_000));
+        let hit = run_xss_check("", |v| {
+            let v = v.replace('\'', "\\'").replace(['<', '"'], "");
+            Some(format!("HTTP/1.1 200 OK\r\n\r\n{}", page(&v)).into_bytes())
+        });
+        assert!(hit.is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
     }
 
     /// #2183: a value shown in upper case is still markup. Script is not:

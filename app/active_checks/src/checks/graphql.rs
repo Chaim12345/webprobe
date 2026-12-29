@@ -1103,6 +1103,15 @@ impl PointCheck for LightProbes {
             let ct = util::get_header(&rp.headers, "Content-Type").unwrap_or_default();
             pt.in_script_or_attribute = ct.to_ascii_lowercase().contains("html")
                 && is_reflected_dom_hit(&body, &dom_canary);
+            if pt.in_script_or_attribute {
+                // [`ReflectedXss`] looks into it, if it runs here.
+                let config = crate::scan_config::run_config(&cx.shared).lock().clone();
+                if !check_applies(&ReflectedXss, ip, &config)
+                    || !cx.runs_check(ReflectedXss.id(), ReflectedXss.issue())
+                {
+                    breakout_probe(cx, ip);
+                }
+            }
         }
         cx.progress();
         cx.pace(50);
@@ -2139,7 +2148,7 @@ impl PointCheck for ReflectedXss {
 }
 
 /// How a quote that is encoded for HTML still ends a string.
-const ATTRIBUTE_SCRIPT: &str = " It stands in a string of the script that an attribute holds. The browser decodes the HTML entities of the attribute before it runs the script, so encoding the quotes for HTML does not keep the value in the string. It has to be encoded for the script first.";
+const ATTRIBUTE_SCRIPT: &str = " It stands in a string of the script that an attribute holds. The browser decodes the HTML entities of the attribute, and the percent-encoding of a javascript: address, before it runs the script, so neither keeps the value in the string. It has to be encoded for the script first.";
 
 /// A value that ends in a file name with a short extension (`owl.jpg`).
 fn file_name_value(value: &str) -> bool {

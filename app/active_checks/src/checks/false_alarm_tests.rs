@@ -117,7 +117,8 @@ fn an_echo_of_the_injected_header_is_not_a_refusal() {
 
 /// The reflected XSS findings, and those of the DOM probe, on a page that puts
 /// what `show` makes of `q` into a quoted attribute.
-fn attribute_findings(show: fn(&str) -> String) -> (usize, usize) {
+/// `off`: a check that is switched off.
+fn attribute_findings(show: fn(&str) -> String, off: &str) -> (usize, usize) {
     crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, move |_method, path, _raw| {
@@ -134,6 +135,10 @@ fn attribute_findings(show: fn(&str) -> String) -> (usize, usize) {
     // The probe is WebProbe's own, so it runs with the extra checks only.
     let shared = crate::net::Shared::in_memory();
     shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+    (crate::scan_config::run_config(&shared)
+        .lock()
+        .disabled_checks)
+        .insert(off.to_string());
     let mut e = crate::net::HistEntry {
         method: "GET".into(),
         host: "127.0.0.1".into(),
@@ -159,10 +164,13 @@ fn attribute_findings(show: fn(&str) -> String) -> (usize, usize) {
 
 #[test]
 fn the_dom_probe_reports_a_raw_quote_that_no_payload_of_the_xss_check_showed() {
-    assert_eq!(attribute_findings(|q| q.to_string()), (1, 0));
+    assert_eq!(attribute_findings(|q| q.to_string(), ""), (1, 0));
     // The quote ends the value, but none of the payloads passes as it is.
-    let filtered = attribute_findings(|q| q.replace(['<', '=', '(', '`'], ""));
+    let filtered = attribute_findings(|q| q.replace(['<', '=', '(', '`'], ""), "");
     assert_eq!(filtered, (0, 1));
-    let encoded = attribute_findings(|q| q.replace('"', "&quot;").replace('<', "&lt;"));
+    let encoded = attribute_findings(|q| q.replace('"', "&quot;").replace('<', "&lt;"), "");
     assert_eq!(encoded, (0, 0));
+    // Nobody else looks into it with the XSS check off.
+    let alone = attribute_findings(|q| q.to_string(), "active.xss-reflected");
+    assert_eq!(alone, (0, 1));
 }
