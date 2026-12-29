@@ -98,6 +98,10 @@ pub fn start_active_scan_collecting(
     if !audit_can_run(&shared) {
         return;
     }
+    // Here, because every audit comes by: a crawl's, a queued task's, an API
+    // collection's and a single request's.
+    let mut entry = entry;
+    crate::net::show_rule_token(&shared, &mut entry);
     let (entry, plain) = one_piece(&shared, entry);
     let entry = grpc_view(&shared, entry);
     let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
