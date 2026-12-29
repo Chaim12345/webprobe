@@ -891,6 +891,73 @@ mod logger_menu_tests {
         }
     }
 
+    /// Several selected rows go to a tool together, in the table's order.
+    #[test]
+    fn several_logger_rows_are_sent_together() {
+        let mut app = App::new(net::Shared::in_memory());
+        let entries: Vec<_> = (["/a", "/b", "/c"].iter())
+            .map(|path| {
+                let request = format!("GET {path} HTTP/1.1\r\nHost: example.test\r\n\r\n");
+                crate::view_menu::exchange("example.test", 443, true, request.as_bytes(), None)
+            })
+            .collect();
+        logger_rows_command(&mut app, entries.clone(), "organizer");
+        logger_rows_command(&mut app, entries, "cmp_req");
+        crate::item_commands::settle(&mut app);
+        let organizer = app.shared.organizer();
+        let paths: Vec<_> = (organizer.lock().items.iter())
+            .map(|item| {
+                item.request
+                    .split(' ')
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(paths, ["/a", "/b", "/c"]);
+        assert_eq!(app.comparer.items.len(), 3);
+    }
+
+    /// The row menu of the Organizer acts on every selected item; Undo brings
+    /// them all back.
+    #[test]
+    fn organizer_commands_act_on_the_selected_items() {
+        let mut app = App::new(net::Shared::in_memory());
+        let slot = app.shared.organizer();
+        let ids: Vec<u64> = (["/a", "/b", "/c"].iter())
+            .map(|path| {
+                let request = format!("GET {path} HTTP/1.1\r\nHost: h.test\r\n\r\n");
+                slot.lock().add("", "", &request, "", 1)
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        organizer_items_action(&mut app, &ctx, &ids[1..], ids[1], "cmp_req");
+        crate::item_commands::settle(&mut app);
+        assert_eq!(app.comparer.items.len(), 2);
+        let mut run = |cmd| {
+            let out = ctx.run_ui(Default::default(), |ui| {
+                organizer_items_action(&mut app, ui.ctx(), &ids[1..], ids[1], cmd);
+            });
+            let copied = out.platform_output.commands.clone();
+            out.drop_without_applying_deltas();
+            copied
+        };
+        let copied = run("copy_url");
+        let [egui::OutputCommand::CopyText(text)] = &copied[..] else {
+            panic!("{copied:?}");
+        };
+        assert_eq!(text.lines().count(), 2, "{text}");
+        run("delete");
+        assert_eq!(slot.lock().items.len(), 1);
+        // The search finds an item by what its request says.
+        app.org.search = "/A HTTP".into();
+        let key = app.org.key(0, None);
+        assert!(key.keeps(&slot.lock().items[0]));
+        app.org.search = "/b".into();
+        let key = app.org.key(0, None);
+        assert!(!key.keeps(&slot.lock().items[0]));
+    }
+
     #[test]
     fn logger_tool_row_sends_to_organizer_repeater_intruder() {
         let mut app = App::new(net::Shared::in_memory());

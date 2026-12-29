@@ -828,7 +828,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
             }
         }
         "delete" => {
-            crate::undo::delete_organizer_item(app, id);
+            crate::undo::delete_organizer_items(app, &[id]);
         }
         "show_browser" | "req_browser" | "req_browser_original" => {
             app.hist.browser_url = organizer_browser_url(&app.shared, id, cmd)
@@ -859,6 +859,47 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
     }
 }
 
+/// An Organizer item menu command on several items, in the table's order.
+/// What is about one item alone is done for `clicked`.
+pub(crate) fn organizer_items_action(
+    app: &mut App,
+    ctx: &egui::Context,
+    ids: &[u64],
+    clicked: u64,
+    cmd: &'static str,
+) {
+    let one = ids.len() < 2
+        || matches!(
+            cmd,
+            "notes" | "export_csv" | "show_browser" | "req_browser" | "req_browser_original"
+        );
+    if one {
+        return organizer_item_action(app, ctx, clicked, cmd);
+    }
+    let items: Vec<_> = {
+        let organizer = app.shared.organizer();
+        let organizer = organizer.lock();
+        (ids.iter())
+            .filter_map(|id| organizer.get(*id).cloned())
+            .collect()
+    };
+    match cmd {
+        "copy_url" | "copy_curl" => {
+            let all: Vec<String> = (items.iter())
+                .filter_map(|item| organizer_copy_text(item, cmd))
+                .collect();
+            ctx.copy_text(all.join("\n"));
+        }
+        "delete" => crate::undo::delete_organizer_items(app, ids),
+        "organizer" => {
+            for id in ids {
+                organizer_command(app, *id, cmd);
+            }
+        }
+        _ => logger_rows_command(app, items.iter().map(organizer_entry).collect(), cmd),
+    }
+}
+
 /// Run one Organizer send-to command on item `id`.
 pub(crate) fn organizer_command(app: &mut App, id: u64, cmd: &str) {
     let Some(item) = app.shared.organizer().lock().get(id).cloned() else {
@@ -884,8 +925,23 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
     ("Send to Organizer\tCtrl+O", "organizer"),
     ("Send to Comparer (request)", "cmp_req"),
     ("Send to Comparer (response)", "cmp_resp"),
+    ("Send to Decoder", "decoder"),
     ("", ""),
 ];
+
+/// A Logger menu command on several rows, in the table's order.
+pub(crate) fn logger_rows_command(app: &mut App, entries: Vec<net::HistEntry>, cmd: &'static str) {
+    match cmd {
+        "scope" | "scan" | "passive" | "cmp_req" | "cmp_resp" => {
+            history::bulk_history_command(app, &entries, cmd);
+        }
+        _ => {
+            for e in &entries {
+                logger_command(app, e, cmd);
+            }
+        }
+    }
+}
 
 /// The Logger's own columns; the user's regex columns and the Bambda column
 /// come after them.
@@ -1495,7 +1551,13 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         .size(egui_extras::Size::remainder())
         .vertical(|mut col| {
             col.cell(|ui| {
-                table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |id| *id);
+                let shift = ui.input(|i| i.modifiers.shift);
+                if table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |id| *id)
+                    && let Some(id) = app.log.sel
+                {
+                    app.log.multi.click(&rows[..], id, false, shift);
+                }
+                let mut clicked = None;
                 let mut st = app.log.table.clone();
                 if st.hidden.is_empty() {
                     // `true` is shown: "End response timer" is off at first.
@@ -1540,7 +1602,8 @@ let view = st.view();
                         // A colour set by hand wins over a highlight rule's.
                         let verdict = app.log.rules_ui.verdict(e.id);
                         let hl = hl.or_else(|| verdict.and_then(|v| v.colour));
-                        if sel == Some(e.id) {
+                        let selected = sel == Some(e.id) || app.log.multi.ids.contains(&e.id);
+                        if selected {
                             ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                             highlight_strip(ui, rr, hl);
                         } else if let Some(k) = hl {
@@ -1549,7 +1612,7 @@ let view = st.view();
                         // A highlighted row uses the colour's own ink, as in
                         // Proxy history; a selected row keeps the selection's.
                         let ink = match hl {
-                            Some(k) if sel != Some(e.id) => Some(highlight_colours(k).1),
+                            Some(k) if !selected => Some(highlight_colours(k).1),
                             _ => None,
                         };
                         let row = ui
@@ -1584,8 +1647,13 @@ let view = st.view();
                             })
                             .response
                             .interact(egui::Sense::click());
+                        let in_selection = app.log.multi.ids.contains(&e.id);
                         if row.clicked() || row.secondary_clicked() {
                             pick = Some(e.id);
+                        }
+                        // A right click on a selected row keeps the selection.
+                        if row.clicked() || (row.secondary_clicked() && !in_selection) {
+                            clicked = Some(e.id);
                         }
                         // Burp's Logger right-click menu: the same Send to /
                         // scan / scope / copy commands as Proxy history.
@@ -1593,6 +1661,12 @@ let view = st.view();
                             ui.set_min_width(260.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.spacing_mut().button_padding.y = 4.0;
+                            let several = app.log.multi.targets(&rows[..], e.id).len();
+                            if several > 1 {
+                                let head = format!("{several} items selected");
+                                ui.label(RichText::new(head).strong().size(12.5));
+                                ui.separator();
+                            }
                             for (label, cmd) in LOGGER_MENU {
                                 if label.is_empty() {
                                     ui.separator();
@@ -1661,6 +1735,9 @@ let view = st.view();
                             if menu_action(ui, "Copy as curl command (bash)") {
                                 menu = Some((e.id, "copy_curl"));
                             }
+                            if menu_action(ui, "Save item") {
+                                menu = Some((e.id, "save_item"));
+                            }
                         ui.separator();
 crate::table::copy_menu(ui);
 });
@@ -1670,41 +1747,65 @@ crate::table::copy_menu(ui);
                 if pick.is_some() {
                     app.log.sel = pick;
                 }
+                if let Some(id) = clicked {
+                    let held = ui.input(|i| i.modifiers);
+                    app.log.multi.click(&rows[..], id, held.command, held.shift);
+                    app.log.sel = app.log.multi.after_click(&rows[..], id);
+                }
                 if drafting {
                     app.log.note_draft = draft;
                 } else if let Some((id, text)) = draft {
                     set_logger_note(app, id, text);
                 }
                 if let Some((id, k)) = highlight_set {
-                    let uuid = net::logger_row(&app.shared, id).and_then(|e| e.item_uuid);
-                    let handled = uuid
-                        .as_deref()
-                        .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
-                    if !handled {
-                        store.lock().logger.annotate(id, |m| m.highlight = k);
+                    for id in app.log.multi.targets(&rows[..], id) {
+                        let uuid = net::logger_row(&app.shared, id).and_then(|e| e.item_uuid);
+                        let handled = uuid
+                            .as_deref()
+                            .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
+                        if !handled {
+                            store.lock().logger.annotate(id, |m| m.highlight = k);
+                        }
                     }
                 }
                 if let Some((id, cmd)) = menu {
                     app.log.sel = Some(id);
-                    let row = net::logger_row(&app.shared, id);
-                    let entry = row
-                        .and_then(|r| log_row_entry(&app.shared, &r));
-                    match entry {
-                        Some(en) if matches!(cmd, "copy_url" | "copy_curl") => {
+                    let ids = app.log.multi.targets(&rows[..], id);
+                    let entries: Vec<_> = (ids.iter())
+                        .filter_map(|id| net::logger_row(&app.shared, *id))
+                        .filter_map(|r| log_row_entry(&app.shared, &r))
+                        .collect();
+                    let gone = ids.len() - entries.len();
+                    if gone > 0 {
+                        let text = match ids.len() {
+                            1 => "The message of this Logger row is no longer retained".into(),
+                            n => format!("{gone} of the {n} messages are no longer retained"),
+                        };
+                        feedback::toast(feedback::Level::Warn, text);
+                    }
+                    match cmd {
+                        "copy_url" | "copy_curl" => {
                             let ctx = ui.ctx().clone();
                             let text = match cmd {
                                 "copy_url" => history_url,
                                 _ => curl_command_of,
                             };
-                            crate::item_commands::with_messages(app, vec![en], move |_, entry| {
-                                entry.iter().for_each(|e| ctx.copy_text(text(e)));
+                            crate::item_commands::with_messages(app, entries, move |_, entries| {
+                                let all: Vec<String> = entries.iter().map(text).collect();
+                                if !all.is_empty() {
+                                    ctx.copy_text(all.join("\n"));
+                                }
                             });
                         }
-                        Some(en) => logger_command(app, &en, cmd),
-                        None => feedback::toast(
-                            feedback::Level::Warn,
-                            "The message of this Logger row is no longer retained",
-                        ),
+                        "save_item" => {
+                            crate::item_commands::with_messages(app, entries, |_, entries| {
+                                if !entries.is_empty() {
+                                    crate::save_as::ask(entries.iter().map(history::saved_item).collect());
+                                }
+                            });
+                        }
+                        _ if entries.is_empty() => {}
+                        _ => logger_rows_command(app, entries, cmd),
                     }
                 }
             });
@@ -2078,9 +2179,10 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         if ui
                             .add_enabled(app.org.sel.is_some(), egui::Button::new("Delete"))
                             .clicked()
-                            && let Some(id) = app.org.sel.take() {
-                                crate::undo::delete_organizer_item(app, id);
-                            }
+                        {
+                            let ids = app.org.to_delete(&app.org.order());
+                            crate::undo::delete_organizer_items(app, &ids);
+                        }
                     });
                 });
                 let tabs: &[&str] = if is_inbox {
@@ -2229,15 +2331,20 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             let mut status_set: Option<(u64, crate::organizer::Status)> = None;
                             let mut highlight_set: Option<(u64, Option<u8>)> = None;
                             let mut send_to: Option<(u64, &'static str)> = None;
-                            table::keyboard_select(
+                            let shift = ui.input(|i| i.modifiers.shift);
+                            if table::keyboard_select(
                                 ui.ctx(),
                                 &items[..],
                                 &mut app.org.sel,
                                 &mut st,
                                 20,
                                 |(it, _)| it.id,
-                            );
+                            ) && let Some(id) = app.org.sel
+                            {
+                                app.org.multi.click(&app.org.order(), id, false, shift);
+                            }
                             let sel = app.org.sel;
+                            let multi = std::mem::take(&mut app.org.multi);
                             let h = ui.available_height();
 let view = st.view();
                             table::table_body(
@@ -2253,14 +2360,15 @@ let view = st.view();
                                         ui.cursor().min,
                                         egui::vec2(ui.available_width(), 19.0),
                                     );
-                                    if sel == Some(it.id) {
+                                    let selected = sel == Some(it.id) || multi.ids.contains(&it.id);
+                                    if selected {
                                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                                         highlight_strip(ui, rr, it.highlight);
                                     } else if let Some(k) = it.highlight {
                                         ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                                     }
                                     let ink = match it.highlight {
-                                        Some(k) if sel != Some(it.id) => Some(highlight_colours(k).1),
+                                        Some(k) if !selected => Some(highlight_colours(k).1),
                                         _ => None,
                                     };
                                     let row = ui
@@ -2284,6 +2392,12 @@ let view = st.view();
                                         pick = Some(it.id);
                                     }
                                     row.context_menu(|ui| {
+                                        let several = multi.ids.len();
+                                        if several > 1 && multi.ids.contains(&it.id) {
+                                            let head = format!("{several} items selected");
+                                            ui.label(RichText::new(head).strong().size(12.5));
+                                            ui.separator();
+                                        }
                                         // #933 slice 4: scan the item's message.
                                         for (label, cmd) in ORGANIZER_SCAN {
                                             if menu_action(ui, label) {
@@ -2383,8 +2497,12 @@ crate::table::copy_menu(ui);
                                 },
                             );
                             app.org.table = st;
-                            if pick.is_some() {
-                                app.org.sel = pick;
+                            app.org.multi = multi;
+                            let order = app.org.order();
+                            app.org.multi.retain_visible(&order);
+                            if let Some(id) = pick {
+                                let held = ui.input(|i| i.modifiers);
+                                app.org.click(&order, id, held.command, held.shift);
                             }
                             // Extension hotkeys of the Organizer entries:
                             // on the selected item, while no text field
@@ -2423,22 +2541,29 @@ crate::table::copy_menu(ui);
                                 });
                             }
                             if let Some((id, cmd)) = send_to {
-                                organizer_item_action(app, ui.ctx(), id, cmd);
+                                let ids = app.org.multi.targets(&order, id);
+                                organizer_items_action(app, ui.ctx(), &ids, id, cmd);
                             }
                             if let Some((id, status)) = status_set {
-                                app.shared.organizer().lock().set_status(id, status);
+                                for id in app.org.multi.targets(&order, id) {
+                                    app.shared.organizer().lock().set_status(id, status);
+                                }
                             }
                             if let Some((id, k)) = highlight_set {
-                                app.shared.organizer().lock().set_highlight(id, k);
+                                for id in app.org.multi.targets(&order, id) {
+                                    app.shared.organizer().lock().set_highlight(id, k);
+                                }
                             }
                             if let Some((item_id, kind, cid)) = act {
                                 {
                                     let organizer_slot = app.shared.organizer();
                                     let mut org = organizer_slot.lock();
-                                    if kind == 0 {
-                                        org.move_item(item_id, cid);
-                                    } else {
-                                        org.copy_item(item_id, cid);
+                                    for id in app.org.multi.targets(&order, item_id) {
+                                        if kind == 0 {
+                                            org.move_item(id, cid);
+                                        } else {
+                                            org.copy_item(id, cid);
+                                        }
                                     }
                                 }
                                 if kind == 0 {

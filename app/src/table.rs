@@ -1131,6 +1131,19 @@ impl MultiSelect {
         }
     }
 
+    /// The row a table shows after [`Self::click`] on `clicked`: that one, or,
+    /// when the click took it out of the selection, the nearest one left.
+    pub fn after_click(&self, order: &[u64], clicked: u64) -> Option<u64> {
+        if self.ids.contains(&clicked) {
+            return Some(clicked);
+        }
+        let at = order.iter().position(|id| *id == clicked)?;
+        (order.iter().enumerate())
+            .filter(|(_, id)| self.ids.contains(id))
+            .min_by_key(|(i, _)| i.abs_diff(at))
+            .map(|(_, id)| *id)
+    }
+
     /// Select every visible row (Ctrl+A).
     pub fn select_all(&mut self, order: &[u64]) {
         self.ids = order.iter().copied().collect();
@@ -1546,6 +1559,10 @@ mod tests {
         assert_eq!(s.ids.iter().copied().collect::<Vec<_>>(), [10, 14]);
         s.click(&order, 12, true, true); // ctrl+shift extends without clearing
         assert_eq!(s.ids.iter().copied().collect::<Vec<_>>(), [10, 11, 12, 14]);
+        // The row that is shown is one that is selected.
+        assert_eq!(s.after_click(&order, 12), Some(12));
+        assert_eq!(s.after_click(&order, 13), Some(12));
+        assert_eq!(MultiSelect::default().after_click(&order, 13), None);
         // Commands act on the selection only when the clicked row is in it.
         assert_eq!(s.targets(&order, 12), [10, 11, 12, 14]);
         assert_eq!(s.targets(&order, 13), [13]);
