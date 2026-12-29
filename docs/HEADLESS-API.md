@@ -53,8 +53,8 @@ Two things to know:
   at most `limit` rows (default 20). Optional: `regex`, `case_sensitive`,
   `negative_match` (rows that do not match), `in_request_headers`,
   `in_request_body`, `in_response_headers`, `in_response_body` (all true
-  by default) and `tools`, a list from `proxy`, `repeater`, `scanner`,
-  `websockets`, `sitemap` (default `["proxy"]`). `kind` says what to find:
+  by default) and `tools`, a list from `proxy`, `repeater`, `organizer`,
+  `scanner`, `websockets`, `sitemap` (default `["proxy"]`). `kind` says what to find:
   `text` (default), `comments` or `scripts` (an empty `q` lists them all),
   `references` (`q` is an address) or `parameters` (`q` is in a name, a value
   or `name=value`); `below` keeps the search at or below an address, such as
