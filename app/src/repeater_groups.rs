@@ -573,14 +573,12 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     // anything is sent; and which requests are expanded marks their history.
     let mut expanded = Vec::with_capacity(items.len());
     for (n, item) in items.iter().enumerate() {
-        match webprobe_core::conversion_tags::prepare(
+        match webprobe_core::conversion_tags::traffic::prepare_tab(
             &app.shared,
-            webprobe_core::conversion_tags::TagTool::Repeater,
+            Some(item.tab),
             &item.request,
             item.update_content_length,
-        )
-        .map(webprobe_core::conversion_tags::changed)
-        {
+        ) {
             Ok(out) => expanded.push(out.is_some()),
             Err(e) => {
                 feedback::toast(
@@ -814,6 +812,8 @@ pub fn new_tab(id: u64, host: &str, port: u16, https: bool, request: String) -> 
 
 /// A closed tab, kept for "Reopen closed tab".
 pub struct ClosedTab {
+    /// Its id while it was open.
+    pub id: u64,
     pub name: String,
     pub host: String,
     pub port: u16,
@@ -833,6 +833,7 @@ pub struct ClosedTab {
 impl ClosedTab {
     fn of(t: net::RepTab) -> Self {
         Self {
+            id: t.id,
             name: t.name,
             host: t.host,
             port: t.port,

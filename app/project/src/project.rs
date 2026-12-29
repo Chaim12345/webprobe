@@ -1390,6 +1390,11 @@ pub struct ProjectRepeater {
     /// comes back as a disconnected WebSocket tab. Absent for HTTP tabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ws: Option<ProjectWsTab>,
+    /// Names of conversion tags that came into the tab with somebody else's
+    /// text and are not expanded. Absent when there are none and in older
+    /// files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_tags: Vec<String>,
     /// A connected agent made the tab (#2105): the name the user gave its
     /// connection, which can be empty. Absent for the user's own tabs and in
     /// older files.
@@ -5979,6 +5984,7 @@ mod tests {
                 }],
                 sni: None,
                 made_by: None,
+                text_tags: Vec::new(),
                 ws: None,
             }],
             repeater_groups: Vec::new(),
@@ -7433,6 +7439,7 @@ mod tests {
             history: Vec::new(),
             sni: None,
             made_by: None,
+            text_tags: Vec::new(),
             ws: None,
         };
         assert!(tab.request_body_b64.is_some());
@@ -7631,6 +7638,7 @@ mod tests {
             history: Vec::new(),
             sni: None,
             made_by: None,
+            text_tags: Vec::new(),
             ws: None,
         };
         let back: ProjectRepeater =
@@ -8358,6 +8366,7 @@ mod engine_restore_tests {
                 history: Vec::new(),
                 sni: None,
                 made_by: None,
+                text_tags: Vec::new(),
                 ws: None,
             }],
             ..Default::default()
@@ -8542,6 +8551,7 @@ mod engine_restore_tests {
         data.repeaters[0].history = vec![sent];
         data.repeaters[0].sni = Some("front.test".into());
         data.repeaters[0].made_by = Some("Report helper".into());
+        data.repeaters[0].text_tags = vec!["sign".into()];
         let mut socket = data.repeaters[0].clone();
         socket.name = "socket".into();
         socket.history.clear();

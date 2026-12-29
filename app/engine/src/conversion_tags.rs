@@ -25,6 +25,7 @@ use webprobe_support::util;
 use crate::net::Shared;
 
 mod rules;
+pub mod traffic;
 pub use rules::{RuleTags, install, marked_template, rule_tags, session_value};
 
 pub use crate::conversion_tag_defs::CustomTag;

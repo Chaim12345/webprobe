@@ -1164,6 +1164,11 @@ mod tests {
         }
         assert!(sent[0].starts_with(b"GET /<@rot13>abc</@rot13> "));
         assert!(sent[1].starts_with(b"GET /nop "));
+        // The same words in a tab they came into with traffic are text.
+        crate::conversion_tags::traffic::came_with_traffic(&shared, 9, tagged.as_bytes());
+        let items = vec![item(9, "127.0.0.1", port, &tagged)];
+        run_sequence(&shared, &items, false, &cancel, |_, r| sent.push(r.sent));
+        assert!(sent[2].starts_with(b"GET /<@rot13>abc</@rot13> "));
         assert!(
             log.lock().iter().any(|(_, l)| l == "GET /nop HTTP/1.1"),
             "{:?}",

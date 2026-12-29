@@ -914,6 +914,7 @@ mod comparer_selection_tests {
             host: "a.test".into(),
             port: 443,
             https: true,
+            tab: None,
         };
         let mut c = ComparerState::default();
         c.items.push("pasted text".into());

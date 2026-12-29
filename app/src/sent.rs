@@ -8,6 +8,9 @@ pub struct Sent {
     pub host: String,
     pub port: u16,
     pub https: bool,
+    /// The Repeater tab it is from; None for a request out of the traffic,
+    /// in which nothing is a conversion tag.
+    pub tab: Option<u64>,
 }
 
 impl Sent {
@@ -45,6 +48,7 @@ impl Sent {
             host: e.host.clone(),
             port: e.port,
             https: e.https,
+            tab: None,
         }
     }
 }
@@ -60,6 +64,7 @@ mod tests {
             host: "a.test".into(),
             port: 8443,
             https: true,
+            tab: None,
         };
         assert_eq!(sent.label("GET /a"), "GET https://a.test:8443/a?x=1");
         assert_eq!(

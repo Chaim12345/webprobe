@@ -1874,14 +1874,7 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         } else {
             crate::agent::tools::send::normalize_request(&request)
         };
-        match crate::conversion_tags::prepare(
-            ctx.shared,
-            crate::conversion_tags::TagTool::Repeater,
-            &wire,
-            true,
-        )
-        .map(crate::conversion_tags::changed)
-        {
+        match crate::conversion_tags::traffic::prepare_tab(ctx.shared, tab_id, &wire, true) {
             Ok(expanded) => expanded,
             Err(e) => return ToolOutcome::err(e.to_string()),
         }
