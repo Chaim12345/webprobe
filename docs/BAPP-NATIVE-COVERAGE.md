@@ -188,7 +188,11 @@ well-known vulnerabilities such as Shellshock, Log4Shell and Struts.
 - **Added (NX-12):** `active.shellshock`, `active.log4shell` (needs a Collaborator server) and
   `active.struts-content-type` (`engine/src/scan_checks/named_vuln_checks.rs`), run with
   "WebProbe extra checks" on.
-- **Missing:** the other named CVE probes; Log4Shell payloads in body parameters.
+  `active.log4shell` puts its payload in four headers, in the query values and, in one more
+  request, in the values of the body: form fields, JSON values, multipart parts that are not
+  files and the text of XML elements (test
+  `log4shell_payloads_go_in_the_values_of_each_kind_of_body`).
+- **Missing:** the other named CVE probes.
 
 ### 8. Retire.js: yes
 

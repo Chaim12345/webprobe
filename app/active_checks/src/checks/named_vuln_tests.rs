@@ -208,6 +208,113 @@ fn log4shell_is_reported_when_the_server_looks_the_name_up() {
     assert_eq!(found[0].insertion_point, "User-Agent");
 }
 
+/// Scan a POST of `body` to `/s` with only the Log4Shell check on. The
+/// Collaborator slots are the ones the check asks for this request.
+fn scan_body(port: u16, content_type: &str, body: &str) -> (Arc<crate::net::Shared>, Oob) {
+    let raw = format!(
+        "POST /s HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let oob: Oob = log4shell_slots(raw.as_bytes())
+        .into_iter()
+        .enumerate()
+        .map(|(n, slot)| (slot, format!("tok{n}"), format!("tok{n}.oast.test")))
+        .collect();
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != LOG4SHELL_ID {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    shared
+        .scan_cfg
+        .extra_checks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut e = crate::net::HistEntry {
+        method: "POST".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/s".into(),
+        ..Default::default()
+    };
+    e.req_raw = raw.into_bytes().into();
+    crate::scan::start_active_scan(shared.clone(), e, &oob, &[]);
+    shared.scan.wait_idle(None);
+    (shared, oob)
+}
+
+/// The body of a raw request.
+fn body_of(raw: &str) -> &str {
+    raw.split_once("\r\n\r\n").map_or("", |(_, body)| body)
+}
+
+#[test]
+fn log4shell_payloads_go_in_the_values_of_each_kind_of_body() {
+    crate::test_checks();
+    let multipart = "--xx\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nann\r\n--xx\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--xx--\r\n";
+    let bodies = [
+        (
+            "application/x-www-form-urlencoded",
+            "user=ann&note=hi",
+            // A form body is URL-encoded.
+            vec!["user=%24%7bjndi", "note=%24%7bjndi"],
+        ),
+        (
+            "application/json",
+            r#"{"user":"ann","more":{"note":"hi"}}"#,
+            vec![r#""user":"${jndi:ldap://"#, r#""note":"${jndi:ldap://"#],
+        ),
+        (
+            "multipart/form-data; boundary=xx",
+            multipart,
+            vec!["name=\"user\"\r\n\r\n${jndi:ldap://", "name=\"note\"\r\n\r\n${jndi:ldap://"],
+        ),
+        (
+            "application/xml",
+            "<o><user>ann</user><note>hi</note></o>",
+            vec!["<user>${jndi:ldap://", "<note>${jndi:ldap://"],
+        ),
+    ];
+    for (content_type, body, wanted) in bodies {
+        let (port, seen) = lab(|_| response("", "ok"));
+        let (shared, oob) = scan_body(port, content_type, body);
+        let (_, token, domain) = oob
+            .iter()
+            .find(|(slot, ..)| slot == "#log4shell:body")
+            .unwrap_or_else(|| panic!("no body slot for {content_type}"));
+        let seen = seen.lock().clone();
+        assert_eq!(seen.len(), 3, "baseline, headers, body: {content_type}");
+        // The request with the header payloads keeps the body as it was.
+        assert_eq!(body_of(&seen[1]), body, "{content_type}");
+        let sent = body_of(&seen[2]).to_ascii_lowercase();
+        for part in wanted {
+            assert!(sent.contains(&part.to_ascii_lowercase()), "{content_type}: {sent}");
+        }
+        assert!(
+            sent.contains(domain) || sent.contains(&domain.replace('.', "%2e")),
+            "{content_type}: {sent}"
+        );
+        // The body request keeps the headers as they were.
+        assert!(!seen[2].split("\r\n\r\n").next().unwrap().contains("jndi"));
+        assert!(issues(&shared).is_empty(), "nothing before the lookup");
+        let found = shared.oob.match_interactions(&[lookup(token)]);
+        assert_eq!(found.len(), 1, "{content_type}");
+        assert_eq!(found[0].name, LOG4SHELL_ISSUE);
+        assert_eq!(found[0].insertion_point, "request body");
+    }
+}
+
+#[test]
+fn log4shell_sends_no_body_request_when_the_body_has_no_values() {
+    crate::test_checks();
+    let (port, seen) = lab(|_| response("", "ok"));
+    let (_, oob) = scan_body(port, "application/octet-stream", "");
+    assert!(oob.iter().all(|(slot, ..)| slot != "#log4shell:body"));
+    assert_eq!(seen.lock().len(), 2, "baseline and headers");
+}
+
 #[test]
 fn log4shell_stays_quiet_when_no_name_is_looked_up() {
     crate::test_checks();
