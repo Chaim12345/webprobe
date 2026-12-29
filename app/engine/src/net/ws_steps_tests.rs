@@ -28,8 +28,11 @@ impl ProxyHooks for Marker {
     }
 }
 
+/// The request heads an origin got.
+type Heads = Arc<Mutex<Vec<String>>>;
+
 /// An origin that upgrades one client, sends "hi" and closes.
-fn origin(shared: &Shared, tls: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
+fn origin(shared: &Shared, tls: bool) -> (u16, Heads) {
     const UPGRADED: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n\x81\x02hi\x88\x00";
     fn serve(mut client: impl Read + Write, got: &Mutex<Vec<String>>) {
         let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
@@ -96,7 +99,7 @@ fn upgrade(shared: &Arc<Shared>, https: bool, force_tls: bool, port: u16) -> Vec
 /// Plain, over TLS, and plain with a listener that asks for TLS to the server.
 const KINDS: [(bool, bool); 3] = [(false, false), (true, false), (false, true)];
 
-fn lab(https: bool, force_tls: bool) -> (Arc<Shared>, Arc<Marker>, u16, Arc<Mutex<Vec<String>>>) {
+fn lab(https: bool, force_tls: bool) -> (Arc<Shared>, Arc<Marker>, u16, Heads) {
     let shared = Shared::in_memory();
     let marker = Arc::new(Marker::default());
     let hooks: Arc<dyn ProxyHooks> = marker.clone();
