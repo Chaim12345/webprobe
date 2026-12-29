@@ -33,9 +33,6 @@ if (location.pathname === '/in/parent') { var f = document.createElement('iframe
 // A handler that trusts every sender, and a message of the page to itself.
 window.addEventListener('message', function (e) { document.getElementById('a').innerHTML = 'got ' + e.data; });
 if (location.pathname === '/in/messages') { window.postMessage('hello canary77', '*'); }
-// A page that copies its query into an object key by key, then reads an
-// option no object of its own has; and one that takes a name it did not
-// define for its own, which an element of the document has as its id.
 // A page that writes into an empty frame, and one with a frame whose
 // document is given in an attribute.
 if (location.pathname === '/in/holder') {
@@ -45,12 +42,16 @@ if (location.pathname === '/in/holder') {
   var given = document.createElement('iframe');
   given.srcdoc = '<body><script>document.body.innerHTML = "given " + decodeURIComponent(parent.location.hash.slice(1));<\/script></body>';
   document.body.appendChild(given);
+}
 // A page that pollutes the prototype long after it has loaded, when a
 // message comes.
 if (location.pathname === '/in/late') {
   window.addEventListener('message', function (e) { if (e.data === 'now') { ({})['__proto__']['late_canary77'] = 'x'; } });
   setTimeout(function () { window.postMessage('now', '*'); }, 2200);
 }
+// A page that copies its query into an object key by key, then reads an
+// option no object of its own has; and one that takes a name it did not
+// define for its own, which an element of the document has as its id.
 if (location.pathname === '/in/merge') {
   new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
   var options = {};
@@ -362,6 +363,8 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
         let has =
             |frame: &str, value: &str| in_frames.iter().any(|(f, v)| f == frame && v == value);
         has("about:blank", "blank canary77") && has("about:srcdoc", "given canary77")
+    });
+
     // Pollution that comes long after the page has loaded, when a message
     // arrives, is seen too.
     open_tab(&shared, &format!("{origin}/in/late"));
