@@ -7,6 +7,11 @@
 //! above; nothing else leaves for third parties. The probes go to the
 //! subdomains themselves.
 //!
+//! A name that does not resolve is asked for its alias (CNAME), of the
+//! machine's own DNS servers. When the alias leads to a name that no longer
+//! exists at a hosting service where anyone can register it, the name is
+//! marked: whoever registers it gets the host (#2298).
+//!
 //! Shared by `webprobe-headless subdomains` and the `enumerate_subdomains`
 //! agent tool; the desktop's "Find subdomains" site-map action runs it for
 //! a host's domain.
@@ -14,6 +19,9 @@
 use std::collections::BTreeSet;
 use std::net::ToSocketAddrs;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+mod alias;
+pub use alias::service_of;
 
 /// One subdomain.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -27,6 +35,24 @@ pub struct Subdomain {
     pub title: Option<String>,
     /// Not probed over HTTP: none of its URLs is in scope.
     pub out_of_scope: bool,
+    /// What the name is an alias (CNAME) for, when it does not resolve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// The hosting service of an alias that leads to a name which no longer
+    /// exists there and which anyone can register: the host can be taken
+    /// over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_at: Option<&'static str>,
+}
+
+impl Subdomain {
+    /// What to tell the user about a name that can be taken over.
+    pub fn takeover_note(&self) -> Option<String> {
+        let (alias, service) = (self.alias.as_ref()?, self.free_at?);
+        Some(format!(
+            "can be taken over: an alias for {alias}, which does not exist; {service} gives that name to whoever registers it"
+        ))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -234,7 +260,15 @@ pub fn run(
             .map(|it| it.map(|a| a.ip().to_string()).collect())
             .unwrap_or_default()
     };
-    run_with(domain, cfg, fetch, in_scope, &system, stop)
+    run_with(
+        domain,
+        cfg,
+        fetch,
+        in_scope,
+        &system,
+        &alias::system_alias,
+        stop,
+    )
 }
 
 /// [`run`] with the addresses of a name from `resolve`.
@@ -244,6 +278,7 @@ fn run_with(
     fetch: &Fetch<'_>,
     in_scope: &InScope<'_>,
     resolve: &(dyn Fn(&str) -> Vec<String> + Sync),
+    alias_of: &(dyn Fn(&str) -> Option<String> + Sync),
     stop: &AtomicBool,
 ) -> Result<SubdomainRun, SubdomainError> {
     let domain = domain
@@ -288,12 +323,25 @@ fn run_with(
                         status: None,
                         title: None,
                         out_of_scope: false,
+                        alias: None,
+                        free_at: None,
                     };
                     if cfg.resolve || cfg.probe {
                         let mut addrs = resolve(name);
                         addrs.sort();
                         addrs.dedup();
                         sub.addresses = addrs;
+                        // #2298: a name without an address may be an alias
+                        // for a name that is gone.
+                        if sub.addresses.is_empty() && cfg.resolve {
+                            sub.alias = alias_of(name);
+                            // Free only when the target has no address
+                            // either: the first answer may have been lost.
+                            sub.free_at =
+                                (sub.alias.as_deref()).and_then(service_of).filter(|_| {
+                                    sub.alias.as_deref().is_some_and(|a| resolve(a).is_empty())
+                                });
+                        }
                     }
                     if cfg.probe && !sub.addresses.is_empty() {
                         let urls: Vec<String> = (["https", "http"].iter())
@@ -442,6 +490,76 @@ mod tests {
         assert!(run("10.0.0.1", &cfg, &fetch, &|_| true, &AtomicBool::new(false)).is_err());
     }
 
+    /// #2298: a name that does not resolve and is an alias for a name that
+    /// is gone at a hosting service is marked. One whose alias leads
+    /// elsewhere, or still resolves, is not.
+    #[test]
+    fn a_name_whose_alias_leads_to_a_free_hosting_name_is_marked() {
+        let fetch = |_: &str| -> Option<Vec<u8>> { None };
+        let cfg = SubdomainConfig {
+            extra: ["gone", "moved", "back", "live", "none"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        let resolve = |name: &str| match name {
+            "live.corp.test" | "corp-back.azurewebsites.net" => vec!["192.0.2.1".to_string()],
+            _ => Vec::new(),
+        };
+        let asked = webprobe_support::sync::Mutex::new(Vec::new());
+        let alias_of = |name: &str| {
+            asked.lock().push(name.to_string());
+            match name {
+                "gone.corp.test" => Some("corp-gone.azurewebsites.net".to_string()),
+                "moved.corp.test" => Some("old.other-corp.test".to_string()),
+                // The address was not found at first, and the target is there.
+                "back.corp.test" => Some("corp-back.azurewebsites.net".to_string()),
+                _ => None,
+            }
+        };
+        let stop = AtomicBool::new(false);
+        let got = run_with(
+            "corp.test",
+            &cfg,
+            &fetch,
+            &|_| true,
+            &resolve,
+            &alias_of,
+            &stop,
+        )
+        .unwrap();
+        let of = |name: &str| got.found.iter().find(|s| s.name == name).unwrap();
+        let gone = of("gone.corp.test");
+        assert_eq!(gone.alias.as_deref(), Some("corp-gone.azurewebsites.net"));
+        assert_eq!(gone.free_at, Some("Azure App Service"));
+        let note = gone.takeover_note().unwrap();
+        assert!(note.contains("corp-gone.azurewebsites.net") && note.contains("Azure App Service"));
+        let json = serde_json::to_string(gone).unwrap();
+        assert!(json.contains(r#""free_at":"Azure App Service""#), "{json}");
+        // The alias is shown, and nothing is claimed about it.
+        assert_eq!(
+            of("moved.corp.test").alias.as_deref(),
+            Some("old.other-corp.test")
+        );
+        for name in [
+            "moved.corp.test",
+            "back.corp.test",
+            "none.corp.test",
+            "live.corp.test",
+        ] {
+            assert_eq!(of(name).free_at, None, "{name}");
+            assert_eq!(of(name).takeover_note(), None, "{name}");
+        }
+        // A name with an address is not asked for its alias, and has no new
+        // field in its JSON.
+        assert!(!asked.lock().contains(&"live.corp.test".to_string()));
+        assert!(
+            !serde_json::to_string(of("live.corp.test"))
+                .unwrap()
+                .contains("alias")
+        );
+    }
+
     /// #1853: a name out of scope is listed and gets no request.
     #[test]
     fn names_out_of_scope_are_not_probed() {
@@ -458,7 +576,17 @@ mod tests {
         let in_scope = |url: &str| url.starts_with("http://in.corp.test");
         let resolve = |_: &str| vec!["192.0.2.1".to_string()];
         let stop = AtomicBool::new(false);
-        let got = run_with("corp.test", &cfg, &fetch, &in_scope, &resolve, &stop).unwrap();
+        let no_alias = |_: &str| None;
+        let got = run_with(
+            "corp.test",
+            &cfg,
+            &fetch,
+            &in_scope,
+            &resolve,
+            &no_alias,
+            &stop,
+        )
+        .unwrap();
         let probes: Vec<String> = (asked.into_inner().into_iter())
             .filter(|url| url.contains("corp.test/"))
             .collect();

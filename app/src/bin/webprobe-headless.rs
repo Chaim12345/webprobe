@@ -3306,6 +3306,8 @@ fn subdomains_cmd(mut args: Vec<String>) {
                             .unwrap_or_default(),
                         if s.out_of_scope {
                             "not probed: out of scope".to_string()
+                        } else if let Some(note) = s.takeover_note() {
+                            note
                         } else {
                             (s.title.as_ref())
                                 .map(|t| format!(" {t}"))
