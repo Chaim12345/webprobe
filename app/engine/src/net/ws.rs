@@ -1023,6 +1023,7 @@ fn finish_handshake<C: ProxyIo>(
     h: &Handshake<'_>,
 ) -> Result<Option<WsSetup>, ()> {
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    shared.ws.came_in(socket, listener_port(&*client, shared));
     push_ws_handshake(shared, socket, h.host, "request", h.req_out);
     push_ws_handshake(shared, socket, h.host, "response", h.delivered);
     record(

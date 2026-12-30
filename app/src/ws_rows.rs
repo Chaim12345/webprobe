@@ -27,6 +27,8 @@ pub struct WsFilter {
     pub hide_control: bool,
     pub only_commented: bool,
     pub only_highlighted: bool,
+    /// Only what came in on this proxy listener port; empty for every one.
+    pub listener: String,
 }
 
 /// Burp's `proxy.web_sockets_history_display_filter` in project options
@@ -40,7 +42,7 @@ impl WsFilter {
                 "show_only_commented_items": self.only_commented,
                 "show_only_highlighted_items": self.only_highlighted
             },
-            "by_listener": { "listener_port": "" },
+            "by_listener": { "listener_port": self.listener.trim() },
             "by_request_type": {
                 "hide_incoming_messages": self.hide_incoming,
                 "hide_outgoing_messages": self.hide_outgoing,
@@ -105,14 +107,11 @@ impl WsFilter {
         if (v.pointer("/filter_mode")).is_some_and(|mode| mode != "SETTINGS") {
             notes.push("proxy.web_sockets_history_display_filter.filter_mode other than SETTINGS is not supported; the settings filter is used".to_string());
         }
-        if v.pointer("/by_listener/listener_port")
+        if let Some(port) = v
+            .pointer("/by_listener/listener_port")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|p| !p.is_empty())
         {
-            notes.push(
-                "proxy.web_sockets_history_display_filter.by_listener.listener_port is not supported; ignored"
-                    .to_string(),
-            );
+            self.listener = port.trim().to_string();
         }
     }
 }
@@ -321,7 +320,13 @@ impl Reader {
             (!f.only_commented || !a.notes.is_empty())
                 && (!f.only_highlighted || a.highlight.is_some())
         };
+        let of_listener = || {
+            let wanted = f.listener.trim();
+            let listener = || self.shared.ws.listener_of(e.socket);
+            wanted.is_empty() || listener().is_some_and(|port| port.to_string() == wanted)
+        };
         let shown = (!(f.only_commented || f.only_highlighted) || annotated())
+            && of_listener()
             && self.filter.shows(e, url, in_scope)
             && self.bambda.as_ref().is_none_or(|run| run.keeps(e.id));
         shown.then(|| (self.sort_key(e), e.id))
@@ -753,6 +758,29 @@ mod tests {
         shared.ws.history.clear();
         rows.update(&ctx, &shared, &key, None, None);
         assert!(ids(&rows).is_empty());
+    }
+
+    /// #2366: by the port of the proxy listener.
+    #[test]
+    fn messages_of_one_listener_can_be_shown_alone() {
+        let ctx = egui::Context::default();
+        let shared = net::Shared::in_memory();
+        for (id, socket) in [(1, 1), (2, 2), (3, 3)] {
+            shared.ws.history.push(message(id, socket, b"x"));
+        }
+        shared.ws.came_in(1, 8080);
+        shared.ws.came_in(2, 8081);
+        let mut filter = WsFilter::default();
+        let mut notes = Vec::new();
+        let burp = serde_json::json!({"by_listener": {"listener_port": "8081"}});
+        filter.apply_burp_options(&burp, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        let written = filter.to_burp_options();
+        assert_eq!(written["by_listener"], burp["by_listener"]);
+        let mut rows = WsRows::default();
+        rows.update(&ctx, &shared, &key(filter, None), None, None);
+        // The listener of connection 3 is not known.
+        assert_eq!(ids(&rows), [2]);
     }
 
     /// The path a connection was opened on counts, and the port when known.

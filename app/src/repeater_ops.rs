@@ -3623,6 +3623,10 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     if f.only_highlighted {
         summary.push("showing only highlighted items");
     }
+    let listener = format!("only listener port {}", f.listener.trim());
+    if !f.listener.trim().is_empty() {
+        summary.push(&listener);
+    }
     if !f.term.is_empty() {
         summary.push(&search);
     }
@@ -3689,6 +3693,14 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                         &mut st.ws_filter.only_highlighted,
                         "Show only highlighted items",
                     );
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Filter by listener").strong().size(12.5));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.ws_filter.listener)
+                            .desired_width(64.0)
+                            .hint_text("port"),
+                    )
+                    .on_hover_text("Show only what came in on this proxy listener port.");
                 });
             });
     }

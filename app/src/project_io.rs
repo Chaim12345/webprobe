@@ -215,6 +215,7 @@ pub(crate) struct Recorded {
     crawl_items: webprobe_core::history::Shot,
     websockets: Vec<net::WsRow>,
     ws_services: std::collections::HashMap<u64, (bool, u16)>,
+    ws_listeners: std::collections::BTreeMap<u64, u16>,
     ws_annotations: Vec<project::ProjectWsAnnotation>,
     issues: std::sync::Arc<Vec<crate::scan::ScanIssue>>,
     organizer: Vec<crate::organizer::OrganizerItem>,
@@ -242,6 +243,7 @@ impl Recorded {
             crawl_items: app.shared.crawl.items.shot(),
             websockets: app.shared.ws.history.every_row(),
             ws_services: app.shared.ws.known_services(),
+            ws_listeners: app.shared.ws.known_listeners(),
             ws_annotations: project::ProjectWsAnnotation::capture(&app.shared),
             issues: app.shared.issues.snapshot(),
             organizer: app.shared.organizer().lock().items.clone(),
@@ -272,7 +274,8 @@ impl Recorded {
         data.websockets = (self.websockets.iter())
             .map(|e| project::ProjectWebsocket::from_entry(e))
             .collect();
-        data.websocket_services = project::ws_services_of(&self.ws_services, &data.websockets);
+        data.websocket_services =
+            project::ws_services_of(&self.ws_services, &self.ws_listeners, &data.websockets);
         data.websocket_annotations = self.ws_annotations;
         data.issues = (self.issues.iter())
             .map(project::ProjectIssue::from_issue)
@@ -1308,13 +1311,14 @@ pub(crate) fn apply_project_with(
         webprobe_core::ext_host::with_host(&app.shared, |h| {
             h.restore_data(data.extension_data.clone());
         });
-        app.shared.ws.replace_history_with(
+        let renamed = app.shared.ws.replace_history_with(
             data.websockets
                 .iter()
                 .map(project::ProjectWebsocket::to_entry)
                 .collect(),
             &project::ws_service_tuples(&data.websocket_services),
         );
+        project::restore_ws_listeners(&app.shared, &renamed, &data.websocket_services);
         project::ProjectWsAnnotation::restore(&app.shared, &data.websocket_annotations);
     }
     let listen = &app.shared.listen;

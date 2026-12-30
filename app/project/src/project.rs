@@ -1714,6 +1714,24 @@ pub struct ProjectWsService {
     pub socket: u64,
     pub tls: bool,
     pub port: u16,
+    /// The port of the proxy listener it came in on; 0 when not known, as in
+    /// older projects.
+    #[serde(default, skip_serializing_if = "is_zero_port")]
+    pub listener: u16,
+}
+
+/// Put the listeners of saved connections back, by the ids `renamed` gives
+/// them ([`crate::net::WsState::replace_history_with`]).
+pub fn restore_ws_listeners(
+    shared: &crate::net::Shared,
+    renamed: &std::collections::HashMap<u64, u64>,
+    services: &[ProjectWsService],
+) {
+    for service in services.iter().filter(|s| s.listener != 0) {
+        if let Some(socket) = renamed.get(&service.socket) {
+            shared.ws.came_in(*socket, service.listener);
+        }
+    }
 }
 
 /// The notes and the highlight of one saved WebSocket message.
@@ -1760,9 +1778,11 @@ pub fn ws_service_tuples(services: &[ProjectWsService]) -> Vec<(u64, bool, u16)>
 }
 
 /// The services of the connections `rows` belong to, of the `known` ones
-/// ([`crate::net::WsState::known_services`]).
+/// ([`crate::net::WsState::known_services`]), with their `listeners`
+/// ([`crate::net::WsState::known_listeners`]).
 pub fn ws_services_of(
     known: &std::collections::HashMap<u64, (bool, u16)>,
+    listeners: &std::collections::BTreeMap<u64, u16>,
     rows: &[ProjectWebsocket],
 ) -> Vec<ProjectWsService> {
     let mut sockets: Vec<u64> = rows.iter().map(|r| r.socket).filter(|&s| s != 0).collect();
@@ -1771,9 +1791,12 @@ pub fn ws_services_of(
     sockets
         .into_iter()
         .filter_map(|socket| {
-            known
-                .get(&socket)
-                .map(|&(tls, port)| ProjectWsService { socket, tls, port })
+            known.get(&socket).map(|&(tls, port)| ProjectWsService {
+                socket,
+                tls,
+                port,
+                listener: listeners.get(&socket).copied().unwrap_or_default(),
+            })
         })
         .collect()
 }
@@ -4667,7 +4690,11 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         .iter()
         .map(|e| ProjectWebsocket::from_entry(e))
         .collect();
-    let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
+    let websocket_services = ws_services_of(
+        &shared.ws.known_services(),
+        &shared.ws.known_listeners(),
+        &websockets,
+    );
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
     let history = HistoryItems::of_session(shared.history.shot());
     ProjectData {
@@ -5002,13 +5029,14 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
         .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
     *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
     crate::crawled_pages::replace(shared, data.crawled_pages.clone());
-    shared.ws.replace_history_with(
+    let renamed = shared.ws.replace_history_with(
         data.websockets
             .iter()
             .map(ProjectWebsocket::to_entry)
             .collect(),
         &ws_service_tuples(&data.websocket_services),
     );
+    restore_ws_listeners(shared, &renamed, &data.websocket_services);
     ProjectWsAnnotation::restore(shared, &data.websocket_annotations);
     recount_ids(shared);
 }
@@ -6069,6 +6097,7 @@ mod tests {
                 socket: 3,
                 tls: true,
                 port: 8443,
+                listener: 8081,
             }],
             logger: vec![ProjectLoggerEntry {
                 id: 17,
@@ -7647,13 +7676,15 @@ mod tests {
                 });
         }
         shared.ws.closed.lock().insert(1, true, 8443);
+        shared.ws.came_in(1, 8081);
         let data = capture_engine(&shared);
         assert_eq!(
             data.websocket_services,
             [ProjectWsService {
                 socket: 1,
                 tls: true,
-                port: 8443
+                port: 8443,
+                listener: 8081
             }],
             "only connections WebProbe knows"
         );
@@ -7671,6 +7702,8 @@ mod tests {
         assert_ne!(socket_of("hi"), 1, "renumbered");
         assert_eq!(reopened.ws.service_of(socket_of("hi")), Some((true, 8443)));
         assert_eq!(reopened.ws.service_of(socket_of("other")), None);
+        assert_eq!(reopened.ws.listener_of(socket_of("hi")), Some(8081));
+        assert_eq!(reopened.ws.listener_of(socket_of("other")), None);
         let old: ProjectData = {
             let mut v = serde_json::to_value(&data).unwrap();
             v.as_object_mut().unwrap().remove("websocket_services");
