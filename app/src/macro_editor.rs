@@ -64,7 +64,7 @@ pub fn step_title(step: &Step) -> String {
 /// The "Send to" field of step `i`. What is typed changes the step once it is
 /// a host and a port, or empty.
 fn server_field(ui: &mut Ui, i: usize, step: &mut Step) {
-    let id = ui.id().with(("macro_step_server", i));
+    let id = ui.scope_id().with(("macro_step_server", i));
     let typed: Option<String> = ui.data(|d| d.get_temp(id));
     let mut text = typed.unwrap_or_else(|| {
         (step.to.as_ref()).map_or_else(String::new, |(host, port)| format!("{host}:{port}"))
