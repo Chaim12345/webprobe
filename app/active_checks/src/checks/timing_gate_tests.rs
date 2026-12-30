@@ -66,6 +66,7 @@ fn wait_for_slow(arrivals: &Receiver<String>) {
 pub(super) fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
     let raw = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     ScanCtx {
+        silent: Default::default(),
         shared: shared.clone(),
         entry: HistEntry {
             method: "GET".into(),

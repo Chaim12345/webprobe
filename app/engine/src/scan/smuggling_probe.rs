@@ -740,6 +740,7 @@ pub fn run_on(
     // Built without `ScanCtx::start`, which would send a baseline request the
     // smuggling checks have no use for.
     let cx = ScanCtx {
+        silent: Default::default(),
         shared: shared.clone(),
         entry,
         req: String::from_utf8_lossy(&target.request).into_owned(),
