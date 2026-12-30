@@ -119,8 +119,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     // with Summary | Audit items | Issues | Event log | Logger | Audit log.
     // #1313: task execution is paused by the button below or at start-up
     // (the live audit and the scan tasks are held either way).
-    let live_on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst)
-        && !webprobe_core::tasks::engine_paused(&app.shared);
+    let live_on = !webprobe_core::tasks::engine_paused(&app.shared);
     if !live_on {
         let r = ui.available_rect_before_wrap();
         let band = egui::Rect::from_min_size(
@@ -1487,7 +1486,17 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                 net_errors.to_string(),
             )
         } else {
-            (audited, audited, 0, 0, msgs + done, net_errors.to_string())
+            // What came while task execution was paused is not audited yet.
+            let held = webprobe_core::net::live_audit(&app.shared).held_for_audit();
+            let done_now = audited.saturating_sub(held);
+            (
+                audited,
+                done_now,
+                held,
+                0,
+                msgs + done,
+                net_errors.to_string(),
+            )
         };
     if view_cfg {
         // Burp's "View configuration" shows the configuration the

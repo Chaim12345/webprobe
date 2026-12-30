@@ -563,17 +563,21 @@ pub fn cancel(shared: &Shared, id: u64) {
 /// Pause or resume task execution (#1433), as Burp's Dashboard button and
 /// Montoya's `TaskExecutionEngine.setState` do: while paused, no scanner
 /// request of any task starts and no queued task is claimed. Requests in
-/// flight finish.
+/// flight finish. The live tasks go on taking traffic, which waits: they run
+/// over it on Resume.
 pub fn set_engine_paused(shared: &Shared, paused: bool) {
     shared.scan.engine_paused.store(paused, Ordering::SeqCst);
+    if !paused {
+        crate::net::live_audit(shared).release(shared);
+    }
     notify_change(shared);
     shared.wake();
 }
 
 /// Pause or resume task execution as the Dashboard's button does: the
-/// live audit and every scan task together (#1433).
+/// live tasks and every scan task together (#1433). Whether a live task
+/// captures is its own switch, which this leaves alone.
 pub fn set_task_execution_paused(shared: &Shared, paused: bool) {
-    shared.scan_cfg.enabled.store(!paused, Ordering::SeqCst);
     set_engine_paused(shared, paused);
 }
 
@@ -616,6 +620,7 @@ pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> b
     // UG-2: no live audit may queue a new scan task from the old project's
     // items behind the fence.
     crate::net::live_tasks(shared).clear_queues();
+    crate::net::live_audit(shared).forget_held();
     // Under the tasks lock, so the runner cannot claim a task (and open
     // its run) between the fence and the list of tasks to cancel.
     let (fenced, open) = {

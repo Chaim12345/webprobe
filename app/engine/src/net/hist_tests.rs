@@ -610,7 +610,7 @@ fn the_crawls_record_stays_bounded_and_its_stamp_keeps_counting() {
 #[test]
 fn the_live_crawl_queues_while_task_execution_is_paused() {
     let shared = Shared::in_memory();
-    shared.scan_cfg.enabled.store(false, Ordering::SeqCst);
+    shared.scan.engine_paused.store(true, Ordering::SeqCst);
     for _ in 0..3 {
         record(
             &shared,
@@ -639,7 +639,7 @@ fn the_live_crawl_queues_while_task_execution_is_paused() {
     // Still paused: draining does nothing.
     crawl_drain_queue(&shared);
     assert_eq!(shared.crawl.progress.lock().queued.len(), 3);
-    shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+    shared.scan.engine_paused.store(false, Ordering::SeqCst);
     crawl_drain_queue(&shared);
     let p = shared.crawl.progress.lock();
     assert_eq!((p.queued.len(), p.processed, p.added), (0, 3, 1));

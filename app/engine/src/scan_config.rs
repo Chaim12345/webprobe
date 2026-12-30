@@ -785,11 +785,8 @@ pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
         accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
         extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
         concurrency: shared.scan_cfg.concurrency(),
-        // #1313: paused task execution holds the live audit too; what the
-        // project keeps is whether the live audit is on, so a project saved
-        // while paused does not reopen with the live audit switched off.
-        live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst)
-            || shared.scan.engine_paused.load(Ordering::SeqCst),
+        // Its own switch: paused task execution does not change it (#1313).
+        live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst),
         listeners: crate::net::listener_specs_of(shared),
         keep_alive: keep_alive(shared),
     }

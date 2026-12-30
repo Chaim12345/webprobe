@@ -372,6 +372,7 @@ pub fn record_entry_verbatim(
     // Worked out here, once, so the history table's filter and MIME column
     // find it on the row instead of parsing the response on the UI thread.
     burp_mime_of(&e);
+    let paused = shared.scan.engine_paused.load(Ordering::SeqCst);
     shared.push_history(e.clone());
     crate::traffic_log::record(
         shared,
@@ -393,7 +394,7 @@ pub fn record_entry_verbatim(
     // paused the response waits in the crawl's queue (Burp's "Responses
     // queued") and is processed on Resume.
     if shared.crawl.capture.load(Ordering::SeqCst) && e.resp_raw.is_some() {
-        if shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+        if !paused {
             crawl_drain_queue(shared);
             crawl_process(shared, &e);
         } else {
@@ -403,7 +404,10 @@ pub fn record_entry_verbatim(
     // AR-05: with a worker running the audit is queued, so a slow passive
     // check does not hold this proxy connection. Without one (a direct
     // caller, a full queue) it runs here, as before.
-    if let Some(hooks) = audit
+    if audit.is_some() && paused {
+        // It waits, as the crawl's responses do, and is audited on Resume.
+        live_audit(shared).hold(live_audit::Held::Proxy(e.id, SendContext::capture()));
+    } else if let Some(hooks) = audit
         && !live_audit(shared).enqueue(&e)
     {
         let issues = hooks.passive_check_live(shared, &e);
@@ -839,7 +843,7 @@ fn crawl_process(shared: &Shared, e: &HistEntry) {
 /// #1324 D: process the responses the live crawl queued while task
 /// execution was paused, in arrival order. Does nothing while still paused.
 pub fn crawl_drain_queue(shared: &Shared) {
-    if !shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+    if crate::tasks::engine_paused(shared) {
         return;
     }
     let queued: Vec<u64> = {
