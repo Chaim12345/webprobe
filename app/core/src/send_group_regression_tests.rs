@@ -732,7 +732,9 @@ fn a_group_runs_the_extension_handlers() {
             }
             let got = got.lock();
             assert_eq!(got.len(), 2, "http2 {http2}, {mode:?}: {got:?}");
-            assert!(got.iter().all(|r| r.contains("x-marked: 1")), "{got:?}");
+            // The HTTP/2 origin writes the names as HTTP/1 does.
+            let marked = |r: &String| r.to_ascii_lowercase().contains("x-marked: 1");
+            assert!(got.iter().all(marked), "{got:?}");
             assert_eq!(*marker.0.lock(), ["Repeater"; 3], "http2 {http2}, {mode:?}");
         }
     }

@@ -110,7 +110,7 @@ fn a_large_body_is_read_as_it_comes() {
         let head = String::from_utf8_lossy(&all[..head_end]);
         let rest = &all[head_end..];
         if length.is_some() {
-            assert!(head.contains(&format!("\r\ncontent-length: {}\r\n", body.len())));
+            assert!(head.contains(&format!("\r\nContent-Length: {}\r\n", body.len())));
             assert!(!head.contains("Transfer-Encoding"), "{head}");
             assert!(rest == body);
         } else {
