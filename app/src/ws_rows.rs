@@ -104,9 +104,6 @@ impl WsFilter {
                     .to_string(),
             );
         }
-        if (v.pointer("/filter_mode")).is_some_and(|mode| mode != "SETTINGS") {
-            notes.push("proxy.web_sockets_history_display_filter.filter_mode other than SETTINGS is not supported; the settings filter is used".to_string());
-        }
         if let Some(port) = v
             .pointer("/by_listener/listener_port")
             .and_then(serde_json::Value::as_str)

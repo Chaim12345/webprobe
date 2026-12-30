@@ -187,15 +187,6 @@ impl SiteFilter {
             self.text.clear();
         }
         crate::history_filter::note_extensions("target.filter", v, true, notes);
-        if v.pointer("/filter_mode")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| m != "SETTINGS")
-        {
-            notes.push(
-                "target.filter.filter_mode other than SETTINGS is not imported; the settings filter is used"
-                    .to_string(),
-            );
-        }
     }
 }
 
@@ -768,8 +759,7 @@ mod tests {
             "by_folders": {"hide_empty_folders": false},
             "by_request_type": {"show_only_in_scope_items": true, "show_only_requested_items": true},
             "by_search": {"term": "shop", "regex": true},
-            "by_status_code": {"show_4xx": true},
-            "filter_mode": "BAMBDA"
+            "by_status_code": {"show_4xx": true}
         });
         let mut f = SiteFilter::default();
         let mut notes = Vec::new();
@@ -782,8 +772,7 @@ mod tests {
         assert!(f.rules.show_specific && f.text.is_empty());
         // An absent key keeps its value.
         assert!(!f.rules.show_css);
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("filter_mode"));
+        assert!(notes.is_empty(), "{notes:?}");
         // The text for the address is written where Burp has its only search.
         f.rules.search = Default::default();
         f.text = "/cart".into();

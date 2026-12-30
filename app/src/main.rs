@@ -144,6 +144,7 @@ mod repeater_tab_options;
 mod report;
 mod response_diff;
 mod rule_auth_ui;
+mod script_filters;
 mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;

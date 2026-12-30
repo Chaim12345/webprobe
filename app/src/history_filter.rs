@@ -2048,12 +2048,6 @@ impl HistoryFilter {
         {
             self.listener = port.trim().to_string();
         }
-        if v.pointer("/filter_mode")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| m != "SETTINGS")
-        {
-            notes.push("proxy.http_history_display_filter.filter_mode other than SETTINGS is not supported; the settings filter is used".to_string());
-        }
     }
 }
 

@@ -77,6 +77,21 @@ impl Choice {
             function: script.function,
         }
     }
+
+    /// A view filter for `table` from an options file. It is not in the
+    /// library.
+    pub fn of_options(table: Table, id: &str, name: &str, source: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            source: if table == Table::SiteMap {
+                webprobe_core::bambda::site_map_filter_source(source)
+            } else {
+                source.to_string()
+            },
+            function: Function::ViewFilter,
+        }
+    }
 }
 
 /// One successful run.
@@ -335,6 +350,15 @@ pub struct Tables {
 }
 
 impl Tables {
+    pub fn of(&mut self, table: Table) -> &mut TableApply {
+        match table {
+            Table::History => &mut self.history,
+            Table::Logger => &mut self.logger,
+            Table::Websocket => &mut self.websocket,
+            Table::SiteMap => &mut self.site_map,
+        }
+    }
+
     /// Forget every applied filter and column. Their verdicts are keyed by
     /// row id, and a project switch gives those ids to other rows: a filter
     /// from the old project would hide rows of the new one.
