@@ -1,6 +1,7 @@
 //! Which crawled item is audited next (#2259): one that has parameters (a
 //! number in the path is one), then one that did not answer with an error, then
-//! the one that adds the most parameters not tested yet, then one near a
+//! the one that adds the most parameters not tested yet (one with more than
+//! [`FORM`] waits for the others, the smallest first), then one near a
 //! finding, then one that changes state, then the one closest to a start. It
 //! is asked again after every item, so what one item shows moves others on.
 
@@ -14,6 +15,22 @@ use webprobe_support::util;
 /// A parameter as the queue counts it: the last part of the path, numbers
 /// blanked, and the name.
 type Tested = (String, String);
+
+/// The most parameters an ordinary form has. The audit takes as long as the
+/// parameters are many, so a request with 18 of them, found by guessing the
+/// filters of a list, kept every other page waiting (Juice Shop: four lists
+/// took nearly half the requests of the first ten minutes).
+const FORM: usize = 6;
+
+/// Where a request that adds `new` parameters comes: up to [`FORM`] the more
+/// the better, then the fewer, and one that adds none last.
+fn gain(new: usize) -> (u8, Reverse<usize>) {
+    match new {
+        0 => (0, Reverse(0)),
+        1..=FORM => (2, Reverse(FORM - new)),
+        _ => (1, Reverse(new)),
+    }
+}
 
 struct Waiting {
     entry: HistEntry,
@@ -160,7 +177,7 @@ impl AuditQueue {
                     w.attacked,
                     w.has_parameters,
                     w.promising,
-                    new,
+                    gain(new),
                     near,
                     w.changes_state,
                     Reverse(w.depth),
@@ -245,6 +262,32 @@ mod tests {
             ]
         );
         assert_eq!(order(&mut queue(&paths, false)), paths);
+    }
+
+    #[test]
+    fn a_request_with_very_many_parameters_waits_for_the_others() {
+        let wide = |path: &str, n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("p{i}=1")).collect();
+            format!("{path}?{}", names.join("&"))
+        };
+        let (widest, wide) = (wide("/api/tasks", 18), wide("/api/notes", 9));
+        let paths = [
+            &widest,
+            &wide,
+            "/search?q=1",
+            "/login?user=a&pass=b",
+            "/about",
+        ];
+        assert_eq!(
+            order(&mut queue(&paths, true)),
+            [
+                "/login?user=a&pass=b",
+                "/search?q=1",
+                &wide,
+                &widest,
+                "/about"
+            ]
+        );
     }
 
     #[test]
