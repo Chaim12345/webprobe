@@ -843,7 +843,7 @@ fn crawl_process(shared: &Shared, e: &HistEntry) {
 /// #1324 D: process the responses the live crawl queued while task
 /// execution was paused, in arrival order. Does nothing while still paused.
 pub fn crawl_drain_queue(shared: &Shared) {
-    if crate::tasks::engine_paused(shared) {
+    if shared.scan.engine_paused.load(Ordering::SeqCst) {
         return;
     }
     let queued: Vec<u64> = {
