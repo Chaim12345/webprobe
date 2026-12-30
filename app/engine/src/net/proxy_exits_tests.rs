@@ -26,10 +26,21 @@ fn server_with(answer: &'static [u8]) -> (String, Arc<AtomicUsize>) {
     (host, count)
 }
 
-/// GET `/a` of `host` through a proxy listener: the client's connection and
-/// the thread that serves it.
-fn ask(shared: &Arc<Shared>, host: &str) -> (TcpStream, std::thread::JoinHandle<()>) {
+/// A listener, and its address.
+fn listener() -> (TcpListener, String) {
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("127.0.0.1:{}", proxy.local_addr().unwrap().port());
+    (proxy, host)
+}
+
+/// Ask for `/a` of `host` through the proxy listener `proxy`: the client's
+/// connection and the thread that serves it.
+fn ask(
+    shared: &Arc<Shared>,
+    proxy: &TcpListener,
+    method: &str,
+    host: &str,
+) -> (TcpStream, std::thread::JoinHandle<()>) {
     let mut client = TcpStream::connect(proxy.local_addr().unwrap()).unwrap();
     let (stream, _) = proxy.accept().unwrap();
     client
@@ -37,7 +48,7 @@ fn ask(shared: &Arc<Shared>, host: &str) -> (TcpStream, std::thread::JoinHandle<
         .unwrap();
     write!(
         client,
-        "GET http://{host}/a HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        "{method} http://{host}/a HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let sh = shared.clone();
@@ -48,7 +59,16 @@ fn ask(shared: &Arc<Shared>, host: &str) -> (TcpStream, std::thread::JoinHandle<
 /// What the client gets for GET `/a` of `host`. A held message is forwarded
 /// when `forward` says so, and dropped when not.
 fn through(shared: &Arc<Shared>, host: &str, forward: impl Fn(&InterceptKind) -> bool) -> String {
-    let (mut client, worker) = ask(shared, host);
+    let (client, worker) = ask(shared, &listener().0, "GET", host);
+    answer_to(shared, client, worker, forward)
+}
+
+fn answer_to(
+    shared: &Shared,
+    mut client: TcpStream,
+    worker: std::thread::JoinHandle<()>,
+    forward: impl Fn(&InterceptKind) -> bool,
+) -> String {
     let started = std::time::Instant::now();
     while !worker.is_finished() {
         assert!(started.elapsed() < Duration::from_secs(20), "no end");
@@ -103,7 +123,7 @@ fn holding_both() -> Arc<Shared> {
 fn a_client_that_leaves_while_its_response_is_held_has_a_row() {
     let (host, _) = server();
     let shared = holding_both();
-    let (client, worker) = ask(&shared, &host);
+    let (client, worker) = ask(&shared, &listener().0, "GET", &host);
     let (mut client, mut held) = (Some(client), None);
     let started = std::time::Instant::now();
     while !worker.is_finished() {
@@ -207,6 +227,53 @@ impl crate::ext_host::ProxyHooks for Stops {
     }
 }
 
+/// An extension that sends every request to this port of 127.0.0.1.
+struct Moves(u16);
+impl crate::ext_host::ProxyHooks for Moves {
+    fn extension_name(&self) -> &str {
+        "moves"
+    }
+    fn handle_request(
+        &self,
+        _: &crate::ext_host::HttpService,
+        _: &str,
+        _: &str,
+        _: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> crate::ext_host::ProxyAction {
+        ann.service = Some(crate::ext_host::HttpService::new(
+            "127.0.0.1",
+            self.0,
+            false,
+        ));
+        crate::ext_host::ProxyAction::Continue
+    }
+}
+
+fn with_extension(hooks: impl crate::ext_host::ProxyHooks + 'static) -> Arc<Shared> {
+    let shared = Shared::in_memory();
+    crate::ext_host::with_host(&shared, |loaded| {
+        loaded.extensions.push(crate::ext_host::LoadedExtension {
+            enabled: true,
+            hooks: Arc::new(hooks),
+            source: None,
+            launch: Default::default(),
+        });
+    });
+    shared
+}
+
+fn drop_out_of_scope(shared: &Shared, scope: &str) {
+    *shared.scope.lock() = ScopeRules::new(vec![ScopeRule::include(scope, false)]);
+    set_out_of_scope_requests(
+        shared,
+        OutOfScopeRequests {
+            drop_all: true,
+            ..Default::default()
+        },
+    );
+}
+
 fn logged(shared: &Shared, text: &str) -> bool {
     shared.events.lock().iter().any(|line| line.contains(text))
 }
@@ -226,15 +293,7 @@ fn a_request_an_extension_stops_has_a_row_without_a_response() {
         ),
     ] {
         let (host, count) = server();
-        let shared = Shared::in_memory();
-        crate::ext_host::with_host(&shared, |loaded| {
-            loaded.extensions.push(crate::ext_host::LoadedExtension {
-                enabled: true,
-                hooks: Arc::new(Stops { in_proxy }),
-                source: None,
-                launch: Default::default(),
-            });
-        });
+        let shared = with_extension(Stops { in_proxy });
         let got = through(&shared, &host, |_| true);
         assert!(got.contains(answer), "{got}");
         assert_eq!(count.load(Ordering::SeqCst), 0);
@@ -254,4 +313,51 @@ fn a_streamed_response_has_a_row_that_says_so() {
     let (note, _) = only_row(&shared);
     assert!(note.starts_with("Streaming response"), "{note}");
     assert!(logged(&shared, "Streamed GET"));
+}
+
+#[test]
+fn a_request_an_extension_sends_back_to_this_proxy_has_a_row() {
+    let (proxy, own) = listener();
+    let shared = with_extension(Moves(proxy.local_addr().unwrap().port()));
+    let (client, worker) = ask(&shared, &proxy, "GET", "own.invalid");
+    let got = answer_to(&shared, client, worker, |_| true);
+    assert!(got.contains("No&#32;response"), "{got}");
+    assert_eq!(only_row(&shared).1, None);
+    assert_eq!(shared.history.last().unwrap().host, "own.invalid");
+    assert!(logged(&shared, "to this proxy's own address"), "{own}");
+}
+
+#[test]
+fn a_request_moved_out_of_scope_is_dropped_under_its_own_host() {
+    let (host, count) = server();
+    let shared = with_extension(Moves(host.rsplit(':').next().unwrap().parse().unwrap()));
+    drop_out_of_scope(&shared, "http://own.invalid/");
+    let got = through(&shared, "own.invalid", |_| true);
+    assert!(got.contains("No&#32;response"), "{got}");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(only_row(&shared).1, None);
+    assert_eq!(shared.history.last().unwrap().host, "own.invalid");
+}
+
+#[test]
+fn a_head_request_gets_no_body_from_the_proxy_itself() {
+    let (proxy, own) = listener();
+    let dropped = with_extension(Stops { in_proxy: true });
+    let out_of_scope = Shared::in_memory();
+    drop_out_of_scope(&out_of_scope, "http://in.invalid/");
+    let own_address = Shared::in_memory();
+    let mut edits = incoming_request_edits(&own_address);
+    edits.disable_web_interface = true;
+    set_incoming_request_edits(&own_address, edits);
+    for (what, shared, host) in [
+        ("dropped", dropped, "own.invalid"),
+        ("out of scope", out_of_scope, "own.invalid"),
+        ("own address", own_address, own.as_str()),
+    ] {
+        let (client, worker) = ask(&shared, &proxy, "HEAD", host);
+        let got = answer_to(&shared, client, worker, |_| true);
+        let (head, body) = got.split_once("\r\n\r\n").expect(what);
+        assert!(head.starts_with("HTTP/1.1 200"), "{what}: {head}");
+        assert_eq!(body, "", "{what}");
+    }
 }
