@@ -55,6 +55,16 @@ pub enum DomProbeError {
     Submit(String),
 }
 
+impl DomProbeError {
+    /// The browser ended under the page, which says nothing about the page.
+    pub fn browser_ended(&self) -> bool {
+        matches!(
+            self,
+            DomProbeError::Cdp(CdpError::Ended | CdpError::Send(_))
+        )
+    }
+}
+
 /// Callers that carry the error as text keep working with `?`.
 impl From<DomProbeError> for String {
     fn from(error: DomProbeError) -> String {

@@ -27,6 +27,9 @@ pub enum CdpError {
     /// No answer to the command within the deadline (the method's name).
     #[error("{0}: timeout")]
     Timeout(String),
+    /// The browser closed the connection: it has ended, or the page has.
+    #[error("the browser has ended")]
+    Ended,
     /// The scan was stopped, so the command was not sent or its answer not
     /// waited for.
     #[error("the scan was stopped")]

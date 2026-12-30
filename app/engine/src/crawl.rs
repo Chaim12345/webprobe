@@ -2797,7 +2797,7 @@ impl Cdp {
                 return Err(CdpError::Stopped);
             }
             if self.closed {
-                return Err(CdpError::Send("the browser has ended".into()));
+                return Err(CdpError::Ended);
             }
         }
         // A script that never ends holds the page: stop it, so the next
@@ -5953,6 +5953,23 @@ mod dom_route_tests {
         browser.end();
         let next = crate::dom_browser::DomBrowser::of(&shared, bin, "127.0.0.1").unwrap();
         assert!(!Arc::ptr_eq(&browser, &next) && next.is_running());
+        // One that ends before the page is opened is told from other failures,
+        // so that the page can be loaded again.
+        let ended = dom_analysis_probe(
+            &shared,
+            &format!("http://127.0.0.1:{port}/?q=[qtoken]"),
+            "[htoken]",
+            "",
+            "127.0.0.1",
+            port,
+            false,
+            "stored",
+            || {
+                next.end();
+                Ok(())
+            },
+        );
+        assert!(ended.is_err_and(|why| why.browser_ended()));
     }
 
     #[test]
