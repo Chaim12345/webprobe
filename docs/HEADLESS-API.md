@@ -1714,7 +1714,7 @@ optional `delay_ms` between them).
 | `sensitive_rules_set` | Replace the sensitive data rules or change the switches. A wrong or oversized pattern is refused and nothing changes. |
 | `sensitive_scan` | Run the sensitive data rules over the recorded history, within the task's scope, and list the finds with their middle hidden. |
 | `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF in the request line and headers is fixed for you, and the body is sent as written. |
-| `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
+| `sequencer_analyze` | Sequencer's analysis of a list of tokens. From 100 tokens on: effective entropy in bits at each significance level, a verdict on the randomness, its reliability, and the result of each character and bit test. For any number: unique tokens and statistics of the pooled characters, which describe the alphabet and not how hard a token is to guess. |
 | `set_constraints` | Record an operation constraint (allow or deny). |
 | `set_goals` | Add goals the task must reach. |
 | `settings_get` | Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state. |

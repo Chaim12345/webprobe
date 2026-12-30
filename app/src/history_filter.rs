@@ -42,6 +42,9 @@ pub struct HistoryFilter {
     /// by_file_extension.hide_specific + hide_items
     pub hide_specific: bool,
     pub hide_items: String,
+    /// by_file_extension.show_only_specific + show_items
+    pub show_specific: bool,
+    pub show_items: String,
     /// by_request_type
     pub hide_without_response: bool,
     pub only_parameterized: bool,
@@ -61,6 +64,9 @@ pub struct HistoryFilter {
 /// Burp's default hidden extensions (ProjectDefaults.json
 /// proxy.http_history_display_filter.by_file_extension.hide_items).
 pub const DEFAULT_HIDE_EXT: &str = "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg";
+
+/// Burp's extensions for "Show only".
+const DEFAULT_SHOW_EXT: &str = "asp,aspx,jsp,php";
 
 impl Default for HistoryFilter {
     fn default() -> Self {
@@ -85,6 +91,8 @@ impl Default for HistoryFilter {
             show_status: [true; 4],
             hide_specific: true,
             hide_items: DEFAULT_HIDE_EXT.to_string(),
+            show_specific: false,
+            show_items: DEFAULT_SHOW_EXT.to_string(),
             hide_without_response: false,
             only_parameterized: false,
             listener: String::new(),
@@ -228,6 +236,9 @@ impl HistoryFilter {
             };
             parts.push(format!("Hiding {list} content"));
         }
+        if self.show_specific {
+            parts.push("showing only specific extensions".to_string());
+        }
         if self.hide_specific && !self.hide_items.trim().is_empty() {
             parts.push("hiding specific extensions".to_string());
         }
@@ -311,18 +322,11 @@ impl HistoryFilter {
         if !shown {
             return false;
         }
-        if self.hide_specific && !entry.extension().is_empty() {
-            let ext = entry
-                .extension()
-                .trim_start_matches('.')
-                .to_ascii_lowercase();
-            if self
-                .hide_items
-                .split(',')
-                .any(|x| x.trim().eq_ignore_ascii_case(&ext))
-            {
-                return false;
-            }
+        let listed = |list: &str| webprobe_core::project::lists_extension(list, entry.extension());
+        if self.show_specific && !listed(&self.show_items)
+            || self.hide_specific && listed(&self.hide_items)
+        {
+            return false;
         }
         if let Some(d) = entry
             .status()
@@ -359,7 +363,7 @@ impl HistoryFilter {
     /// A stable key over every input, for the view cache.
     pub fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
             self.text.trim(),
             self.regex,
             self.case_sensitive,
@@ -381,6 +385,8 @@ impl HistoryFilter {
             ],
             self.hide_specific,
             self.hide_items,
+            self.show_specific,
+            self.show_items,
             self.hide_without_response,
             self.only_parameterized,
             self.show_status,
@@ -752,6 +758,8 @@ impl HistoryFilter {
                     .on_hover_text("Show the items that do not have the term.");
                 ui.add_space(8.0);
                 ui.label(RichText::new("Filter by file extension").strong());
+                ui.checkbox(&mut self.show_specific, "Show only:");
+                ui.add(egui::TextEdit::singleline(&mut self.show_items).desired_width(180.0));
                 ui.checkbox(&mut self.hide_specific, "Hide:");
                 ui.add(egui::TextEdit::singleline(&mut self.hide_items).desired_width(180.0));
                 ui.add_space(8.0);
@@ -1318,6 +1326,29 @@ mod tests {
     }
 
     #[test]
+    fn only_the_listed_extensions_can_be_shown() {
+        let sh = shared();
+        let row = |path: &str, extension: &str| {
+            let mut e = entry("GET", "a", path, "200", Some("text/html"));
+            e.extension = extension.into();
+            e
+        };
+        let mut f = HistoryFilter {
+            show_specific: true,
+            show_items: "php, .JSON".into(),
+            hide_specific: false,
+            ..Default::default()
+        };
+        assert!(f.summary().contains("showing only specific extensions"));
+        assert!(f.matches(&row("/a.php", "php"), &sh) && f.matches(&row("/b.json", "json"), &sh));
+        assert!(!f.matches(&row("/c.asp", "asp"), &sh) && !f.matches(&row("/", ""), &sh));
+        let before = f.key();
+        f.show_items = "asp".into();
+        assert_ne!(before, f.key(), "the table is made again");
+        assert!(f.matches(&row("/c.asp", "asp"), &sh));
+    }
+
+    #[test]
     fn count_label_is_shown_of_total() {
         assert_eq!(HistoryFilter::count_label(3, 10), "3 of 10");
         assert_eq!(HistoryFilter::count_label(0, 0), "0 of 0");
@@ -1811,6 +1842,8 @@ mod tests {
             show_status: [false; 4],
             hide_specific: true,
             hide_items: "tmp".into(),
+            show_specific: true,
+            show_items: "php".into(),
             hide_without_response: true,
             only_parameterized: true,
             listener: "8081".into(),
@@ -1839,7 +1872,7 @@ mod tests {
         assert!(filter.show_css && filter.show_other_text && filter.show_images);
         assert!(filter.show_flash && filter.show_other_binary);
         assert_eq!(filter.show_status, [true; 4]);
-        assert!(!filter.hide_specific);
+        assert!(!filter.hide_specific && !filter.show_specific);
     }
 
     #[test]
@@ -1871,38 +1904,19 @@ mod tests {
     }
 }
 
-/// Burp's default for "Show only: file extensions", which WebProbe's filters
-/// do not have.
-const BURP_SHOW_ITEMS: [&str; 4] = ["asp", "aspx", "jsp", "php"];
-
 /// Name what a display filter under `key` says of file extensions and is not
 /// taken from it.
-pub(crate) fn note_extensions(
-    key: &str,
-    filter: &serde_json::Value,
-    has_show_items: bool,
-    notes: &mut Vec<String>,
-) {
+pub(crate) fn note_extensions(key: &str, filter: &serde_json::Value, notes: &mut Vec<String>) {
     let list = |name: &str| {
         let list = filter.pointer(&format!("/by_file_extension/{name}"));
         list.and_then(serde_json::Value::as_array)
     };
-    let taken: &[&str] = if has_show_items {
-        &["hide_items", "show_items"]
-    } else {
-        &["hide_items"]
-    };
-    for name in taken {
+    for name in ["hide_items", "show_items"] {
         if list(name).is_some_and(|items| items.iter().any(|i| !i.is_string())) {
             notes.push(format!(
                 "{key}.by_file_extension.{name}: what is not text is left out"
             ));
         }
-    }
-    if !has_show_items && list("show_items").is_some_and(|items| items[..] != BURP_SHOW_ITEMS) {
-        notes.push(format!(
-            "{key}.by_file_extension.show_items is not supported; ignored"
-        ));
     }
 }
 
@@ -1914,22 +1928,20 @@ impl HistoryFilter {
     /// written with Burp's defaults.
     pub fn to_burp_options(&self) -> serde_json::Value {
         use serde_json::json;
-        let hide: Vec<String> = self
-            .hide_items
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let list = |items: &str| -> Vec<String> {
+            let items = items.split(',').map(|s| s.trim().to_string());
+            items.filter(|s| !s.is_empty()).collect()
+        };
         json!({
             "by_annotation": {
                 "show_only_commented_items": false,
                 "show_only_highlighted_items": false
             },
             "by_file_extension": {
-                "hide_items": hide,
+                "hide_items": list(&self.hide_items),
                 "hide_specific": self.hide_specific,
-                "show_items": ["asp", "aspx", "jsp", "php"],
-                "show_only_specific": false
+                "show_items": list(&self.show_items),
+                "show_only_specific": self.show_specific
             },
             "by_listener": { "port": self.listener.trim() },
             "by_method": self.by_method.to_burp_options(),
@@ -1997,15 +2009,19 @@ impl HistoryFilter {
             );
         }
         set(&mut self.hide_specific, "/by_file_extension/hide_specific");
-        if let Some(items) = v
-            .pointer("/by_file_extension/hide_items")
-            .and_then(serde_json::Value::as_array)
-        {
-            self.hide_items = items
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect::<Vec<_>>()
-                .join(",");
+        set(
+            &mut self.show_specific,
+            "/by_file_extension/show_only_specific",
+        );
+        for (slot, name) in [
+            (&mut self.hide_items, "hide_items"),
+            (&mut self.show_items, "show_items"),
+        ] {
+            let items = v.pointer(&format!("/by_file_extension/{name}"));
+            if let Some(items) = items.and_then(serde_json::Value::as_array) {
+                let items: Vec<&str> = items.iter().filter_map(serde_json::Value::as_str).collect();
+                *slot = items.join(",");
+            }
         }
         set(
             &mut self.hide_without_response,
@@ -2031,7 +2047,6 @@ impl HistoryFilter {
         let unsupported = [
             "/by_annotation/show_only_commented_items",
             "/by_annotation/show_only_highlighted_items",
-            "/by_file_extension/show_only_specific",
         ];
         for path in unsupported {
             if flag(path) == Some(true) {
@@ -2041,7 +2056,7 @@ impl HistoryFilter {
                 ));
             }
         }
-        note_extensions("proxy.http_history_display_filter", v, false, notes);
+        note_extensions("proxy.http_history_display_filter", v, notes);
         if let Some(port) = v
             .pointer("/by_listener/port")
             .and_then(serde_json::Value::as_str)
@@ -2115,7 +2130,10 @@ mod burp_options_tests {
             "filter_disabled": true,
             "by_status_code": { "show_4xx": false },
             "by_request_type": { "show_only_in_scope_items": true },
-            "by_file_extension": { "hide_items": ["map", "txt"], "show_only_specific": true },
+            "by_annotation": { "show_only_commented_items": true },
+            "by_file_extension": {
+                "hide_items": ["map", "txt"], "show_items": ["do", "json"], "show_only_specific": true
+            },
             "by_search": { "term": "admin", "regex": true, "negative_search": true }
         });
         let mut f = HistoryFilter::default();
@@ -2127,6 +2145,10 @@ mod burp_options_tests {
             (f.hide_items.as_str(), f.text.as_str()),
             ("map,txt", "admin")
         );
+        assert_eq!((f.show_specific, f.show_items.as_str()), (true, "do,json"));
+        let out = f.to_burp_options();
+        assert_eq!(out["by_file_extension"]["show_items"][1], "json");
+        assert_eq!(out["by_file_extension"]["show_only_specific"], true);
         assert!(f.show_status[0], "absent keys keep their value");
         assert_eq!(notes.len(), 1, "{notes:?}");
     }
