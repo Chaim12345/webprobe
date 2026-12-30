@@ -211,7 +211,9 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                             let w = ui.available_width() - 16.0;
                             if ui
                                 .add_enabled(
-                                    team.blocked().is_none(),
+                                    // A note is for a row, which an open
+                                    // request gets when it is over.
+                                    team.blocked().is_none() && !crate::net::is_open_row(e.id),
                                     egui::TextEdit::multiline(&mut note)
                                         .desired_width(w)
                                         .desired_rows(12),

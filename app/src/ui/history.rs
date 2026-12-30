@@ -83,6 +83,15 @@ fn history_row_background(
     }
 }
 
+/// The row menu of a request that is not over yet.
+const OPEN_ROW_COMMANDS: [(&str, &str); 5] = [
+    ("Add to scope", "scope"),
+    ("Send to Intruder", "intruder"),
+    ("Send to Repeater", "repeater"),
+    ("Copy URL", "copy_url"),
+    ("Copy as curl command (bash)", "copy_curl"),
+];
+
 fn history_empty_state(total_captured: usize, loading: bool) -> HistoryEmptyState {
     if loading {
         HistoryEmptyState::Loading
@@ -856,6 +865,12 @@ fn proxy_history_with_browser_launcher(
         .filter
         .in_scope_only
         .then(|| app.shared.scope.lock().clone());
+    // A request that was open and is over now has a row: it stays selected.
+    // Asked for before the new rows are read, so that this row is with them.
+    let open_rows = app.shared.open_rows();
+    if let Some(row) = app.hist.sel.and_then(|id| open_rows.became(id)) {
+        app.hist.sel = Some(row);
+    }
     let key = history_cache_key(
         &app.hist.filter,
         app.hist.table.sort_col,
@@ -988,7 +1003,7 @@ fn proxy_history_with_browser_launcher(
     } else {
         false
     };
-    let (rows, truncated) = (app.hist.cache.rows().clone(), app.hist.cache_truncated);
+    let (mut rows, truncated) = (app.hist.cache.rows().clone(), app.hist.cache_truncated);
 
     // B-01 filter bar, between the sub-tabs and the table. An edit is picked up
     // by the cache key on the next frame (the app repaints continuously). The
@@ -1105,6 +1120,19 @@ fn proxy_history_with_browser_launcher(
         );
     }
 
+    // The requests that are not over yet are above the others (#2398). A Bambda
+    // filter takes finished ones only.
+    let mut open = Vec::new();
+    if app.bambdas.tables.history.filter.applied().is_none() {
+        open = open_rows.shown(net::SHOWN_AFTER);
+        if !open.is_empty() {
+            let filter = app.hist.filter.compile(scope.as_ref());
+            open.retain(|o| filter.matches(&o.entry));
+            // A copy, and only while there are some.
+            std::sync::Arc::make_mut(&mut rows).splice(0..0, open.iter().map(|o| o.entry.id));
+        }
+    }
+
     // Burp: Up/Down move the selection when no text field has the keyboard,
     // Page Up/Down by a page, Home/End to either end; the table scrolls to
     // keep the selected row in view.
@@ -1126,11 +1154,12 @@ fn proxy_history_with_browser_launcher(
 
     // A row the filter or search no longer shows cannot stay selected: its
     // messages would sit in the panes below with no row to account for them.
-    if app
-        .hist
-        .sel
-        .is_some_and(|id| !loading && !app.hist.cache_ids.contains(&id))
-    {
+    if app.hist.sel.is_some_and(|id| {
+        !loading
+            && !app.hist.cache_ids.contains(&id)
+            && !open.iter().any(|o| o.entry.id == id)
+            && open_rows.became(id).is_none()
+    }) {
         app.hist.sel = None;
     }
     let order = rows.clone();
@@ -1186,10 +1215,12 @@ fn proxy_history_with_browser_launcher(
         row_height,
         table_h,
         &mut |id, ui| {
-            let Some(item) = shot.row(*id) else {
-                return missing_row(ui, row_height);
+            let open = open.iter().find(|o| o.entry.id == *id);
+            let (entry, is_in) = match (shot.row(*id), open) {
+                (Some(item), _) => (item.listed(), item.is_in()),
+                (None, Some(open)) => (std::sync::Arc::new(open.entry.clone()), true),
+                (None, None) => return missing_row(ui, row_height),
             };
-            let (entry, is_in) = (item.listed(), item.is_in());
             let e = &entry;
             let row_rect = egui::Rect::from_min_size(
                 ui.cursor().min,
@@ -1259,15 +1290,20 @@ fn proxy_history_with_browser_launcher(
                         _ => theme::ink_dim(),
                     });
                     tls = net::tls_seen::column(&ext_shared, e.https, &e.host, e.port);
+                    // An open request has no number and no length yet.
+                    let (id_text, status, length) = match open {
+                        Some(_) => (String::new(), "\u{2026}".into(), String::new()),
+                        None => (e.id.to_string(), e.status.clone(), e.resp_len.to_string()),
+                    };
                     let mut cells = vec![
-                        (0, e.id.to_string(), ink),
+                        (0, id_text, ink),
                         (1, history_host(e), ink),
                         (2, e.method.clone(), ink),
                         (3, e.path.clone(), ink),
                         (4, tick(e.params), ink),
                         (5, tick(e.edited), ink),
-                        (6, e.status.clone(), ink),
-                        (7, e.resp_len.to_string(), ink),
+                        (6, status, ink),
+                        (7, length, ink),
                         (
                             8,
                             crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(),
@@ -1277,7 +1313,9 @@ fn proxy_history_with_browser_launcher(
                         (10, e.title.clone(), ink),
                         (
                             11,
-                            if team_rows.is_active() {
+                            if let Some(open) = open {
+                                open.stage.label().to_string()
+                            } else if team_rows.is_active() {
                                 team_rows
                                     .note_of(e.item_uuid.as_deref())
                                     .unwrap_or("")
@@ -1352,6 +1390,22 @@ fn proxy_history_with_browser_launcher(
             // must not capture `app` while `app.hist_table` is mutably borrowed.
             if !is_in {
                 // A command would act on an item without its messages.
+                return;
+            }
+            if let Some(open) = open {
+                // The Notes column is narrow.
+                let row = row.on_hover_text(open.stage.label());
+                // What needs no more than the request.
+                row.context_menu(|ui| {
+                    ui.set_min_width(260.0);
+                    ui.label(RichText::new(history_url(e)).strong().size(12.5));
+                    ui.separator();
+                    for (label, command) in OPEN_ROW_COMMANDS {
+                        if menu_action(ui, label) {
+                            pending_menu = Some((e.clone(), command));
+                        }
+                    }
+                });
                 return;
             }
             row.context_menu(|ui| {
@@ -1577,7 +1631,9 @@ fn proxy_history_with_browser_launcher(
     }
     // Commands that act on every selected row when the clicked row is part of
     // a multi-row selection (Burp applies them to the whole selection).
-    if let Some((e, cmd)) = &pending_menu {
+    if let Some((e, cmd)) = &pending_menu
+        && !net::is_open_row(e.id)
+    {
         let ids = app.hist.multi.targets(&order, e.id);
         // #1333: "Record an issue" applies to the whole multi-row selection
         // (Burp's docs: "One or more rows in Proxy > HTTP history"). Every
@@ -1854,6 +1910,72 @@ mod microinteraction_tests {
             browser_launch_requested.get(),
             "Open browser dispatches its action"
         );
+    }
+
+    /// #2398: a request that is held, or that its server has not answered, is
+    /// on top of the table, and stays selected when it gets its row.
+    #[test]
+    fn an_open_request_is_listed_and_keeps_the_selection_when_it_is_over() {
+        let shared = net::Shared::in_memory();
+        shared.history.push(net::HistEntry {
+            id: 41,
+            method: "GET".into(),
+            host: "example.test".into(),
+            path: "/finished".into(),
+            ..Default::default()
+        });
+        shared
+            .ids
+            .next_id
+            .store(42, std::sync::atomic::Ordering::SeqCst);
+        shared
+            .intercept
+            .on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = std::net::TcpStream::connect(proxy.local_addr().unwrap()).unwrap();
+        let (stream, _) = proxy.accept().unwrap();
+        std::io::Write::write_all(
+            &mut client,
+            b"GET http://127.0.0.1:9/pending HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n",
+        )
+        .unwrap();
+        let worker = {
+            let shared = shared.clone();
+            std::thread::spawn(move || net::handle_conn(shared, stream))
+        };
+        let started = std::time::Instant::now();
+        while shared.open_rows().shown(net::SHOWN_AFTER).is_empty() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::yield_now();
+        }
+
+        let mut app = App::new(shared.clone());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 800.0));
+        let launched = std::cell::Cell::new(false);
+        let frame = |app: &mut App| {
+            proxy_history_frame(app, &ctx, screen, vec![], &launched);
+            proxy_history_frame(app, &ctx, screen, vec![], &launched).0
+        };
+        let painted = frame(&mut app);
+        let place = |text: &str| painted.iter().position(|t| t == text);
+        assert!(place("Not sent yet").is_some(), "{painted:?}");
+        assert!(place("/pending").is_some() && place("/pending") < place("/finished"));
+
+        let open = shared.open_rows().shown(net::SHOWN_AFTER)[0].entry.id;
+        app.hist.sel = Some(open);
+        frame(&mut app);
+        assert_eq!(app.hist.sel, Some(open));
+        let shown = app.detail.shown_entry(&shared, Some(open));
+        assert_eq!(shown.expect("its request is shown").entry.path, "/pending");
+
+        net::intercept_release_all(&shared, true);
+        worker.join().unwrap();
+        frame(&mut app);
+        assert_eq!(app.hist.sel, Some(42), "its row is selected");
+        assert_eq!(shared.history.get(42).unwrap().path, "/pending");
     }
 
     #[test]

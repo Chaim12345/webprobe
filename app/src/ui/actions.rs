@@ -44,7 +44,7 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
                 feedback::toast(feedback::Level::Success, "Sent to Organizer");
             }
         }
-        "send_to_organizer" => match app.hist.sel.and_then(|id| app.shared.history.get(id)) {
+        "send_to_organizer" => match selected_history_item(app) {
             Some(e) => bulk_history_command(app, &[e], "organizer"),
             None => feedback::toast(feedback::Level::Warn, "Select a history entry first"),
         },
@@ -106,7 +106,7 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
                 app.tab = Tab::BurpAi;
             }
         }
-        "send_to_burp_at" => match app.hist.sel.and_then(|id| app.shared.history.get(id)) {
+        "send_to_burp_at" => match selected_history_item(app) {
             Some(e) => entry_command(app, &e, "ai", "Proxy"),
             None => feedback::toast(feedback::Level::Warn, "Select a history entry first"),
         },
@@ -303,9 +303,14 @@ pub(crate) fn curl_command_of(e: &net::HistEntry) -> String {
     crate::repeater_ops::curl_command(&e.req_raw, &history_url(e))
 }
 
+/// The item selected in Proxy history, which may still be open.
+fn selected_history_item(app: &App) -> Option<net::HistEntry> {
+    let id = app.hist.sel?;
+    (app.shared.history.get(id)).or_else(|| app.shared.open_rows().get(id))
+}
+
 pub fn send_history_to_repeater(app: &mut App) {
-    let Some(id) = app.hist.sel else { return };
-    if let Some(e) = app.shared.history.get(id) {
+    if let Some(e) = selected_history_item(app) {
         entry_command(app, &e, "repeater", "Proxy");
     }
 }
@@ -417,8 +422,7 @@ pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
 }
 
 pub fn send_history_to_intruder(app: &mut App) {
-    let Some(id) = app.hist.sel else { return };
-    if let Some(e) = app.shared.history.get(id) {
+    if let Some(e) = selected_history_item(app) {
         entry_command(app, &e, "intruder", "Proxy");
     }
 }

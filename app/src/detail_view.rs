@@ -38,7 +38,7 @@ pub struct DetailView {
 /// looked the row up under the history lock and copied its request into
 /// origin form.
 pub struct ShownEntry {
-    /// (item id, `ProxyHistory::edits`).
+    /// (item id, `ProxyHistory::edits`), or the version of an open request.
     pub key: (u64, u64),
     pub entry: net::HistEntry,
     /// The request in origin form, as Burp shows it.
@@ -131,9 +131,17 @@ impl DetailView {
             self.shown = None;
             return None;
         };
-        let key = (id, shared.history.edits());
+        let open = net::is_open_row(id).then(|| shared.open_rows());
+        let version = match &open {
+            Some(open) => open.version(id),
+            None => shared.history.edits(),
+        };
+        let key = (id, version);
         if self.shown.as_ref().is_none_or(|s| s.key != key) {
-            let entry = item_at_hand(shared, id);
+            let entry = match &open {
+                Some(open) => open.get(id),
+                None => item_at_hand(shared, id),
+            };
             self.shown = entry.map(|entry| ShownEntry {
                 key,
                 req: util::origin_form(&entry.req_raw).into_owned().into(),

@@ -406,6 +406,7 @@ impl eframe::App for App {
             |name| name == "project-save",
             std::time::Duration::from_secs(10),
         );
+        webprobe_core::net::close_open_rows(&self.shared);
         let saved = should_save_on_exit(autosave_enabled(), self)
             && project_io::save_project(self, true).is_ok();
         if saved {
@@ -573,7 +574,10 @@ impl eframe::App for App {
         let messages = self.shared.conn.messages.load(Ordering::SeqCst);
         let fresh_traffic = messages != self.diag.last_messages;
         self.diag.last_messages = messages;
-        let working = self.shared.scan.is_busy()
+        // A request that was just taken is listed when it is not over soon.
+        let taken = repaint::shows_traffic(self.tab) && self.shared.open_rows().any_new();
+        let working = taken
+            || self.shared.scan.is_busy()
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
             || self.intr.parked_running()
