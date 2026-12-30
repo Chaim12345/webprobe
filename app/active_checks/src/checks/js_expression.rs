@@ -76,8 +76,50 @@ fn follows(falses: &[(String, String)], trues: &[(String, String)]) -> bool {
         })
 }
 
+/// The check (WebProbe extra, run only with "WebProbe extra checks" on).
+pub struct JsExpression;
+
+impl PointCheck for JsExpression {
+    fn id(&self) -> &'static str {
+        "active.server-side-js-expression"
+    }
+    fn issue(&self) -> &'static str {
+        time_checks::ServerSideJsInjection.issue()
+    }
+    fn applies_to(&self, ip: &InsertionPoint) -> bool {
+        time_checks::ServerSideJsInjection.applies_to(ip)
+    }
+    fn server_side(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        if crate::scan_config::run_extra_checks(&cx.shared) && probe(cx, pt.ip) {
+            cx.state()
+                .openapi_hosts
+                .lock()
+                .insert(found_key(cx, pt.idx));
+        }
+        cx.progress();
+    }
+}
+
+fn found_key(cx: &ScanCtx, point: usize) -> String {
+    format!(
+        "js-expression|{}|{}|{point}",
+        cx.entry.method, cx.entry.path
+    )
+}
+
+/// Whether [`JsExpression`] reported the point, so that no wait is needed.
+pub(super) fn was_found(cx: &ScanCtx, point: usize) -> bool {
+    cx.state()
+        .openapi_hosts
+        .lock()
+        .contains(&found_key(cx, point))
+}
+
 /// Whether the point's value gets into such an expression; reports it.
-pub(super) fn probe(cx: &ScanCtx, ip: &InsertionPoint) -> bool {
+fn probe(cx: &ScanCtx, ip: &InsertionPoint) -> bool {
     let value_point = matches!(
         ip.kind,
         IpKind::Query
