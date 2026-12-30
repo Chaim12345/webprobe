@@ -1854,8 +1854,17 @@ fn receive_request<S: ProxyIo>(
     (req, state, received)
 }
 
-/// The history row of a request that the user dropped, as Burp keeps one: it
-/// was not sent.
+/// History's note for a `what` that interception held and did not pass on.
+fn held_back<S: ProxyIo>(what: &str, client: &S) -> String {
+    if client_gone(client) {
+        format!("{what} held in interception when the client closed the connection")
+    } else {
+        format!("{what} dropped in interception")
+    }
+}
+
+/// The history row of a request that was held and dropped, as Burp keeps
+/// one: it was not sent.
 fn keep_dropped<S: ProxyIo>(
     shared: &Shared,
     stream: &S,
@@ -1878,7 +1887,7 @@ fn keep_dropped<S: ProxyIo>(
         shared,
         dropped,
         None,
-        Some("Request dropped in interception".into()),
+        Some(held_back("Request", stream)),
         origin.port,
         origin.https,
         listener,
@@ -2523,8 +2532,10 @@ pub(super) fn deliver<S: ProxyIo>(
             }) else {
                 // The server has answered: history keeps what it sent, as
                 // for a response an extension dropped.
-                let why = "Response dropped in interception";
-                let note = incomplete_note.map_or(why.into(), |note| format!("{note}; {why}"));
+                let mut note = held_back("Response", &*stream);
+                if let Some(incomplete) = incomplete_note {
+                    note = format!("{incomplete}; {note}");
+                }
                 let id = record(
                     shared,
                     req_hist,

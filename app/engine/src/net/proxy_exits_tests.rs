@@ -120,7 +120,9 @@ fn a_client_that_leaves_while_its_response_is_held_has_a_row() {
     }
     worker.join().unwrap();
     assert!(held.is_some(), "the response was held");
-    assert!(only_row(&shared).1.unwrap().ends_with("served"));
+    let (note, response) = only_row(&shared);
+    assert!(note.contains("client closed the connection"), "{note}");
+    assert!(response.unwrap().ends_with("served"));
 }
 
 #[test]
