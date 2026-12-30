@@ -207,6 +207,22 @@ impl PointCheck for JwtAttacks {
             cx.progress();
             return;
         }
+        // A page that is the same without any token shows nothing about how
+        // one is checked, also where the server answers some tokens with an
+        // error (Juice Shop does on every page, when it meets one signed
+        // with HS256).
+        let bare = inject_payload(&cx.req, ip, "");
+        let (bare, _) = super::graphql::strip_auth_headers(bare.as_bytes());
+        if let Some(public) = rec.send(cx, "no token", &bare)
+            && !webprobe_variations::Comparator::new(
+                &base,
+                &webprobe_variations::fingerprint(&public),
+            )
+            .distinguishable()
+        {
+            cx.progress();
+            return;
+        }
         let rounds = cx.settings.accuracy.rounds();
         let accepted = |attack: &str| -> bool {
             let mut c = webprobe_variations::Comparator::new(&base, &control_fp);

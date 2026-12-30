@@ -238,6 +238,9 @@ enum App {
     AcceptsNone,
     /// Does not use the token at all.
     Unused,
+    /// Gives everybody the same page, but stumbles over an HS256 token that
+    /// it did not sign.
+    PublicButErrs,
     /// Verifies ES256 signatures.
     EcProper,
     /// Verifies ES256 signatures, but takes R = S = 0 for a good one
@@ -311,6 +314,16 @@ fn verdict(app: App, token: Option<&str>) -> (u16, String) {
     if app == App::Unused {
         return (200, "welcome page".into());
     }
+    if app == App::PublicButErrs {
+        let hs256 = |t: &str| {
+            let head = t.split('.').next().unwrap_or("");
+            (B64.decode(head)).is_ok_and(|h| String::from_utf8_lossy(&h).contains("HS256"))
+        };
+        return match token {
+            Some(t) if hs256(t) && t != app_token() => (500, "error".into()),
+            _ => (200, "welcome page".into()),
+        };
+    }
     let Some(token) = token else { return denied };
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
@@ -374,7 +387,7 @@ fn verdict(app: App, token: Option<&str>) -> (u16, String) {
         App::AcceptsNone => {
             verified_hs() || (alg.eq_ignore_ascii_case("none") && parts[2].is_empty())
         }
-        App::Unused => unreachable!(),
+        App::Unused | App::PublicButErrs => unreachable!(),
     };
     match (ok, p["sub"].as_str()) {
         (true, Some(sub)) => (200, format!("hello {sub}")),
@@ -614,13 +627,16 @@ fn active_jwt_app_that_verifies_signatures_reports_nothing() {
 fn active_jwt_app_that_does_not_use_the_token_reports_nothing() {
     webprobe_active_checks::register();
     webprobe_passive_checks::register();
-    // The control token cannot be told from the original: no verdict possible.
-    let issues = cookie_scan(App::Unused, &[]);
-    assert!(
-        jwt_issue_names(&issues).is_empty(),
-        "{:?}",
-        jwt_issue_names(&issues)
-    );
+    // The control token cannot be told from the original, or can but the page
+    // needs none: no verdict possible.
+    for app in [App::Unused, App::PublicButErrs] {
+        let issues = cookie_scan(app, &[]);
+        assert!(
+            jwt_issue_names(&issues).is_empty(),
+            "{:?}",
+            jwt_issue_names(&issues)
+        );
+    }
 }
 
 #[test]
