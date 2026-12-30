@@ -13,6 +13,7 @@
 //! texts that rows share (tool, method, host, status, MIME type) kept once.
 
 use crate::body::Body;
+use crate::hist::Timing;
 use std::collections::VecDeque;
 
 /// Default number of entries retained before the oldest is dropped.
@@ -573,7 +574,9 @@ struct Own {
     ts: u64,
     task: u64,
     resp_len: usize,
-    timing: Option<crate::hist::Timing>,
+    /// `sent_ms`, `start_nanos` and `end_nanos` of the timing. Its connection
+    /// stands with the small fields, where it takes no more room.
+    timing: Option<(u64, Option<u64>, Option<u64>)>,
     path: Box<str>,
     request: Option<Body>,
     response: Option<Body>,
@@ -585,6 +588,7 @@ struct Own {
     status: u32,
     mime: u32,
     source: u32,
+    connection: u32,
     port: u16,
     https: bool,
 }
@@ -865,7 +869,8 @@ impl Logger {
             ts: entry.ts,
             task: entry.task,
             resp_len: entry.resp_len,
-            timing: entry.timing,
+            timing: (entry.timing).map(|t| (t.sent_ms, t.start_nanos, t.end_nanos)),
+            connection: entry.timing.map_or(0, |t| t.connection),
             path: entry.path.into(),
             held: held(&entry.request) + held(&entry.response),
             request: entry.request,
@@ -961,7 +966,12 @@ impl Logger {
                 entry.ts = own.ts;
                 entry.task = own.task;
                 entry.resp_len = own.resp_len;
-                entry.timing = own.timing;
+                entry.timing = (own.timing).map(|(sent_ms, start_nanos, end_nanos)| Timing {
+                    sent_ms,
+                    start_nanos,
+                    end_nanos,
+                    connection: own.connection,
+                });
                 entry.path = own.path.to_string();
                 entry.request = own.request.clone();
                 entry.response = own.response.clone();
