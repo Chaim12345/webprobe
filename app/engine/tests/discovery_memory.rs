@@ -50,7 +50,7 @@ fn not_found_pages_are_not_kept_until_the_wave_ends() {
         threads: THREADS,
         ..Default::default()
     };
-    let run = start(cfg, "example.test".into(), send);
+    let run = start(cfg, "example.test".into(), send, Arc::new(|_| true));
     while !run.done.load(Ordering::SeqCst) {
         std::thread::park_timeout(std::time::Duration::from_millis(5));
     }

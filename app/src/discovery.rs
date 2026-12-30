@@ -391,6 +391,11 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
 
+    /// A run with nothing excluded.
+    fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Progress> {
+        super::start(cfg, host_header, send, Arc::new(|_| true))
+    }
+
     /// A local HTTP server on a random 127.0.0.1 port. `handler` maps a path
     /// to (status, body). Returns the port.
     fn serve(handler: fn(&str) -> (u16, String)) -> u16 {
@@ -827,8 +832,7 @@ mod tests {
         });
         let names: Vec<String> = (0..200).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let all: Admits = std::sync::Arc::new(|_| true);
-        let p = start(cfg(&names, &[]), "h.test".into(), blocks, all.clone());
+        let p = start(cfg(&names, &[]), "h.test".into(), blocks);
         wait(&p);
         assert!(p.found.lock().is_empty(), "{:?}", p.found.lock().len());
         let why = p.error.lock().clone().unwrap_or_default();
@@ -836,7 +840,7 @@ mod tests {
 
         let dead: Sender =
             std::sync::Arc::new(|_: &[u8]| Err(SendFailed("connection refused".into())));
-        let p = start(cfg(&names, &[]), "h.test".into(), dead, all);
+        let p = start(cfg(&names, &[]), "h.test".into(), dead);
         wait(&p);
         assert!(p.unanswered.load(Ordering::SeqCst));
         assert!(p.sent.load(Ordering::SeqCst) < 100);
