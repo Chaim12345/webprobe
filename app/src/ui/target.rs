@@ -2485,8 +2485,12 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     ui.add_space(16.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Filter by file extension").strong());
+                        ui.checkbox(&mut r.show_specific, "Show only:");
+                        ui.add(egui::TextEdit::singleline(&mut r.show_items).desired_width(180.0));
                         ui.checkbox(&mut r.hide_specific, "Hide:");
                         ui.add(egui::TextEdit::singleline(&mut r.hide_items).desired_width(180.0));
+                        ui.add_space(8.0);
+                        message_search_form(ui, &mut r.search);
                         ui.add_space(8.0);
                         ui.label(RichText::new("Filter by annotation").strong());
                         ui.checkbox(&mut r.only_commented, "Show only commented items");
@@ -2969,14 +2973,21 @@ pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool 
         let marks = app.target.issue_marks.1.clone();
         move |contents: &mut crate::site_map::SiteContents, stop: &crate::background_view::Stop| {
             let keeps = |row| !stop.is_set() && bambda.as_ref().is_none_or(|a| a.keeps(row));
-            contents.follow(&shared, &filter, &keeps);
+            contents.follow_until(&shared, &filter, &keeps, stop);
             contents.mark(&marks, &marks_key, &|origin| {
                 !scope_set || net::in_scope(&shared, origin)
             });
         }
     };
     let unread = app.target.site_cache.unread(&app.shared);
+    let searches = app.target.site_filter.rules.search.is_on();
+    // A few new items are searched as they come, whatever their size: made
+    // anew for each, a long history would never be ready.
+    let many_to_search = searches
+        && unread.is_some_and(|n| n > 50)
+        && app.target.site_cache.is_long_to_search(&app.shared);
     if !app.target.site_cache.is_current(&key)
+        || many_to_search
         || unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS)
     {
         // Made anew. For a long history on a worker thread, and the site
@@ -2993,7 +3004,16 @@ pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool 
             history.responses_rev(),
             items.responses_rev()
         );
-        let rows = history.len() + items.len();
+        let all = Default::default();
+        let long = searches
+            && (app.target.site_build.is_running()
+                || crate::message_search::is_long(history, &all)
+                || crate::message_search::is_long(items, &all));
+        let rows = (history.len() + items.len()).max(if long {
+            crate::background_view::FRAME_ROWS + 1
+        } else {
+            0
+        });
         let built = (app.target.site_build).get(ctx, "site-map", &build_key, rows, make);
         let loading = built.is_none();
         if let Some(contents) = built {
@@ -4791,6 +4811,21 @@ mod new_scan_tests {
     }
 }
 
+fn message_search_form(ui: &mut Ui, search: &mut webprobe_core::project::MessageSearch) {
+    ui.label(RichText::new("Filter by search term").strong());
+    ui.add(
+        egui::TextEdit::singleline(&mut search.term)
+            .hint_text("In requests and responses")
+            .desired_width(180.0),
+    );
+    ui.checkbox(&mut search.regex, "Regex");
+    ui.checkbox(&mut search.case_sensitive, "Case sensitive");
+    ui.checkbox(&mut search.negative, "Negative search");
+    if search.regex && crate::message_search::term(&search.term, true, false).is_none() {
+        ui.label(RichText::new("Invalid regex").color(theme::issue_colour("high")));
+    }
+}
+
 /// What the site map's filter hides, in the words of Burp's filter strip:
 /// "Showing all items", or the parts joined with "; ".
 pub(crate) fn site_filter_summary(r: &webprobe_core::project::SiteFilterRules) -> String {
@@ -4828,6 +4863,16 @@ pub(crate) fn site_filter_summary(r: &webprobe_core::project::SiteFilterRules) -
         parts.push(format!("hiding {} responses", join_and(&status)));
     }
     parts.extend(r.by_method.summary());
+    if r.search.is_on() {
+        parts.push(if r.search.negative {
+            "showing only items without the search term".into()
+        } else {
+            "showing only items with the search term".into()
+        });
+    }
+    if r.show_specific {
+        parts.push("showing only specific extensions".into());
+    }
     if r.hide_specific && !r.hide_items.trim().is_empty() {
         parts.push("hiding specific extensions".into());
     }
