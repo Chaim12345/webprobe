@@ -510,7 +510,7 @@ mod idle_conns_tests {
                 }
             }
         }
-        // Every field takes part: the struct has exactly these six, so a
+        // Every field takes part: the struct has exactly these seven, so a
         // field added later must be listed here (and is compared by the
         // derive).
         let UpstreamConfig {
@@ -520,6 +520,7 @@ mod idle_conns_tests {
             username: _,
             password: _,
             bypass: _,
+            login: _,
         } = route(true);
     }
 

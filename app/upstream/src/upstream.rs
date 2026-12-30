@@ -12,30 +12,9 @@ use webprobe_support::dns::{
 };
 use webprobe_support::util;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum UpstreamKind {
-    #[default]
-    None,
-    Http,
-    Socks5,
-}
-
-/// Equality and hash cover every field, as the `Debug` text does: the
-/// connection pools key on the configuration itself (#1695), so two
-/// configurations share a pool exactly when they would format the same.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct UpstreamConfig {
-    pub kind: UpstreamKind,
-    pub host: String,
-    pub port: String,
-    pub username: String,
-    pub password: String,
-    /// Hosts that are reached without the proxy (Burp's "Hosts to bypass
-    /// SOCKS proxying"), written as the destination of an [`UpstreamRule`].
-    /// Used for the global SOCKS proxy only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bypass: Vec<String>,
-}
+use crate::config::authority;
+pub use crate::config::{ProxyLogin, UpstreamConfig, UpstreamKind};
+use crate::proxy_login;
 
 /// One row of Burp's "Upstream proxy servers" table: traffic to hosts
 /// matching `destination` ([`host_matches`]) goes through
@@ -193,17 +172,6 @@ fn connect_socket(host: &str, port: u16, task: TaskOverrides) -> Result<TcpStrea
         .set_write_timeout(socket_timeout(read_timeout_ms_for(task)))
         .map_err(|e| UpstreamError::Connect(format!("set write timeout: {e}")))?;
     Ok(stream)
-}
-
-fn proxy_authorization(config: &UpstreamConfig) -> Option<String> {
-    if config.username.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "Basic {}",
-            util::b64_encode(format!("{}:{}", config.username, config.password).as_bytes())
-        ))
-    }
 }
 
 fn socks_negotiate(
@@ -389,56 +357,69 @@ pub fn connect_tls_target_for(
     if config.kind != UpstreamKind::Http {
         return Ok(stream);
     }
-    let authority = if host.starts_with('[') {
-        format!("{host}:{port}")
-    } else if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let reply = connect_exchange(
-        &mut stream,
-        &authority,
-        proxy_authorization(config).as_deref(),
-    )?;
-    if reply.opened() {
+    let authority = authority(host, port);
+    // Once without a login that nobody asked for, once with it, and once more
+    // when a Digest nonce had run out.
+    for last in [false, false, true] {
+        if proxy_login::is_ntlm(config) {
+            return ntlm_connect(stream, config, &authority)
+                .inspect_err(|_| proxy_login::forget(config));
+        }
+        let sent = proxy_login::value(config, "CONNECT", &authority);
+        let reply = connect_exchange(&mut stream, &authority, sent.as_deref())?;
+        if reply.opened() {
+            return Ok(stream);
+        }
+        let offers = reply.proxy_authenticate();
+        let again =
+            !last && reply.status == "407" && proxy_login::answer(config, &offers, sent.as_deref());
+        if !again {
+            return Err(UpstreamError::HttpConnect(format!(
+                "HTTP CONNECT rejected with status {}",
+                reply.status
+            )));
+        }
+        // The proxy may have closed the connection with its answer.
+        stream = connect_target_for(config, host, port, task)?;
+    }
+    Err(UpstreamError::HttpConnect("the proxy took no login".into()))
+}
+
+/// Open the tunnel with NTLM (common in corporate networks). It logs a
+/// connection in, so the whole handshake runs on this one: negotiate, the
+/// proxy's challenge, then the answer.
+fn ntlm_connect(
+    mut stream: TcpStream,
+    config: &UpstreamConfig,
+    authority: &str,
+) -> Result<TcpStream, UpstreamError> {
+    let ntlm = |e: crate::ntlm::NtlmError| UpstreamError::HttpConnect(e.to_string());
+    let negotiate = crate::ntlm::negotiate_header().map_err(ntlm)?;
+    let challenged = connect_exchange(&mut stream, authority, Some(&negotiate))?;
+    if challenged.opened() {
         return Ok(stream);
     }
-    // A proxy that wants NTLM (common in corporate networks) says so in its
-    // 407. NTLM authenticates a connection, so the whole handshake runs on
-    // a fresh one: negotiate, the proxy's challenge, then the answer.
-    if reply.status == "407" && !config.username.is_empty() && reply.offers_ntlm() {
-        let ntlm = |e: crate::ntlm::NtlmError| UpstreamError::HttpConnect(e.to_string());
-        let mut stream = connect_target_for(config, host, port, task)?;
-        let negotiate = crate::ntlm::negotiate_header().map_err(ntlm)?;
-        let challenged = connect_exchange(&mut stream, &authority, Some(&negotiate))?;
-        if challenged.opened() {
-            return Ok(stream);
-        }
-        let challenge = challenged
-            .proxy_authenticate()
-            .find_map(crate::ntlm::challenge_of)
-            .ok_or_else(|| {
-                UpstreamError::HttpConnect(format!(
-                    "the proxy offered NTLM but sent no challenge (status {})",
-                    challenged.status
-                ))
-            })?;
-        let answer =
-            crate::ntlm::authenticate_header(challenge, &config.username, &config.password)
-                .map_err(ntlm)?;
-        let done = connect_exchange(&mut stream, &authority, Some(&answer))?;
-        if done.opened() {
-            return Ok(stream);
-        }
-        return Err(UpstreamError::HttpConnect(format!(
-            "the proxy rejected the NTLM credentials (status {})",
-            done.status
-        )));
+    let offers = challenged.proxy_authenticate();
+    let challenge = offers
+        .iter()
+        .find_map(|value| crate::ntlm::challenge_of(value))
+        .ok_or_else(|| {
+            UpstreamError::HttpConnect(format!(
+                "the proxy sent no NTLM challenge (status {})",
+                challenged.status
+            ))
+        })?;
+    let version = config.login.ntlm_version();
+    let answer =
+        crate::ntlm::authenticate_header(challenge, &config.username, &config.password, version)
+            .map_err(ntlm)?;
+    let done = connect_exchange(&mut stream, authority, Some(&answer))?;
+    if done.opened() {
+        return Ok(stream);
     }
     Err(UpstreamError::HttpConnect(format!(
-        "HTTP CONNECT rejected with status {}",
-        reply.status
+        "the proxy rejected the NTLM credentials (status {})",
+        done.status
     )))
 }
 
@@ -454,15 +435,12 @@ impl ConnectReply {
         self.status.len() == 3 && self.status.starts_with('2')
     }
 
-    fn proxy_authenticate(&self) -> impl Iterator<Item = &str> {
+    fn proxy_authenticate(&self) -> Vec<String> {
         self.headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("proxy-authenticate"))
-            .map(|(_, value)| value.as_str())
-    }
-
-    fn offers_ntlm(&self) -> bool {
-        self.proxy_authenticate().any(crate::ntlm::offered)
+            .map(|(_, value)| value.clone())
+            .collect()
     }
 }
 
@@ -518,6 +496,37 @@ fn connect_exchange(
     Ok(reply)
 }
 
+/// Have an HTTP proxy say which login it wants, once, before the first plain
+/// request goes to it. It is asked for a page of its own, so that no target
+/// hears of it.
+pub fn settle_login(config: &UpstreamConfig) {
+    proxy_login::settle(config, || ask(config));
+}
+
+/// The `Proxy-Authenticate` values of the proxy's answer to a request without
+/// a login; none when it wants none. None: it did not answer.
+fn ask(config: &UpstreamConfig) -> Option<Vec<String>> {
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(10);
+    let (host, port) = (config.host.trim(), config.port.trim().parse().ok()?);
+    let mut stream = connect_socket(host, port, PROJECT).ok()?;
+    stream.set_read_timeout(Some(LONGEST)).ok()?;
+    let own = authority(host, port);
+    let request = format!("GET http://{own}/ HTTP/1.1\r\nHost: {own}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 64 * 1024 || stream.read(&mut byte).ok()? == 0 {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let parts = util::parse_http(&head);
+    let offers = parts.headers.into_iter().filter(|(name, _)| {
+        parts.status == "407" && name.eq_ignore_ascii_case("proxy-authenticate")
+    });
+    Some(offers.map(|(_, value)| value).collect())
+}
+
 /// HTTP proxies receive absolute-form URIs; direct and SOCKS connections use origin form.
 pub fn absolute_form_request(
     config: &UpstreamConfig,
@@ -533,28 +542,17 @@ pub fn absolute_form_request(
     let mut word = || words.next().map_or(&[][..], |at| &request[at]);
     let (method, path) = (word(), word());
     let path = if path.is_empty() { &b"/"[..] } else { path };
-    // An IPv6 literal is bracketed in a URI (RFC 3986): "http://::1:80/"
-    // is not one.
-    let host = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
+    let uri = [format!("http://{}", authority(host, port)).as_bytes(), path].concat();
     // Reuse the original header/body bytes rather than reconstructing each field.
     let line_end = raw
         .iter()
         .position(|b| *b == b'\n')
         .map(|i| i + 1)
         .unwrap_or(raw.len());
-    let mut out = [
-        method,
-        format!(" http://{host}:{port}").as_bytes(),
-        path,
-        b" HTTP/1.1\r\n",
-        &raw[line_end..],
-    ]
-    .concat();
-    if let Some(auth) = proxy_authorization(config) {
+    let mut out = [method, b" ", &uri, b" HTTP/1.1\r\n", &raw[line_end..]].concat();
+    settle_login(config);
+    let method = String::from_utf8_lossy(method);
+    if let Some(auth) = proxy_login::value(config, &method, &String::from_utf8_lossy(&uri)) {
         out = util::patch_header(&out, "Proxy-Authorization", &auth);
     }
     out
@@ -841,7 +839,7 @@ mod tests {
         );
         assert_eq!(
             server.join().unwrap(),
-            ["first basic=true", "negotiate=true", "accepted"]
+            ["first basic=false", "negotiate=true", "accepted"]
         );
 
         // A wrong password is reported as such.
@@ -890,6 +888,7 @@ mod tests {
             port: port.to_string(),
             username: "u".into(),
             password: "p".into(),
+            login: ProxyLogin::Basic,
             ..Default::default()
         };
         let mut stream = connect_tls_target(&config, "example.com", 443).unwrap();
@@ -1103,6 +1102,7 @@ mod tests {
             port: "3128".into(),
             username: "u".into(),
             password: "p".into(),
+            login: ProxyLogin::Basic,
             ..Default::default()
         };
         let out = absolute_form_request(

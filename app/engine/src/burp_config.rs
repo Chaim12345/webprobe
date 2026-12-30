@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use webprobe_analysis::rules::{MrRule, MrScope};
 use webprobe_support::sync::Mutex;
+use webprobe_upstream::upstream::ProxyLogin;
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(
@@ -3731,21 +3732,37 @@ pub fn config_password(raw: &str, what: &str, notes: &mut Vec<String>) -> String
     }
 }
 /// Burp's upstream `auth_type` names (burp.Zrrw).
-const UPSTREAM_AUTH_TYPES: [&str; 5] = ["none", "basic", "NTLM_V2", "NTLM_V1", "digest"];
+const UPSTREAM_AUTH_TYPES: [(&str, ProxyLogin); 4] = [
+    ("basic", ProxyLogin::Basic),
+    ("NTLM_V2", ProxyLogin::Ntlm),
+    ("NTLM_V1", ProxyLogin::NtlmV1),
+    ("digest", ProxyLogin::Digest),
+];
+/// Burp's name for a login. It has none for the one that the proxy asks for.
+fn upstream_auth_type(login: ProxyLogin) -> &'static str {
+    let mut all = UPSTREAM_AUTH_TYPES.iter();
+    all.find(|(_, own)| *own == login)
+        .map_or("basic", |(name, _)| name)
+}
 fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
     let c = &rule.config;
     let direct = c.kind != webprobe_upstream::upstream::UpstreamKind::Http;
     let auth = !direct && !c.username.is_empty();
+    // Burp has a field of its own for the domain of an NTLM login.
+    let (domain, username) = match c.login {
+        ProxyLogin::Ntlm | ProxyLogin::NtlmV1 => webprobe_upstream::ntlm::split_user(&c.username),
+        _ => (String::new(), c.username.clone()),
+    };
     json!({
         "enabled": rule.enabled,
         "destination_host": rule.destination,
         "description": "",
         "proxy_host": if direct { "" } else { c.host.as_str() },
         "proxy_port": if direct { 0 } else { c.port.trim().parse::<u16>().unwrap_or(0) },
-        "auth_type": if auth { "basic" } else { "none" },
-        "username": if auth { c.username.as_str() } else { "" },
+        "auth_type": if auth { upstream_auth_type(c.login) } else { "none" },
+        "username": if auth { username.as_str() } else { "" },
         "password": if auth { c.password.as_str() } else { "" },
-        "domain": "",
+        "domain": if auth { domain.as_str() } else { "" },
         "domain_hostname": ""
     })
 }
@@ -3830,10 +3847,8 @@ fn bypass_list(socks: &Value, notes: &mut Vec<String>) -> Vec<String> {
 
 /// Read Burp's `connections` (user or project options) into WebProbe's
 /// upstream rules and global setting. Servers keep Burp's order (the first
-/// enabled match wins in both). NTLM is used only where the proxy asks for
-/// it on a CONNECT and digest never, local DNS over SOCKS is not
-/// supported, and each is noted; absent sections leave the
-/// current setting.
+/// enabled match wins in both). Local DNS over SOCKS is not supported, which is
+/// noted; absent sections leave the current setting.
 pub fn apply_connections(
     connections: &Value,
     rules: &mut Vec<webprobe_upstream::upstream::UpstreamRule>,
@@ -3865,14 +3880,11 @@ pub fn apply_connections(
                 .get("auth_type")
                 .and_then(Value::as_str)
                 .unwrap_or("none");
-            if !UPSTREAM_AUTH_TYPES.contains(&auth) {
+            let known = UPSTREAM_AUTH_TYPES.iter().find(|(name, _)| *name == auth);
+            if known.is_none() && auth != "none" {
                 notes.push(format!(
-                    "upstream server for {dest}: unknown auth_type {auth:?}; no authentication used"
+                    "upstream server for {dest}: unknown auth_type {auth:?}; the password is sent as the proxy asks for it"
                 ));
-            } else if auth.starts_with("NTLM") {
-                notes.push(format!("upstream server for {dest}: the password is sent as basic, and {auth} is used, as NTLMv2, only when the proxy asks for it on an HTTPS connection"));
-            } else if auth == "digest" {
-                notes.push(format!("upstream server for {dest}: digest authentication is not supported; the password is sent as basic"));
             }
             let with_auth = auth != "none";
             let config = if host.trim().is_empty() {
@@ -3898,6 +3910,7 @@ pub fn apply_connections(
                     } else {
                         String::new()
                     },
+                    login: known.map_or(ProxyLogin::Ask, |(_, login)| *login),
                     ..Default::default()
                 }
             };
@@ -3922,6 +3935,7 @@ pub fn apply_connections(
                 username: s(sp, "username"),
                 password: config_password(&s(sp, "password"), "SOCKS proxy", notes),
                 bypass: bypass_list(sp, notes),
+                ..Default::default()
             };
             if sp.get("dns_over_socks").and_then(Value::as_bool) == Some(false) {
                 notes.push("socks_proxy.dns_over_socks false is not supported; hostnames are resolved by the proxy".to_string());
@@ -4992,10 +5006,9 @@ mod connections_tests {
         assert_eq!(g2.kind, UpstreamKind::None);
     }
 
-    /// #1862: the domain of an NTLM login is kept, and what is sent in place
-    /// of NTLM or digest is said.
+    /// #1862: the domain of an NTLM login is kept, and each server its login.
     #[test]
-    fn an_ntlm_or_digest_proxy_keeps_its_domain_and_says_what_is_sent() {
+    fn an_upstream_server_keeps_its_login_and_its_domain() {
         let server = |auth: &str, user: &str, domain: &str| {
             json!({"enabled": true, "destination_host": "*", "proxy_host": "p", "proxy_port": 8080,
                    "auth_type": auth, "username": user, "password": FIXTURE_PASSWORD, "domain": domain})
@@ -5005,38 +5018,42 @@ mod connections_tests {
                 (Vec::new(), UpstreamConfig::default(), Vec::new());
             let connections = json!({"upstream_proxy": {"servers": [sv]}});
             apply_connections(&connections, &mut rules, &mut global, &mut notes);
-            (rules[0].config.username.clone(), notes)
+            assert!(notes.is_empty(), "{notes:?}");
+            // It goes back to Burp as it came.
+            let out = export_connections(&rules, &global, &mut notes);
+            (
+                rules[0].config.clone(),
+                out["upstream_proxy"]["servers"][0].clone(),
+            )
         };
-        for auth in ["NTLM_V2", "NTLM_V1"] {
-            let (user, notes) = read(server(auth, "alice", "CORP"));
+        let login = |auth: &str, user: &str| read(server(auth, user, "CORP")).0;
+        for (auth, own) in [
+            ("NTLM_V2", ProxyLogin::Ntlm),
+            ("NTLM_V1", ProxyLogin::NtlmV1),
+        ] {
+            let (config, back) = read(server(auth, "alice", "CORP"));
+            assert_eq!(config.login, own);
             assert_eq!(
-                webprobe_upstream::ntlm::split_user(&user),
+                webprobe_upstream::ntlm::split_user(&config.username),
                 ("CORP".to_string(), "alice".to_string()),
                 "the login the proxy's NTLM answer is made from"
             );
-            assert_eq!(notes.len(), 1, "{notes:?}");
-            assert!(
-                notes[0].contains("HTTPS") && notes[0].contains("sent as basic"),
-                "{notes:?}"
-            );
+            for (key, value) in [
+                ("auth_type", auth),
+                ("username", "alice"),
+                ("domain", "CORP"),
+            ] {
+                assert_eq!(back[key], value, "{key}");
+            }
         }
         // A domain the username has already is not put there twice.
-        assert_eq!(
-            read(server("NTLM_V2", "CORP\\alice", "CORP")).0,
-            "CORP\\alice"
-        );
-        assert_eq!(
-            read(server("NTLM_V2", "alice@corp", "CORP")).0,
-            "alice@corp"
-        );
-        let (user, notes) = read(server("digest", "alice", "CORP"));
-        assert_eq!(user, "alice");
-        assert!(
-            notes[0].contains("not supported") && notes[0].contains("sent as basic"),
-            "{notes:?}"
-        );
-        let (user, notes) = read(server("basic", "alice", "CORP"));
-        assert_eq!((user.as_str(), notes.len()), ("alice", 0));
+        assert_eq!(login("NTLM_V2", "CORP\\alice").username, "CORP\\alice");
+        assert_eq!(login("NTLM_V2", "alice@corp").username, "alice@corp");
+        for (auth, own) in [("digest", ProxyLogin::Digest), ("basic", ProxyLogin::Basic)] {
+            let (config, back) = read(server(auth, "alice", "CORP"));
+            assert_eq!((config.username.as_str(), config.login), ("alice", own));
+            assert_eq!(back["auth_type"], auth);
+        }
     }
 
     #[test]

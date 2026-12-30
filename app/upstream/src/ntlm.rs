@@ -98,11 +98,12 @@ pub fn challenge_of(header_value: &str) -> Option<&str> {
 }
 
 /// The second header value, `NTLM <authenticate message>`, answering the
-/// proxy's base64 `challenge` with an NTLMv2 response.
+/// proxy's base64 `challenge`.
 pub fn authenticate_header(
     challenge: &str,
     username: &str,
     password: &str,
+    version: Version,
 ) -> Result<String, NtlmError> {
     let (domain, username) = split_user(username);
     let password = password.to_string();
@@ -112,6 +113,7 @@ pub fn authenticate_header(
             domain,
             username,
             password,
+            version,
             ..Login::default()
         },
     )
@@ -300,9 +302,13 @@ mod tests {
     #[test]
     fn the_answer_to_a_challenge_proves_the_password() {
         let challenge = testing::challenge_header();
-        let answer =
-            authenticate_header(challenge_of(&challenge).unwrap(), "CORP\\alice", "s3cret")
-                .unwrap();
+        let answer = authenticate_header(
+            challenge_of(&challenge).unwrap(),
+            "CORP\\alice",
+            "s3cret",
+            Version::V2,
+        )
+        .unwrap();
         assert!(testing::accepts(&answer, "CORP\\alice", "s3cret"));
         assert!(!testing::accepts(&answer, "CORP\\alice", "wrong"));
         assert!(!testing::accepts(&answer, "CORP\\bob", "s3cret"));
@@ -337,21 +343,21 @@ mod tests {
     #[test]
     fn a_bad_challenge_is_an_error_not_a_panic() {
         assert_eq!(
-            authenticate_header("***", "u", "p"),
+            authenticate_header("***", "u", "p", Version::V2),
             Err(NtlmError::ChallengeEncoding)
         );
         assert!(matches!(
-            authenticate_header("AAAA", "u", "p"),
+            authenticate_header("AAAA", "u", "p", Version::V2),
             Err(NtlmError::Challenge(_))
         ));
         // A negotiate message where a challenge is expected.
         let negotiate = negotiate_header().unwrap();
         assert_eq!(
-            authenticate_header(challenge_of(&negotiate).unwrap(), "u", "p"),
+            authenticate_header(challenge_of(&negotiate).unwrap(), "u", "p", Version::V2),
             Err(NtlmError::NotAChallenge)
         );
         bolero::check!().for_each(|bytes: &[u8]| {
-            let _ = authenticate_header(&STANDARD.encode(bytes), "u", "p");
+            let _ = authenticate_header(&STANDARD.encode(bytes), "u", "p", Version::V2);
         });
     }
 }

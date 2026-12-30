@@ -488,6 +488,12 @@ pub fn send_inner(
         return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
             .map_err(|e| e.to_string());
     }
+    // The proxy wants another login than it got, and the request is still here
+    // to be sent again.
+    let gone = (sink.as_ref()).is_some_and(|s| s.streamed() || s.sends_body());
+    if !gone && super::proxy_ntlm::answers(&config, &resp, &routed) {
+        return send_inner(shared, ctx, host, port, &req, sink);
+    }
     if keep_alive
         && reusable
         && response_headers_allow_reuse(&resp)

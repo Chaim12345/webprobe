@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use webprobe_support::digest_auth::Challenge;
+pub(super) use webprobe_support::digest_auth::challenge_at;
 use webprobe_upstream::ntlm::{self, Login, Version};
 
 use serde::{Deserialize, Serialize};
@@ -320,43 +321,6 @@ fn cnonce() -> String {
 fn digest_value(c: &Credential, challenge: &Challenge, nc: u32, request: &[u8]) -> Option<String> {
     let (method, target) = method_and_target(request)?;
     Some(challenge.authorization(&c.username, &c.password, &method, &target, nc, &cnonce()))
-}
-
-/// Where the challenge of `scheme` starts in a `WWW-Authenticate` value:
-/// at its start, or after a comma when one line carries several. Text
-/// inside a quoted string is not a challenge.
-pub(super) fn challenge_at(value: &str, scheme: &str) -> Option<usize> {
-    let lower = value.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let (mut quoted, mut escaped, mut boundary) = (false, false, true);
-    for (i, b) in bytes.iter().enumerate() {
-        if quoted {
-            match b {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => quoted = false,
-                _ => {}
-            }
-            continue;
-        }
-        match b {
-            b'"' => quoted = true,
-            b',' => boundary = true,
-            b if b.is_ascii_whitespace() => {}
-            _ => {
-                if boundary
-                    && lower[i..].starts_with(scheme)
-                    && bytes
-                        .get(i + scheme.len())
-                        .is_none_or(|c| c.is_ascii_whitespace() || *c == b',')
-                {
-                    return Some(i);
-                }
-                boundary = false;
-            }
-        }
-    }
-    None
 }
 
 /// A server is remembered per scheme as well as host and port: what was
