@@ -236,15 +236,63 @@ pub fn run(
     Ok(report)
 }
 
-/// A quick content pass on `origin`: the heads of the bundled lists, which
-/// are ordered by how common a name is, two levels deep, at most
-/// `max_requests` requests (0: no cap), until `stop`.
+/// What monitoring, API descriptions and frameworks serve at an address of
+/// their own, often to everybody. The common word lists have them far down or
+/// not at all.
+const OPEN_ENDPOINTS: &[&str] = &[
+    "metrics",
+    "prometheus",
+    "health",
+    "healthz",
+    "status",
+    "actuator",
+    "actuator/env",
+    "actuator/mappings",
+    "actuator/prometheus",
+    "manage/env",
+    "jolokia/list",
+    "debug/pprof/",
+    "debug/vars",
+    "server-status",
+    "server-info",
+    "nginx_status",
+    "swagger.json",
+    "openapi.json",
+    "v2/api-docs",
+    "v3/api-docs",
+    "api-docs",
+    "swagger-ui.html",
+    "graphql",
+    "graphiql",
+    ".env",
+    ".git/HEAD",
+    "phpinfo.php",
+    "elmah.axd",
+    "trace.axd",
+];
+
+/// A quick content pass on `origin`: [`OPEN_ENDPOINTS`], then the heads of the
+/// bundled lists, which are ordered by how common a name is, two levels deep,
+/// each at most `max_requests` requests (0: no cap), until `stop`.
 pub fn quick_discover(
     shared: std::sync::Arc<crate::net::Shared>,
     origin: &str,
     max_requests: usize,
     stop: &AtomicBool,
 ) -> Vec<crate::discovery::Found> {
+    let words = |list: &[&str]| list.iter().map(ToString::to_string).collect();
+    let open = crate::discovery::DiscoveryConfig {
+        mode: crate::discovery::DiscoverMode::FilesOnly,
+        recurse: false,
+        file_words: words(OPEN_ENDPOINTS),
+        extensions: Vec::new(),
+        test_variants: false,
+        max_requests,
+        ..Default::default()
+    };
+    let mut found = crate::discovery::run_to_end(shared.clone(), origin, open, stop, |_| {})
+        .map(|f| f.found)
+        .unwrap_or_default();
     let (mut files, mut dirs, _) = crate::discovery::default_words();
     files.truncate(QUICK_FILES);
     dirs.truncate(QUICK_DIRS);
@@ -256,9 +304,13 @@ pub fn quick_discover(
         max_requests,
         ..Default::default()
     };
-    crate::discovery::run_to_end(shared, origin, dc, stop, |_| {})
+    let more = crate::discovery::run_to_end(shared, origin, dc, stop, |_| {})
         .map(|f| f.found)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    found.extend(more);
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|f| seen.insert(f.path.trim_end_matches('/').to_string()));
+    found
 }
 
 /// [`run`] over the engine's upstream stack.
@@ -297,6 +349,39 @@ pub fn run_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quick_pass_asks_for_what_monitoring_serves() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let (status, body) = match line.split(' ').nth(1).unwrap_or_default() {
+                    "/metrics" => ("200 OK", "# HELP up Up.\n# TYPE up gauge\nup 1\n"),
+                    "/actuator/env" => ("200 OK", "{\"activeProfiles\":[]}"),
+                    "/admin/" => ("200 OK", "<html>the admin page</html>"),
+                    _ => ("404 Not Found", "no"),
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let stop = AtomicBool::new(false);
+        let origin = format!("http://127.0.0.1:{port}");
+        let found = quick_discover(crate::net::Shared::in_memory(), &origin, 300, &stop);
+        let mut paths: Vec<&str> = found.iter().map(|f| f.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["/actuator/env", "/admin/", "/metrics"]);
+    }
 
     fn site(url: &str) -> Option<Vec<u8>> {
         match url {
