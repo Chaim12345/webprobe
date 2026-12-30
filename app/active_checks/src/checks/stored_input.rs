@@ -482,9 +482,11 @@ const COPY_ROUNDS_BUDGET: usize = 500;
 
 /// The pages the audit left out as copies of others: ten empty topics are one
 /// page until somebody writes in the seventh. They are asked for after each
-/// token that is put back, since the next one may take its place, or once after
-/// all of them where that would be too many requests. They stay out of the
-/// rounds of the audited pages, which would get coarser with more of them.
+/// token that is put back, since the next one may take its place. They stay out
+/// of the rounds of the audited pages, which would get coarser with more of
+/// them. Where a request after each token would be too many, they are asked for
+/// once after all of them: by [`sweep_audited`] when it does the same for the
+/// audited pages, so that the tokens are put back once for both, and else here.
 fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
     let run = shared.scan.run();
     let injections = run.stored.injections();
@@ -495,7 +497,7 @@ fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
     if copies.is_empty() {
         return;
     }
-    let each = injections.len().saturating_mul(copies.len()) <= COPY_ROUNDS_BUDGET;
+    let each = after_each_token(injections.len(), copies.len());
     for (item, request) in &injections {
         if run.stop.load(Ordering::SeqCst) {
             return;
@@ -511,6 +513,11 @@ fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
     if !each {
         look_at(shared, collect_gen, copies);
     }
+}
+
+/// Whether the copies can be asked for after each token that is put back.
+fn after_each_token(tokens: usize, copies: usize) -> bool {
+    tokens.saturating_mul(copies) <= COPY_ROUNDS_BUDGET
 }
 
 fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
@@ -583,7 +590,12 @@ fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
         }
     } else {
         replant(None);
-        sweep_once(shared, collect_gen);
+        let stored = &shared.scan.run().stored;
+        let mut pages: Vec<_> = stored.items().into_iter().enumerate().collect();
+        if !after_each_token(injections.len(), stored.copies_waiting()) {
+            pages.extend(stored.take_copies());
+        }
+        look_at(shared, collect_gen, pages);
     }
     influence_sweep(shared);
 }
