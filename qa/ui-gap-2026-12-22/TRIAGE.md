@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 376 |
-| missing | 1 |
+| present | 377 |
+| missing | 0 |
 | not planned | 49 |
 | not a control | 15 |
 
@@ -77,6 +77,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Kind | Burp shows | Where in Burp | Note |
 |---|---|---|---|---|
+| present | context menu item | Engagement tools > Simulate manual testing | Target > Site map [menu on tree] | same menu; docs/parity/SIMULATE-MANUAL-TESTING.md (#2149) |
 | present | button | Expand all | Target > Site map > Contents | the Inspector's title row |
 | present | button | Collapse all | Target > Site map > Contents | the Inspector's title row |
 | present | button | Expand | Target > Site map > Contents | a click on the section |
@@ -101,7 +102,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Prefix | Target > Scope | the walk did not open it; the text is in the code of the interface |
 | present | column | Include subdomains | Target > Scope | a check box on each scope prefix |
 | present | button | Open in browser | Target > Issues | the walk did not open it; the text is in the code of the interface |
-| missing | context menu item | Engagement tools > Simulate manual testing | Target > Site map [menu on tree] | UG-19; waits for the decision in #1710 |
 | not a control | label | Site map filter | Target > Site map | the name of the filter bar, which reads "Filter: ..." |
 | not a control | context menu item | Highlight > 127.0.0.1 | Target > Site map > Contents [menu on table [Host, Method, URL, Params...]] | the menu's last entry is named after the host in the table |
 

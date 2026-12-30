@@ -10,7 +10,7 @@ present | Dashboard | Resource | the step is called "Resource pool"
 present | Dashboard | Go to custom scan checks | Extensions > Custom scan checks
 not planned | Dashboard | Check runs | every check of a loaded extension runs, as often as it was registered for; "Loaded" in Extensions turns them off
 not a control | Target | Site map filter | the name of the filter bar, which reads "Filter: ..."
-missing | Target | Engagement tools > Simulate manual testing | UG-19; waits for the decision in #1710
+present | Target | Engagement tools > Simulate manual testing | same menu; docs/parity/SIMULATE-MANUAL-TESTING.md (#2149)
 present | Intruder | Fuzzing - email splitting at\.\.\. | "Fuzzing - email splitting attacks", cut short in Burp's list
 present | Intruder | Convert selection > .* | same submenu of the message editor
 not planned | Collaborator | Don't show this again | the introduction has no such notice
