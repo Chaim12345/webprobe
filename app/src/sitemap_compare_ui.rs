@@ -13,7 +13,7 @@ use webprobe_core::sync::Mutex;
 use eframe::egui::{self, RichText};
 use webprobe_core::net::HistEntry;
 use webprobe_core::sitemap_compare::{
-    self as smc, MatchOptions, ParamMatch, ResponseOptions, Row, Status,
+    self as smc, MatchOptions, ParamMatch, Rerequest, ResponseOptions, Row, Status,
 };
 
 use crate::background_view::{Build, Stop};
@@ -69,6 +69,8 @@ pub struct CompareUi {
     m_body_names: bool,
     m_body_ignore: String,
     m_headers: bool,
+    m_ignore_headers: String,
+    rerequest: Rerequest,
     r_headers: bool,
     r_ignore_headers: String,
     r_forms: bool,
@@ -115,6 +117,8 @@ impl Default for CompareUi {
             m_body_names: true,
             m_body_ignore: String::new(),
             m_headers: m.headers,
+            m_ignore_headers: m.ignore_headers.join(", "),
+            rerequest: Rerequest::default(),
             r_headers: r.headers,
             r_ignore_headers: r.ignore_headers.join(", "),
             r_forms: r.form_values,
@@ -181,6 +185,7 @@ impl CompareUi {
                 ignore: list(&self.m_body_ignore),
             }),
             headers: self.m_headers,
+            ignore_headers: list(&self.m_ignore_headers),
         }
     }
 
@@ -213,7 +218,7 @@ impl CompareUi {
             app_shared.clone(),
         );
         let (m, r) = (self.match_options(), self.response_options());
-        let (src, path) = (self.src, self.path.clone());
+        let (src, path, how) = (self.src, self.path.clone(), self.rerequest);
         let (items, origin, branch) = (self.items, self.origin.clone(), self.branch.clone());
         // The site map as it is now, whatever comes in during the run.
         let current = crate::site_index::site_entries(app_shared, |_| true);
@@ -229,10 +234,13 @@ impl CompareUi {
                 Ok(Some(restrict(&shared, items, &origin, &branch, map)))
             };
             let outcome = match (side(0), side(1)) {
-                (Ok(Some(left)), Ok(right)) => {
+                (Ok(Some(mut left)), Ok(right)) => {
                     let right = right.unwrap_or_else(|| {
                         total.store(left.len(), Ordering::SeqCst);
-                        smc::rerequest(&shared, &left, &stop, &done)
+                        let fresh = smc::rerequest(&shared, &left, how, &stop, &done);
+                        // What was not asked for before Stop is not missing.
+                        left.truncate(fresh.len());
+                        fresh
                     });
                     Ok(smc::compare(&left, &right, &m, &r))
                 }
@@ -318,6 +326,7 @@ fn status_colour(s: &Status) -> egui::Color32 {
         Status::Deleted => c(0xEE95A1),
         Status::Added => c(0x9BCF88),
         Status::Modified { .. } => c(0x9FBBD4),
+        Status::NoResponse => c(0xF2C879),
         Status::Unmodified | Status::NotCompared => egui::Color32::TRANSPARENT,
     }
 }
@@ -356,8 +365,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
     let mut open = true;
     let title = match (&st.results, st.step) {
         (Some(rows), 3) => {
-            let (d, a, m, u) = smc::summary(rows);
-            format!("Site map comparison: {d} deleted, {a} added, {m} modified, {u} unmodified")
+            format!("Site map comparison: {}", smc::summary(rows))
         }
         (_, 3) => "Site map comparison".to_string(),
         _ => format!("Compare site maps - step {} of 3", st.step + 1),
@@ -377,6 +385,20 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                 ui.add_space(6.0);
                 let (s2, p2) = (&mut st.src[1], &mut st.path[1]);
                 source_picker(ui, "sitemap_compare_project_2", "Site map 2", s2, p2, true);
+                ui.add_enabled_ui(st.src[1] == Source::Rerequest, |ui| {
+                    ui.indent("again", |ui| {
+                        ui.horizontal(|ui| {
+                            let how = &mut st.rerequest;
+                            ui.label("Requests at once:");
+                            ui.add(egui::DragValue::new(&mut how.threads).range(1..=50));
+                            ui.label("Retries without an answer:");
+                            ui.add(egui::DragValue::new(&mut how.retries).range(0..=20));
+                            ui.label("Pause before a retry:");
+                            let pause = egui::DragValue::new(&mut how.pause_ms);
+                            ui.add(pause.range(0..=600_000).suffix(" ms"));
+                        });
+                    });
+                });
                 ui.add_space(6.0);
                 ui.label(RichText::new("Items").strong().size(13.0).color(theme::accent()));
                 ui.radio_value(&mut st.items, Items::All, "All site map items");
@@ -415,6 +437,12 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                     });
                 });
                 ui.checkbox(&mut st.m_headers, "Request headers");
+                ui.add_enabled_ui(st.m_headers, |ui| {
+                    ui.indent("mh", |ui| {
+                        ui.label("Ignore these headers:");
+                        ui.add(egui::TextEdit::multiline(&mut st.m_ignore_headers).desired_rows(2).desired_width(500.0));
+                    });
+                });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Back").clicked() {
@@ -443,7 +471,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                     });
                 });
                 ui.checkbox(&mut st.r_whitespace, "Ignore whitespace-only variations");
-                ui.checkbox(&mut st.r_text_only, "Only compare text responses");
+                ui.checkbox(&mut st.r_text_only, "Only compare the content of text responses");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Back").clicked() {
