@@ -2505,6 +2505,7 @@ fn apply_display_filters(app: &mut App, json: &serde_json::Value, notes: &mut Ve
         app.org.by_method.apply_burp_options(f);
         note_other_than_methods("organiser", f, notes);
     }
+    crate::script_filters::choose(app, json, notes);
 }
 
 /// Say that of the Logger's and the Organizer's display filter only the
@@ -2512,7 +2513,7 @@ fn apply_display_filters(app: &mut App, json: &serde_json::Value, notes: &mut Ve
 fn note_other_than_methods(section: &str, filter: &serde_json::Value, notes: &mut Vec<String>) {
     if filter
         .as_object()
-        .is_some_and(|f| f.keys().any(|k| k != "by_method"))
+        .is_some_and(|f| f.keys().any(|k| k != "by_method" && k != "filter_mode"))
     {
         notes.push(format!(
             "{section}.display_filter: only by_method is supported; the rest is ignored"

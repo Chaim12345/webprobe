@@ -77,6 +77,28 @@ impl Choice {
             function: script.function,
         }
     }
+
+    /// A view filter for `table` from an options file. It is not in the
+    /// library.
+    pub fn of_options(table: Table, id: &str, name: &str, source: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            source: if table == Table::SiteMap {
+                webprobe_core::bambda::site_map_filter_source(source)
+            } else {
+                source.to_string()
+            },
+            function: Function::ViewFilter,
+        }
+    }
+
+    /// Whether this is the text of a script in the library. A file can give
+    /// another text the id of one.
+    fn is_saved(&self, scripts: &[Script]) -> bool {
+        let same = |s: &Script| s.id == self.id && Self::of(s).source == self.source;
+        scripts.iter().any(same)
+    }
 }
 
 /// One successful run.
@@ -335,6 +357,15 @@ pub struct Tables {
 }
 
 impl Tables {
+    pub fn of(&mut self, table: Table) -> &mut TableApply {
+        match table {
+            Table::History => &mut self.history,
+            Table::Logger => &mut self.logger,
+            Table::Websocket => &mut self.websocket,
+            Table::SiteMap => &mut self.site_map,
+        }
+    }
+
     /// Forget every applied filter and column. Their verdicts are keyed by
     /// row id, and a project switch gives those ids to other rows: a filter
     /// from the old project would hide rows of the new one.
@@ -389,6 +420,19 @@ pub fn bar(
                 Function::CustomColumn,
                 "Column: none",
             );
+        }
+        // Apply runs it, so it can be read first.
+        if let Some(choice) = &apply.filter.choice
+            && !choice.is_saved(scripts)
+        {
+            ui.menu_button("Show script", |ui| {
+                egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                    let mut text = choice.source.as_str();
+                    ui.add(egui::TextEdit::multiline(&mut text).code_editor());
+                });
+            })
+            .response
+            .on_hover_text("This filter came with an options file. Read it before you press Apply, which runs it.");
         }
         let chosen = apply.filter.choice.is_some() || apply.column.choice.is_some();
         let busy = apply.filter.busy() || apply.column.busy();
@@ -590,6 +634,23 @@ mod tests {
             outcome.verdicts.push((id, verdict));
         }
         applied(Kind::Filter, Stamp { rows, last_id: 0 }, outcome)
+    }
+
+    /// A script from an options file can have the id of one in the library.
+    #[test]
+    fn a_script_of_a_file_is_known_by_its_text() {
+        let saved = Script {
+            id: "one".into(),
+            name: "Mine".into(),
+            function: Function::ViewFilter,
+            location: webprobe_core::bambda_library::Location::ProxyHttpHistory,
+            source: "return true;".into(),
+        };
+        let library = [saved];
+        let of = |source| Choice::of_options(Table::History, "one", "Mine", source);
+        assert!(of("return true;").is_saved(&library));
+        assert!(!of("return readFile();").is_saved(&library));
+        assert!(Choice::of(&library[0]).is_saved(&library) && !of("return true;").is_saved(&[]));
     }
 
     #[test]

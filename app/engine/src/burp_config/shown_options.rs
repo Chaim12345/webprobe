@@ -85,6 +85,10 @@ pub fn import_display_filters(json: &Value, shared: &Shared, notes: &mut Vec<Str
     if found == json!({}) {
         return false;
     }
+    // The text of the filters that are scripts.
+    if let Some(scripts) = at(json, "/bambda") {
+        merge(&mut found, &json!({ "bambda": scripts }));
+    }
     let slot = display_filters(shared);
     if slot.current.lock().is_none() {
         notes.push("display filters are the desktop app's; ignored".to_string());
