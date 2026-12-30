@@ -5950,8 +5950,7 @@ fn a_home_page_fallback_or_a_decoded_echo_is_no_backup_file() {
     crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, _raw| {
-        let home =
-            "<html><head><title>shop</title></head><body><app-root></app-root></body></html>";
+        let home = "<html><head><title>shop</title><link href=\"/css?a=1&amp;b=2\"></head><body><app-root></app-root></body></html>";
         let (status, ctype, body) = if path == "/" || path.starts_with("/ftp/quarantine") {
             ("200 OK", "text/html", home.to_string())
         } else if let Some(id) = path.strip_prefix("/rest/track-order/") {

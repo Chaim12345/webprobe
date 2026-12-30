@@ -3476,6 +3476,17 @@ mod tests {
     }
 
     #[test]
+    fn a_film_is_no_source_code() {
+        let body = "\0\0\0 ftypisom\0<?php echo $secret; ?>\u{1}\u{2}\0";
+        let found = |ct: &str| {
+            let head = format!("Content-Type: {ct}\r\n");
+            only(&ex("/film", true, &head, body), pack::CH_SOURCE_CODE).len()
+        };
+        assert_eq!(found("video/mp4"), 0);
+        assert_eq!(found("application/octet-stream"), 1);
+    }
+
+    #[test]
     fn source_code_disclosure() {
         let v = only(
             &ex(
