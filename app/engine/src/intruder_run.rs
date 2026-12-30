@@ -30,16 +30,20 @@ use webprobe_support::util::find_sub;
 
 use crate::net;
 use crate::redirect_follow::{self, FollowMode};
+use crate::shared_pool::SharedPool;
 use webprobe_intruder::byte_text;
 use webprobe_intruder::intruder::Matrix;
 use webprobe_intruder::intruder::{self, Attack, AttackType, RecursiveWalk, SetSpec, Template};
 
 // ---------- settings ----------
 
-/// Burp's resource pool (one per attack in WebProbe).
+/// Burp's resource pool: a pool of the project by its `name`, shared with the
+/// scans and attacks in it, or else the attack's own, which the rest sets.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PoolConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub max_concurrent: usize,
     pub delay_enabled: bool,
     pub delay_ms: u64,
@@ -53,6 +57,7 @@ pub struct PoolConfig {
 impl Default for PoolConfig {
     fn default() -> Self {
         Self {
+            name: None,
             max_concurrent: 10,
             delay_enabled: false,
             delay_ms: 0,
@@ -1785,19 +1790,26 @@ pub(crate) fn start_with_processor_within(
     let source = Arc::new(source);
     // Throttle: the next permitted request start time and the request count.
     let gate: Arc<Gate> = Arc::new(Mutex::new((Instant::now(), 0u64, rand_seed())));
+    let places = match state.settings.pool.name.as_deref() {
+        Some(name) => SharedPool::new(&shared, name).map(|pool| Places::Shared(Arc::new(pool))),
+        None => None,
+    };
+    if let (Some(name), None) = (&state.settings.pool.name, &places) {
+        shared.log(&format!(
+            "Intruder attack: the project has no resource pool {name:?}; the attack uses its own"
+        ));
+    }
     // Async Phase 1 (issue #42): one dispatcher future on the engine
     // runtime pulls attacks and spawns each probe as a runtime task; the
     // probe pool's semaphore is the resource pool (`workers` slots).
-    let pool = webprobe_rt::rt::probe_pool(workers);
+    let places = places.unwrap_or_else(|| Places::Own(webprobe_rt::rt::probe_pool(workers), gate));
     let dispatcher = {
-        let (shared, state, source, gate) =
-            (shared.clone(), state.clone(), source.clone(), gate.clone());
+        let (shared, state, source) = (shared.clone(), state.clone(), source.clone());
         webprobe_rt::rt::engine().spawn(async move {
             Dispatch {
                 shared: &shared,
                 state: &state,
-                gate: &gate,
-                pool: &pool,
+                places: &places,
                 tx: &row_tx,
             }
             .run(&source)
@@ -2037,7 +2049,7 @@ async fn wait_for_capacity<T: Send + 'static>(
     limit: usize,
     stop: &AtomicBool,
 ) {
-    while probes.len() >= limit * 2 && !stop.load(Ordering::SeqCst) {
+    while probes.len() >= limit && !stop.load(Ordering::SeqCst) {
         tokio::select! {
             _ = probes.join_next() => {},
             _ = tokio::time::sleep(Duration::from_millis(25)) => {},
@@ -2111,6 +2123,61 @@ async fn held_to_start(state: &RunState, gate: &Gate) -> bool {
     }
 }
 
+/// Where the requests of an attack get their place and their start time.
+#[derive(Clone)]
+enum Places {
+    Own(webprobe_rt::rt::ProbePool, Arc<Gate>),
+    Shared(Arc<SharedPool>),
+}
+
+/// The place of one request, given back on drop.
+#[expect(dead_code, reason = "held for what their drop does")]
+enum Place {
+    Own(tokio::sync::OwnedSemaphorePermit),
+    Shared(crate::resource_pool::ScanPermit),
+}
+
+impl Places {
+    /// A place in the pool, once the request may start; None when Stop ended
+    /// the wait.
+    async fn place(&self, state: &Arc<RunState>) -> Option<Place> {
+        let pool = match self {
+            Self::Own(pool, gate) => {
+                let permit = pool.acquire().await;
+                return (!held_to_start(state, gate).await).then_some(Place::Own(permit));
+            }
+            Self::Shared(pool) => pool,
+        };
+        while !paused_out(state).await {
+            let _first = pool.line.lock().await;
+            let (pool, state) = (Arc::clone(pool), Arc::clone(state));
+            // The other users of the pool do not wait for a paused attack.
+            let gave_up =
+                move || state.stop.load(Ordering::SeqCst) || state.paused.load(Ordering::SeqCst);
+            let place = tokio::task::spawn_blocking(move || pool.place(gave_up));
+            if let Some(permit) = place.await.ok()? {
+                return Some(Place::Shared(permit));
+            }
+        }
+        None
+    }
+
+    /// Tasks that may be queued at once.
+    fn queue(&self) -> usize {
+        match self {
+            // Backpressure: twice the pool size.
+            Self::Own(pool, _) => pool.limit() * 2,
+            Self::Shared(pool) => pool.queue(),
+        }
+    }
+
+    fn answered(&self, row: &ResultRow) {
+        if let (Self::Shared(pool), Some(response)) = (self, row.response.as_deref()) {
+            pool.answered(response);
+        }
+    }
+}
+
 /// The attack dispatcher (issue #42): one future on the engine runtime
 /// pulls attacks from the source and submits each probe as a runtime task
 /// bounded by the probe pool's `tokio::sync::Semaphore` — the semaphore
@@ -2118,8 +2185,7 @@ async fn held_to_start(state: &RunState, gate: &Gate) -> bool {
 struct Dispatch<'a> {
     shared: &'a Arc<net::Shared>,
     state: &'a Arc<RunState>,
-    gate: &'a Arc<Gate>,
-    pool: &'a webprobe_rt::rt::ProbePool,
+    places: &'a Places,
     tx: &'a tokio::sync::mpsc::UnboundedSender<Arc<ResultRow>>,
 }
 
@@ -2157,22 +2223,23 @@ impl Dispatch<'_> {
         }
         // The baseline's permit is released before payload probes start;
         // holding it across the match would starve a size-1 pool.
-        let permit = self.pool.acquire().await;
-        if held_to_start(self.state, self.gate).await {
+        let Some(permit) = self.places.place(self.state).await else {
             return;
-        }
+        };
         let positions = self.state.template.positions();
         let baseline = Attack {
             request: self.state.template.render(&vec![None; positions]),
             payloads: vec![None; positions],
         };
         let (shared, state, tx) = (self.shared.clone(), self.state.clone(), self.tx.clone());
+        let places = self.places.clone();
         let mut handle = tokio::task::spawn_blocking(move || {
             let _tool = net::tool_scope("Intruder");
             // The guard keeps the run claimed while the baseline's blocking
             // I/O is in flight, even after Stop detaches the async wait.
             let _outstanding = BlockingProbe::new(state.clone());
             let row = execute_probe(&shared, &state, 0, baseline);
+            places.answered(&row);
             state.auto_pause_on(&shared, &row);
             // Deliver inside the closure: aborting the wait never loses an
             // in-flight baseline's result (issue #42 contract).
@@ -2223,8 +2290,7 @@ impl Dispatch<'_> {
             if paused_out(self.state).await {
                 break;
             }
-            // Backpressure: bound queued probe tasks at twice the pool size.
-            wait_for_capacity(&mut probes, self.pool.limit(), &self.state.stop).await;
+            wait_for_capacity(&mut probes, self.places.queue(), &self.state.stop).await;
             if self.state.stop.load(Ordering::SeqCst) {
                 break;
             }
@@ -2232,20 +2298,18 @@ impl Dispatch<'_> {
             let Some(attack) = attacks.attack(i) else {
                 break;
             };
-            let (shared, state, tx, pool, gate) = (
+            let (shared, state, tx, places) = (
                 self.shared.clone(),
                 self.state.clone(),
                 self.tx.clone(),
-                self.pool.clone(),
-                self.gate.clone(),
+                self.places.clone(),
             );
             probes.spawn(async move {
                 // The abort point: a probe still waiting on the pool is
                 // cancelled before any side effect.
-                let permit = pool.acquire().await;
-                if held_to_start(&state, &gate).await {
+                let Some(permit) = places.place(&state).await else {
                     return;
-                }
+                };
                 let outstanding = BlockingProbe::new(state.clone());
                 tokio::task::spawn_blocking(move || {
                     let (_permit, _outstanding) = (permit, outstanding);
@@ -2254,6 +2318,7 @@ impl Dispatch<'_> {
                     }
                     let _tool = net::tool_scope("Intruder");
                     let row = execute_probe(&shared, &state, i + 1, attack);
+                    places.answered(&row);
                     state.auto_pause_on(&shared, &row);
                     // The closure delivers the row itself: aborting the
                     // probe task never loses an in-flight request's result.
@@ -2375,10 +2440,9 @@ impl Dispatch<'_> {
             let number = made.fetch_add(1, Ordering::SeqCst) + 1;
             // The processor call can take seconds: a Pause or Stop pressed
             // meanwhile holds this request too, not only the next one.
-            let _permit = self.pool.acquire().await;
-            if held_to_start(self.state, self.gate).await {
+            let Some(_permit) = self.places.place(self.state).await else {
                 return;
-            }
+            };
             let (shared, state, state_done) =
                 (self.shared.clone(), self.state.clone(), self.state.clone());
             let row = tokio::task::spawn_blocking(move || {
@@ -2393,6 +2457,7 @@ impl Dispatch<'_> {
                 );
                 return;
             };
+            self.places.answered(&row);
             self.state.auto_pause_on(self.shared, &row);
             let extracts = if row.extracts.is_empty() && row.response.is_some() {
                 self.state.grep.extract_all(
@@ -3087,6 +3152,79 @@ mod tests {
         let gaps: Vec<Duration> = arrived.windows(2).map(|w| w[1] - w[0]).collect();
         // Half the delay leaves room for a busy machine.
         assert!(gaps.iter().all(|g| *g >= DELAY / 2), "{gaps:?}");
+    }
+
+    /// Two attacks in one pool of the project send one request at a time
+    /// between them, and pausing one leaves the place to the other.
+    #[test]
+    fn attacks_in_a_named_pool_share_its_limit() {
+        use std::io::{Read, Write};
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = origin.local_addr().unwrap().port();
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (n, m) = (now.clone(), most.clone());
+        std::thread::spawn(move || {
+            for conn in origin.incoming() {
+                let Ok(mut s) = conn else { break };
+                let (n, m) = (n.clone(), m.clone());
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                    let got = s.read(&mut [0u8; 2048]).unwrap_or(0);
+                    if got == 0 {
+                        return;
+                    }
+                    m.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(15));
+                    n.fetch_sub(1, Ordering::SeqCst);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                });
+            }
+        });
+        let shared = net::Shared::in_memory();
+        crate::resource_pool::create_pool(
+            &shared,
+            crate::resource_pool::NewPool {
+                name: "One".into(),
+                limit: 1,
+                options: Default::default(),
+            },
+        );
+        let attack = || {
+            let template = format!("GET /?n=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+            let parsed = Template::parse(&template).unwrap();
+            let items: Vec<String> = (0..12).map(|i| i.to_string()).collect();
+            let list = [intruder::PayloadSource::SimpleList { items }];
+            let specs = intruder::resolve_specs(&parsed, AttackType::Sniper, &list).unwrap();
+            let mut settings = AttackSettings::default();
+            settings.pool.name = Some("One".into());
+            let target = ("127.0.0.1".into(), port, false);
+            start(
+                shared.clone(),
+                &template,
+                AttackType::Sniper,
+                specs,
+                target,
+                settings,
+            )
+            .unwrap()
+        };
+        let (paused, other) = (attack(), attack());
+        paused.paused.store(true, Ordering::SeqCst);
+        let ends = |run: &RunState| {
+            let until = Instant::now() + Duration::from_secs(30);
+            while run.is_running() {
+                assert!(Instant::now() < until, "the attack ends");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        ends(&other);
+        assert!(paused.is_running() && other.progress() == (13, Some(13)));
+        paused.paused.store(false, Ordering::SeqCst);
+        ends(&paused);
+        assert_eq!(paused.progress(), (13, Some(13)));
+        assert_eq!(most.load(Ordering::SeqCst), 1, "one request at a time");
     }
 
     #[test]
