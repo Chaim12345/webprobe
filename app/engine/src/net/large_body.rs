@@ -342,7 +342,7 @@ pub(super) fn serve<S: ProxyIo>(
     let head = std::mem::take(&mut upload.head);
     let state = ReqState::default();
     let received = engine::Received::to(origin.target(&util::parse_http(&head)));
-    let closes = engine::deliver(
+    let closes = super::proxy_exchange::deliver(
         shared,
         client,
         head,

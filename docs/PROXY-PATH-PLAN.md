@@ -120,16 +120,19 @@ impl Exchange<'_> {
 
 ```rust
 impl Exchange<'_> {
-    /// Cookie jar, session rules, match and replace, signing.
-    fn prepare(&self, request: &[u8], ruled: bool) -> Result<Vec<u8>, Refused>;
+    /// Cookie jar, session rules, match and replace, signing. The flag:
+    /// match and replace applies to the response.
+    fn prepare(&self, request: &[u8], ruled: bool) -> Result<(Vec<u8>, bool), Stopped>;
     /// The "to be sent" proxy handlers, and where the request goes after them.
-    fn route<S: ProxyIo>(&mut self, stream: &S, request: &mut Vec<u8>) -> Result<Route, Refused>;
+    fn route<S: ProxyIo>(&mut self, stream: &S, request: &mut Vec<u8>, dropped: bool) -> Result<Route, Refused>;
+    /// The HTTP handlers.
+    fn http_handlers(&mut self, service: &HttpService, request: &mut Vec<u8>) -> Result<(), Refused>;
 }
 struct Route { host: String, port: u16, secure: bool, service: HttpService, moved: bool }
 ```
 
-- [ ] **Step 1:** Move the code. A request an extension dropped on arrival skips `prepare` and the handlers, and is refused in `route`.
-- [ ] **Step 2:** Run the network and extension tests in Actions. No test is edited.
+- [x] **Step 1:** Move the code. A request an extension dropped on arrival skips `prepare` and the handlers, and is refused in `route`.
+- [x] **Step 2:** Run the network and extension tests in Actions. No test is edited.
 
 ### Task 5: The response's steps
 
@@ -140,25 +143,25 @@ struct Route { host: String, port: u16, secure: bool, service: HttpService, move
 struct Answer {
     /// As the server sent it, unpacked and after the HTTP handlers.
     upstream: Vec<u8>,
-    /// What the client gets. None while it is the same.
-    changed: Option<Vec<u8>>,
+    /// What the client gets.
+    response: Vec<u8>,
     /// The bytes as received and what is missing, when it is incomplete.
     incomplete: Option<(Vec<u8>, String)>,
 }
 ```
 
-- [ ] **Step 1:** Add `an_unchanged_response_is_held_once`: with no rule on, a 20 MB response raises the peak by less than two times its size. Today it is copied for the rules even when there are none. Measure first; if the peak is lower than expected, drop this step and keep the copies as they are.
-- [ ] **Step 2:** `fn edit(&mut self, answer: &mut Answer, ...)` has unpacking to version edits; `fn give(...)` has the proxy handlers, interception, the client and the row.
-- [ ] **Step 3:** The streamed response becomes `fn give_streamed(...)`.
+- [x] **Step 1:** `fn edit(&mut self, response, sent) -> Answer` has unpacking to version edits; `fn give(...)` has the proxy handlers, interception, the client and the row.
+- [x] **Step 2:** The streamed response becomes `fn give_streamed(...)`.
 
 ### Task 6: Its own file, and a count that keeps it
 
-- [ ] **Step 1:** Move `deliver`, `Exchange` and the steps to `proxy_exchange.rs`. `deliver` has fewer than 120 lines.
-- [ ] **Step 2:** Add the count `long_functions` to `scripts/arch-gate.py`, with a fixture in `scripts/test-arch-gate.py`: functions of more than 300 lines outside tests.
+- [x] **Step 1:** Move `deliver`, `Exchange` and the steps to `proxy_exchange.rs`. `deliver` has about 130 lines.
+- [x] **Step 2:** Add the count `long_functions` to `scripts/arch-gate.py`, with a fixture in `scripts/test-arch-gate.py`: functions of more than 300 lines outside tests. There are 47, most of them views.
 
 ---
 
 ## After this plan
 
 1. A row that is there from the start (#2398).
-2. A macro step's target, item 3 of `docs/SEND-PATH-PLAN.md`.
+2. **One copy of a response less.** `edit` copies the response for the rules even when there are none. Measure the peak with a 20 MB response first; `Answer::response` becomes an `Option` if it is worth it.
+3. A macro step's target, item 3 of `docs/SEND-PATH-PLAN.md`.
