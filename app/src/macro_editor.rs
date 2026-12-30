@@ -55,7 +55,40 @@ pub fn step_title(step: &Step) -> String {
     let mut words = first.lines().next().unwrap_or_default().split(' ');
     let method = words.next().unwrap_or_default();
     let target: String = words.next().unwrap_or_default().chars().take(60).collect();
-    format!("{method} {host} {target}")
+    match &step.to {
+        Some((server, port)) => format!("{method} {host} {target} (sent to {server}:{port})"),
+        None => format!("{method} {host} {target}"),
+    }
+}
+
+/// The "Send to" field of step `i`. What is typed changes the step once it is
+/// a host and a port, or empty.
+fn server_field(ui: &mut Ui, i: usize, step: &mut Step) {
+    let id = ui.scope_id().with(("macro_step_server", i));
+    let typed: Option<String> = ui.data(|d| d.get_temp(id));
+    let mut text = typed.unwrap_or_else(|| {
+        (step.to.as_ref()).map_or_else(String::new, |(host, port)| format!("{host}:{port}"))
+    });
+    ui.horizontal(|ui| {
+        ui.label("Send to");
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(220.0)
+                .hint_text("The server in the Host header"),
+        );
+        let server = macros::read_server(&text);
+        if field.changed() && (server.is_some() || text.trim().is_empty()) {
+            step.to = server.clone();
+        }
+        if field.has_focus() {
+            if server.is_none() && !text.trim().is_empty() {
+                ui.colored_label(theme::bad(), "host:port");
+            }
+            ui.data_mut(|d| d.insert_temp(id, text));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+    });
 }
 
 /// A step's parameters: the ones in its request, then any the step line
@@ -194,7 +227,7 @@ pub fn recorder_rows(
 fn append_step(text: &mut String, block: &str) {
     // An editor still holding a single plain request becomes step one.
     if !text.trim().is_empty() && !text.contains("###") {
-        *text = macros::step_text(text.as_bytes(), false, &[]);
+        *text = macros::step_block(&macros::plain_step(text.as_bytes()));
     }
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
@@ -210,7 +243,7 @@ fn record(text: &mut String, items: &[net::HistEntry]) {
     for e in items {
         let request = crate::util::origin_form(&e.req_raw);
         let derive = macros::recorded_sources(&request, &prior);
-        append_step(text, &macros::step_text(&request, e.https, &derive));
+        append_step(text, &net::recorded_step(e, &request, derive));
         prior.push(e.resp_raw.as_deref().map(macros::Answer::from));
     }
 }
@@ -437,6 +470,7 @@ fn steps_panel(ui: &mut Ui, text: &str) -> Option<Vec<Step>> {
                     removed = Some(i);
                 }
             });
+            server_field(ui, i, step);
             ui.checkbox(&mut step.https, "Send over HTTPS");
             ui.checkbox(
                 &mut step.use_cookies,
@@ -738,7 +772,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             crate::tools::hint(
                 ui,
-                "The same macro as text, to copy out or paste in. Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'capture=token:expression' takes a value from this response by regular expression; 'crlf' ends the body's lines with CRLF (a multipart form) and 'base64' takes the body in base64; 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
+                "The same macro as text, to copy out or paste in. Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'to=10.0.0.5:8443' sends it to this server instead of the one in its Host header; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'capture=token:expression' takes a value from this response by regular expression; 'crlf' ends the body's lines with CRLF (a multipart form) and 'base64' takes the body in base64; 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
             );
             egui::ScrollArea::vertical()
                 .id_salt("macro_scroll")
@@ -831,7 +865,10 @@ mod tests {
         let mut text = "GET /a HTTP/1.1\nHost: a\n".to_string();
         append_step(
             &mut text,
-            &macros::step_text(b"GET /b HTTP/1.1\r\nHost: a\r\n\r\n", true, &[]),
+            &macros::step_block(&Step {
+                https: true,
+                ..macros::plain_step(b"GET /b HTTP/1.1\r\nHost: a\r\n\r\n")
+            }),
         );
         let steps = macros::parse(&text);
         assert_eq!(steps.len(), 2);

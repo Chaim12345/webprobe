@@ -456,6 +456,50 @@ fn header_cookie_and_post_request_actions_apply_in_order() {
     assert_eq!(logins.load(Ordering::SeqCst), 1);
 }
 
+/// A step goes to the server it names, with the Host header it has. One made
+/// from a history item names it when that header does not.
+#[test]
+fn a_macro_step_goes_to_its_own_server() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=1\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        );
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    });
+    let mut item = HistEntry {
+        host: "127.0.0.1".into(),
+        port,
+        ..Default::default()
+    };
+    let request = b"GET /a HTTP/1.1\r\nHost: other.invalid\r\n\r\n";
+    let text = recorded_step(&item, request, Vec::new());
+    assert!(
+        text.starts_with(&format!("### to=127.0.0.1:{port}\n")),
+        "{text}"
+    );
+    let shared = Shared::in_memory();
+    let results = run_macro_text(&shared, &text);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].response.is_some());
+    assert_eq!(results[0].service.host, "127.0.0.1");
+    assert!(server.join().unwrap().contains("Host: other.invalid\r\n"));
+    let jar = shared.session.cookie_jar.lock();
+    assert_eq!(jar.cookies[0].domain, "127.0.0.1");
+    drop(jar);
+
+    let own = format!("GET /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let text = recorded_step(&item, own.as_bytes(), Vec::new());
+    assert!(text.starts_with("###\nGET "), "{text}");
+    item.host = "::1".into();
+    let step = crate::macros::parse(&recorded_step(&item, request, Vec::new())).remove(0);
+    assert_eq!(step.to, Some(("[::1]".to_string(), port)));
+}
+
 #[test]
 fn multi_step_macro_derives_a_token_and_carries_cookies() {
     // /form hands out a token and a cookie; /submit accepts only that pair.

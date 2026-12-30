@@ -10,7 +10,9 @@
 //
 //     user=a&csrf=placeholder
 //
-// `https` sends the step over TLS. `derive=` lists parameters whose values
+// `https` sends the step over TLS. `to=10.0.0.5:8443` sends it to this server
+// whatever its Host header says; without it, the Host header names the server.
+// `derive=` lists parameters whose values
 // are taken from a prior response (Burp's "Derive from prior response"): a
 // hidden form field, a JSON value or a Set-Cookie of that name replaces the
 // parameter in this step's query string, form body or JSON body. `csrf`
@@ -43,6 +45,9 @@ pub struct Step {
     /// The request with CRLF line ends and a terminated head.
     pub request: Vec<u8>,
     pub https: bool,
+    /// The host and port it is sent to, when its Host header does not name
+    /// them (`net::step_target`).
+    pub to: Option<(String, u16)>,
     /// Parameters filled from a prior response (Burp's "Derive from prior
     /// response"): the name, and the 1-based number of the step whose
     /// response is read, or None for the step just before this one.
@@ -225,6 +230,7 @@ fn step_options(rest: &str) -> Step {
     let mut s = Step {
         request: Vec::new(),
         https: false,
+        to: None,
         derive: Vec::new(),
         preset: Vec::new(),
         use_cookies: true,
@@ -238,6 +244,8 @@ fn step_options(rest: &str) -> Step {
             s.use_cookies = false;
         } else if word.eq_ignore_ascii_case("noaccept") {
             s.accept_cookies = false;
+        } else if let Some(server) = word.strip_prefix("to=") {
+            s.to = read_server(server);
         } else if let Some(list) = word.strip_prefix("derive=") {
             for item in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
                 let (name, at) = match item.rsplit_once('@') {
@@ -257,6 +265,17 @@ fn step_options(rest: &str) -> Step {
         }
     }
     s
+}
+
+/// The host and port of "host:port"; both have to be there.
+pub fn read_server(text: &str) -> Option<(String, u16)> {
+    let (host, port) = text.trim().rsplit_once(':')?;
+    let port = port.parse().ok().filter(|port| *port != 0)?;
+    // An IPv6 address without its brackets has no port.
+    let whole = host.starts_with('[') == host.ends_with(']')
+        && (host.starts_with('[') || !host.contains(':'));
+    let named = !host.is_empty() && !host.contains(|c: char| c.is_whitespace() || c == '/');
+    (whole && named).then(|| (host.to_string(), port))
 }
 
 /// `%XX` sequences decoded (a preset value in the text form carries spaces
@@ -475,6 +494,9 @@ pub fn step_block(step: &Step) -> String {
     if step.https {
         mark.push_str(" https");
     }
+    if let Some((host, port)) = &step.to {
+        mark.push_str(&format!(" to={host}:{port}"));
+    }
     if !step.derive.is_empty() {
         let list: Vec<String> = step
             .derive
@@ -539,14 +561,13 @@ pub fn parse(text: &str) -> Vec<Step> {
     steps
 }
 
-/// The text block for one recorded request, ready to append to a macro.
-pub fn step_text(request: &[u8], https: bool, derive: &[(String, Option<usize>)]) -> String {
-    step_block(&Step {
+/// A step that sends `request` where its Host header says, with no parameter
+/// set.
+pub fn plain_step(request: &[u8]) -> Step {
+    Step {
         request: request.to_vec(),
-        https,
-        derive: derive.to_vec(),
         ..step_options("")
-    })
+    }
 }
 
 /// Which parameters of a recorded `request` to derive, as Burp's recorder
@@ -953,7 +974,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            parse(&step_text(request, true, &derived))[0].derive,
+            parse(&step_block(&Step {
+                derive: derived.clone(),
+                ..plain_step(request)
+            }))[0]
+                .derive,
             derived
         );
         assert!(recorded_sources(request, &[]).is_empty());
@@ -968,12 +993,14 @@ mod tests {
     fn recorded_steps_round_trip_through_the_text_form() {
         let req = b"POST /a?x=1 HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nb=2";
         let mut macro_text = String::new();
-        macro_text.push_str(&step_text(
+        macro_text.push_str(&step_block(&plain_step(
             b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
-            false,
-            &[],
-        ));
-        macro_text.push_str(&step_text(req, true, &[("b".to_string(), None)]));
+        )));
+        macro_text.push_str(&step_block(&Step {
+            https: true,
+            derive: vec![("b".to_string(), None)],
+            ..plain_step(req)
+        }));
         let steps = parse(&macro_text);
         assert_eq!(steps.len(), 2);
         assert_eq!(
@@ -981,6 +1008,7 @@ mod tests {
             Step {
                 request: req.to_vec(),
                 https: true,
+                to: None,
                 derive: vec![("b".into(), None)],
                 preset: Vec::new(),
                 use_cookies: true,
@@ -988,6 +1016,37 @@ mod tests {
                 capture: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn a_step_line_can_name_the_server() {
+        let read = |options: &str| {
+            let text = format!("### {options}\nGET / HTTP/1.1\nHost: h.test\n");
+            parse(&text).remove(0)
+        };
+        for server in ["10.0.0.5:8443", "a.test:80", "[::1]:8080"] {
+            let step = read(&format!("https to={server}"));
+            let (host, port) = step.to.clone().expect(server);
+            assert_eq!(format!("{host}:{port}"), server);
+            let written = step_block(&step);
+            assert!(
+                written.starts_with(&format!("### https to={server}\n")),
+                "{written}"
+            );
+            assert_eq!(parse(&written), [step]);
+        }
+        for wrong in [
+            "a.test",
+            "a.test:0",
+            "a.test:http",
+            ":80",
+            "::1:80",
+            "[::1:80",
+        ] {
+            assert_eq!(read(&format!("to={wrong}")).to, None, "{wrong}");
+        }
+        let without = step_block(&read("https"));
+        assert!(!without.contains("to="), "{without}");
     }
 
     #[test]
@@ -1193,6 +1252,7 @@ mod tests {
             request: b"POST /login HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\nuser=a&csrf=x"
                 .to_vec(),
             https: false,
+            to: None,
             derive: vec![("csrf".into(), None), ("absent".into(), None)],
             preset: Vec::new(),
             use_cookies: true,

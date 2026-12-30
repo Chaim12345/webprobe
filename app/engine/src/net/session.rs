@@ -184,8 +184,7 @@ fn warn_unfilled<'a>(shared: &Shared, who: &str, names: impl Iterator<Item = &'a
 }
 
 /// Run the steps of a macro text in order (see `macros.rs` for the format).
-/// Each request goes to the host in its Host header (TLS for an `https` step
-/// or port 443), has its derived parameters filled from a prior response and
+/// Each request goes to its [`step_target`], has its derived parameters filled from a prior response and
 /// its preset ones set, and by default (Burp's) carries the cookie jar's
 /// cookies and feeds the cookies it gets back to the jar; `nocookies` and
 /// `noaccept` turn those off per step. Stops at the first step with no
@@ -229,6 +228,47 @@ fn send_macro(
     )
 }
 
+/// Where a macro step's `request` goes: host, port, and whether over TLS. A
+/// step without a server of its own goes where the Host header says, and over
+/// TLS also for port 443.
+pub fn step_target(step: &crate::macros::Step, request: &[u8]) -> (String, u16, bool) {
+    if let Some((host, port)) = &step.to {
+        return (host.clone(), *port, step.https);
+    }
+    let default_port = if step.https { 443 } else { 80 };
+    let (host, port) = host_of(&util::parse_http(request), default_port);
+    (host, port, step.https || port == 443)
+}
+
+/// Have `step` sent to this server. The step names it only when its Host
+/// header does not.
+pub fn aim_step(step: &mut crate::macros::Step, (host, port, https): (&str, u16, bool)) {
+    // The step line has a port behind the address.
+    let host = match host.contains(':') && !host.starts_with('[') {
+        true => format!("[{host}]"),
+        false => host.to_string(),
+    };
+    (step.https, step.to) = (https, None);
+    let named = step_target(step, &step.request);
+    let same = named.0.eq_ignore_ascii_case(&host) && (named.1, named.2) == (port, https);
+    if !same && !host.is_empty() && port != 0 {
+        step.to = Some((host, port));
+    }
+}
+
+/// History item `e` as a macro step that sends `request`, its request, and
+/// derives these parameters: its text block, ready to append to a macro.
+pub fn recorded_step(
+    e: &HistEntry,
+    request: &[u8],
+    derive: Vec<(String, Option<usize>)>,
+) -> String {
+    let mut step = crate::macros::plain_step(request);
+    step.derive = derive;
+    aim_step(&mut step, (&e.host, e.port, e.https));
+    crate::macros::step_block(&step)
+}
+
 /// How a macro step is sent: host, port, whether to use TLS and the request;
 /// the response, or `None` to end the run.
 pub type MacroSend<'a> = dyn FnMut(&str, u16, bool, &[u8]) -> Option<Vec<u8>> + 'a;
@@ -249,8 +289,7 @@ pub fn run_macro_steps(
         let prior: Vec<_> = answers.iter().map(Option::as_ref).collect();
         let (request, derived) = crate::macros::prepare_with(step, &prior);
         let p = util::parse_http(&request);
-        let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
-        let https = step.https || port == 443;
+        let (host, port, https) = step_target(step, &request);
         let request = if step.use_cookies {
             jar.lock().apply(&request, &host, https, util::now_secs())
         } else {
