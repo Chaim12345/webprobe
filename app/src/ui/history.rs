@@ -1955,7 +1955,7 @@ mod microinteraction_tests {
         ctx.enable_accesskit();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 800.0));
         let launched = std::cell::Cell::new(false);
-        let mut frame = |app: &mut App| {
+        let frame = |app: &mut App| {
             proxy_history_frame(app, &ctx, screen, vec![], &launched);
             proxy_history_frame(app, &ctx, screen, vec![], &launched).0
         };
