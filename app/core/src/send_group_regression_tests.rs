@@ -390,10 +390,10 @@ fn source_registry_import_validation_and_settings_export_invariants() {
     let mut a = request(80);
     let mut b = a.clone();
     b.host = "LOCALHOST".into();
-    assert!(validate(GroupMode::SingleConnection, &[a.clone(), b], false).is_empty());
+    assert!(validate(GroupMode::SingleConnection, &[a.clone(), b]).is_empty());
     a.host = " ".into();
     assert_eq!(
-        validate(GroupMode::Separate, &[a], false),
+        validate(GroupMode::Separate, &[a]),
         vec![Problem::TargetMissing]
     );
     let data = crate::project::ProjectData {

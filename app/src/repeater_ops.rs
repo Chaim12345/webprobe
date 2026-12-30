@@ -3102,7 +3102,8 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
         return;
     };
     app.rops.paste_url_pending = None;
-    let keep_alive = webprobe_core::scan_config::keep_alive(&app.shared);
+    let tab = selected_tab_id(app).unwrap_or_default();
+    let keep_alive = crate::repeater_tab_options::of_tab(app, tab).enable_http1_keep_alive;
     match paste_url_as_request(&text, keep_alive) {
         Ok((svc, req)) => {
             let mut reps = app.shared.repeaters.lock();

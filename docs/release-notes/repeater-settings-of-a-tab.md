@@ -8,6 +8,8 @@
   defaults" lets the tab follow Repeater's settings again.
 - A tab's settings go with it when it is duplicated, reopened or saved in a
   project, and each tab of a group is sent with its own.
+- A group of HTTP/1 tabs can be sent in parallel while HTTP/1 connection reuse is
+  on. It was refused, though each request has a connection of its own.
 - Conversion tags and the timeout of streaming responses stay one setting for all
   tabs.
 - "Strip Connection header over HTTP/2" is saved in the project. It came back

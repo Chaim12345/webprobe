@@ -557,9 +557,8 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     // #971 review: "Update Content-Length" applies to each grouped request,
     // as Send does for a single tab.
     update_group_lengths(app, group);
-    let keep_alive = webprobe_core::scan_config::keep_alive(&app.shared);
     let items = group_items(app, group);
-    let problems = send_group::validate(mode, &items, keep_alive);
+    let problems = send_group::validate(mode, &items);
     if !problems.is_empty() {
         let mut msg = problems[0].text().to_string();
         if problems.len() > 1 {
