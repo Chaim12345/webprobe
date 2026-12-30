@@ -93,6 +93,9 @@ pub(super) fn holds_large_request(
     reads_body.contains(&true) || rules_select(shared, head, service, listener, true)
 }
 
+/// A request that goes on, or as the error one that was dropped.
+pub type HeldRequest = Result<Vec<u8>, Vec<u8>>;
+
 /// Hold a request for `service`, which came in on the port `listener`, until
 /// the user forwards or drops it, when an
 /// extension `decided` so or, without its word, the interception rules select
@@ -109,7 +112,7 @@ pub fn hold_request(
     listener: u16,
     decided: Option<bool>,
     alive: &dyn Fn() -> bool,
-) -> (Result<Vec<u8>, Vec<u8>>, ReqState, Option<(String, u16)>) {
+) -> (HeldRequest, ReqState, Option<(String, u16)>) {
     if !shared.intercept.on.load(Ordering::SeqCst)
         || !decided.unwrap_or_else(|| rules_select(shared, &req, service, listener, false))
     {
