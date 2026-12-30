@@ -262,7 +262,6 @@ pub enum Problem {
     WebSocketTab,
     ServiceMismatch,
     ProtocolMismatch,
-    Http1KeepAlive,
     /// #1318: a tab set to WebProbe's HTTP/3 entry. A group's requests are
     /// synchronised on TCP connections, which HTTP/3 does not use.
     Http3Tab,
@@ -283,9 +282,6 @@ impl Problem {
             Problem::ProtocolMismatch => {
                 "The selected protocol (HTTP/1 or HTTP/2) is not the same for all requests in this group"
             }
-            Problem::Http1KeepAlive => {
-                "HTTP/1 connection reuse is enabled for one or more requests in this group"
-            }
             Problem::Http3Tab => "There are HTTP/3 tabs in this group",
         }
     }
@@ -297,15 +293,14 @@ impl Problem {
             Problem::EmptyRequest | Problem::WebSocketTab | Problem::Http3Tab => true,
             Problem::TargetMissing => mode == Separate,
             Problem::ServiceMismatch | Problem::ProtocolMismatch => mode != Separate,
-            Problem::Http1KeepAlive => mode == Parallel,
         }
     }
 }
 
-/// burp.Zh87 / Zw1s: every problem that stops `items` being sent in
-/// `mode`; empty = the group can go. `keep_alive`: the project's HTTP/1
-/// keep-alive (Burp's per-request connection reuse).
-pub fn validate(mode: GroupMode, items: &[GroupItem], keep_alive: bool) -> Vec<Problem> {
+/// Every problem that stops `items` being sent in `mode`; empty = the group
+/// can go. Burp also refuses a parallel group when HTTP/1 connection reuse is
+/// on: here each of its requests has a connection of its own in any case.
+pub fn validate(mode: GroupMode, items: &[GroupItem]) -> Vec<Problem> {
     let mut out = Vec::new();
     let mut add = |p: Problem, hit: bool| {
         if hit && p.applies(mode) && !out.contains(&p) {
@@ -339,10 +334,6 @@ pub fn validate(mode: GroupMode, items: &[GroupItem], keep_alive: bool) -> Vec<P
     add(
         Problem::ProtocolMismatch,
         items.windows(2).any(|w| w[0].http2 != w[1].http2),
-    );
-    add(
-        Problem::Http1KeepAlive,
-        keep_alive && items.iter().any(|i| !i.http2),
     );
     out
 }
@@ -739,36 +730,25 @@ mod tests {
         b.port = 81;
         let ok = [a.clone(), a.clone()];
         for m in [SingleConnection, Separate, Parallel] {
-            assert!(validate(m, &ok, false).is_empty(), "{m:?}");
+            assert!(validate(m, &ok).is_empty(), "{m:?}");
         }
-        assert_eq!(validate(Parallel, &ok, true), vec![Problem::Http1KeepAlive]);
-        assert!(
-            validate(Separate, &ok, true).is_empty()
-                && validate(SingleConnection, &ok, true).is_empty()
-        );
         let mixed = [a.clone(), b];
         assert_eq!(
-            validate(SingleConnection, &mixed, false),
+            validate(SingleConnection, &mixed),
             vec![Problem::ServiceMismatch]
         );
-        assert_eq!(
-            validate(Parallel, &mixed, false),
-            vec![Problem::ServiceMismatch]
-        );
+        assert_eq!(validate(Parallel, &mixed), vec![Problem::ServiceMismatch]);
         assert!(
-            validate(Separate, &mixed, false).is_empty(),
+            validate(Separate, &mixed).is_empty(),
             "separate connections may go to different targets"
         );
         let mut h2 = a.clone();
         h2.http2 = true;
         assert_eq!(
-            validate(SingleConnection, &[a.clone(), h2.clone()], false),
+            validate(SingleConnection, &[a.clone(), h2.clone()]),
             vec![Problem::ProtocolMismatch]
         );
-        assert!(
-            validate(Parallel, &[h2.clone(), h2], true).is_empty(),
-            "keep-alive is an HTTP/1 matter"
-        );
+        assert!(validate(Parallel, &[h2.clone(), h2]).is_empty());
         let mut empty = a.clone();
         empty.request = b" \r\n".to_vec();
         let mut ws = a.clone();
@@ -776,11 +756,7 @@ mod tests {
         let mut no_target = a.clone();
         no_target.host.clear();
         assert_eq!(
-            validate(
-                Separate,
-                &[empty.clone(), ws.clone(), no_target.clone()],
-                false
-            ),
+            validate(Separate, &[empty.clone(), ws.clone(), no_target.clone()]),
             vec![
                 Problem::EmptyRequest,
                 Problem::TargetMissing,
@@ -794,18 +770,14 @@ mod tests {
         h3.request = b"GET / HTTP/3\r\nHost: x\r\n\r\n".to_vec();
         for mode in [Separate, SingleConnection, Parallel] {
             assert!(
-                validate(mode, &[a.clone(), h3.clone()], false).contains(&Problem::Http3Tab),
+                validate(mode, &[a.clone(), h3.clone()]).contains(&Problem::Http3Tab),
                 "{mode:?}"
             );
         }
-        assert!(!validate(Separate, std::slice::from_ref(&a), false).contains(&Problem::Http3Tab));
+        assert!(!validate(Separate, std::slice::from_ref(&a)).contains(&Problem::Http3Tab));
         assert_eq!(
-            validate(Parallel, &[a, no_target], false),
+            validate(Parallel, &[a, no_target]),
             vec![Problem::ServiceMismatch]
-        );
-        assert_eq!(
-            Problem::Http1KeepAlive.text(),
-            "HTTP/1 connection reuse is enabled for one or more requests in this group"
         );
     }
 

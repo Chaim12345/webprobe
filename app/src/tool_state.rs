@@ -423,6 +423,8 @@ pub struct DecoderState {
     /// The operation whose arguments are being filled in, and the stage it
     /// will read.
     pub form: Option<(usize, Step)>,
+    /// What is typed in "Find an operation".
+    pub find: String,
     /// The rest of a recipe that waits for the arguments in `form`.
     pub pending: Vec<webprobe_core::saved_items::RecipeStep>,
     /// The saved recipes (#2095).
@@ -462,7 +464,10 @@ pub struct SequencerState {
     pub field: String,
     /// The token locations the selected response has.
     pub names: crate::sequencer_ui::Names,
-    pub custom: String,
+    pub custom: crate::extract_form::ExtractForm,
+    /// The form behind "Configure" is open.
+    pub custom_open: bool,
+    pub preview: crate::sequencer_ui::Preview,
     pub load_path: String,
     pub live_buf: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
     pub live_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -517,7 +522,9 @@ impl Default for SequencerState {
             loc: 0,
             field: String::new(),
             names: Default::default(),
-            custom: String::new(),
+            custom: crate::extract_form::ExtractForm::of_regex(""),
+            custom_open: false,
+            preview: Default::default(),
             load_path: String::new(),
             live_buf: None,
             live_stop: None,

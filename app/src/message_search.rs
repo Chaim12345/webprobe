@@ -74,6 +74,14 @@ pub struct Pass {
 }
 
 impl Pass {
+    /// A pass that ends when `stop` is set.
+    pub fn until(stop: &Stop) -> Self {
+        Pass {
+            stop: stop.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Whether one of the item's messages has the term.
     pub fn finds(&self, term: &regex::bytes::Regex, item: &impl Exchange) -> bool {
         let (request, response) = item.messages();

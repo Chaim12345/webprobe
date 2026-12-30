@@ -20,9 +20,7 @@ use crate::intruder::{self, PayloadSource};
 use crate::intruder_results::{
     ViewFilter, comment_field, condition_fields, highlight_menu, show_hide_all,
 };
-use crate::intruder_run::{
-    self as run, AttackSettings, ExtractEnd, ExtractItem, ExtractStart, ResultRow, RunState,
-};
+use crate::intruder_run::{self as run, AttackSettings, ResultRow, RunState};
 use crate::theme;
 
 /// (generator / processor calls into the sidecar): its result, and the
@@ -56,7 +54,7 @@ pub struct IntruderExtra {
     /// Grep - Match "Paste" asked for the clipboard; take the next Paste event.
     pub match_paste_pending: bool,
     /// Grep - Extract item being defined.
-    pub extract_form: ExtractForm,
+    pub extract_form: crate::extract_form::ExtractForm,
     pub csv_path: String,
     /// An attack whose extension payloads are being made off the UI thread
     /// (generator / processor calls into the sidecar): its result, and the
@@ -484,7 +482,7 @@ impl Default for IntruderExtra {
             run: None,
             match_new: String::new(),
             match_paste_pending: false,
-            extract_form: ExtractForm::default(),
+            extract_form: Default::default(),
             csv_path: std::env::temp_dir()
                 .join("intruder-results.csv")
                 .to_string_lossy()
@@ -565,62 +563,6 @@ impl AttackWindow {
     fn reset_rows(&mut self) {
         self.order_key = (usize::MAX, usize::MAX, false);
         self.row_sel = None;
-    }
-}
-
-/// The fields of Burp's "Define extract grep item" dialog (burp.Zh5c).
-#[derive(Clone)]
-pub struct ExtractForm {
-    pub regex_mode: bool,
-    pub start_after: bool,
-    pub start_expr: String,
-    pub start_offset: usize,
-    pub end_delim: bool,
-    pub end_expr: String,
-    pub end_len: usize,
-    pub regex: String,
-    pub case_sensitive: bool,
-    pub exclude_headers: bool,
-}
-
-impl Default for ExtractForm {
-    fn default() -> Self {
-        Self {
-            regex_mode: false,
-            start_after: true,
-            start_expr: String::new(),
-            start_offset: 0,
-            end_delim: true,
-            end_expr: String::new(),
-            end_len: 10,
-            regex: String::new(),
-            case_sensitive: false,
-            exclude_headers: false,
-        }
-    }
-}
-
-impl ExtractForm {
-    fn item(&self) -> ExtractItem {
-        ExtractItem {
-            start: if self.start_after {
-                ExtractStart::After(self.start_expr.clone())
-            } else {
-                ExtractStart::Offset(self.start_offset)
-            },
-            end: if self.end_delim {
-                ExtractEnd::Delimiter(self.end_expr.clone())
-            } else {
-                ExtractEnd::Length(self.end_len)
-            },
-            regex: if self.regex_mode {
-                Some(self.regex.clone())
-            } else {
-                None
-            },
-            case_sensitive: self.case_sensitive,
-            exclude_headers: self.exclude_headers,
-        }
     }
 }
 
@@ -1395,32 +1337,7 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
             egui::Frame::NONE.stroke(egui::Stroke::new(1.0_f32, theme::line())).inner_margin(6.0).show(ui, |ui| {
                 let f = &mut x.extract_form;
                 ui.label(RichText::new("Define extract grep item").strong().size(12.5));
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut f.regex_mode, false, "Define start and end");
-                    ui.radio_value(&mut f.regex_mode, true, "Extract from regex group");
-                });
-                if f.regex_mode {
-                    ui.add(egui::TextEdit::singleline(&mut f.regex).hint_text("e.g. name=\"csrf\" value=\"([^\"]+)\"").desired_width(ui.available_width() - 8.0));
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut f.start_after, true, "Start after expression:");
-                        ui.add_enabled(f.start_after, egui::TextEdit::singleline(&mut f.start_expr).desired_width(150.0));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut f.start_after, false, "Start at offset:");
-                        ui.add_enabled(!f.start_after, egui::DragValue::new(&mut f.start_offset));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut f.end_delim, true, "End at delimiter:");
-                        ui.add_enabled(f.end_delim, egui::TextEdit::singleline(&mut f.end_expr).desired_width(150.0));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut f.end_delim, false, "End at fixed length:");
-                        ui.add_enabled(!f.end_delim, egui::DragValue::new(&mut f.end_len).range(1..=100_000));
-                    });
-                }
-                ui.checkbox(&mut f.case_sensitive, "Case sensitive");
-                ui.checkbox(&mut f.exclude_headers, "Exclude HTTP headers");
+                f.ui(ui);
                 if ui.button("Add").clicked() {
                     e.items.push(f.item());
                 }

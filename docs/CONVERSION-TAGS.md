@@ -71,6 +71,18 @@ the agent tool `tags_expand {"text": ...}` does the same.
 | `<@replace('find','with')>` | every occurrence replaced |
 | `<@substring(0,8)>` | the bytes from the first position up to the second; without the second, to the end |
 | `<@uppercase>`, `<@lowercase>`, `<@length>` | the text in upper or lower case; its length in bytes |
+| `<@url-encode-key>`, `<@url-encode-unicode>` | only the characters with a meaning in a URL as `%XX`; every character as `%uXXXX` |
+| `<@url-decode-path>` | `%XX` undone; a plus sign stays, where `url-decode` makes it a space |
+| `<@html-encode-all('decimal')>` | every character as a numeric reference: `hex` (without an argument) or `decimal` |
+| `<@base64url-encode>`, `<@base64url-decode>` | Base64 as tokens have it: `-` and `_`, no padding. Decoding takes either alphabet, with or without padding |
+| `<@jwt-decode>` | the header and the claims of a signed token as JSON, and its signature as written. The signature is not checked |
+| `<@compress('zlib')>`, `<@decompress('zlib')>` | `gzip` (without an argument), `zlib`, `deflate` (raw), `br` or `zstd`. Compressing gives bytes |
+| `<@escape('js')>` | the text as it is written inside a string: `js` (without an argument), `json`, `unicode` (what is not ASCII as `\uXXXX`) or `unicode-all` |
+| `<@unescape>` | `\n`, `\xNN`, `\uXXXX`, `\u{X}` and octal escapes as their characters. An escape that is not complete stays |
+| `<@hide>`, `<@reveal>` | printable ASCII as Unicode tag characters, which no screen shows and a language model may still read, and back. `hide('bare')` leaves out the language tag in front and the cancel tag behind |
+| `<@json-indent>`, `<@json-minify>` | JSON with a line for each value, or without white space. Order, numbers and repeated names stay |
+| `<@charset('utf-8','utf-16le')>` | the text of one character set in the bytes of another: `utf-8`, `utf-16` (with a byte order mark), `utf-16be`, `utf-16le`, `utf-32`, `iso-8859-1`, `us-ascii`, or a name that browsers know (`windows-1252`, `shift_jis`) |
+| `<@unix-time>` | a Unix time as a date in UTC, or a date as a Unix time. A number of twelve digits or more is milliseconds; `unix-time('ms')` or `('seconds')` says it |
 
 **Arguments** are separated by commas. An argument is text in single or
 double quotes, or a word without spaces or quotes (`3`, `HS256`, `hex:0b0b`).

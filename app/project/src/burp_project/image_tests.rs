@@ -391,6 +391,7 @@ pub fn tab(name: &str, request: &str, response: Option<&str>) -> ProjectRepeater
         history: Vec::new(),
         sni: None,
         made_by: None,
+        options: None,
         text_tags: Vec::new(),
         ws: None,
     }

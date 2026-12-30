@@ -1031,10 +1031,11 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     if !items.is_empty() {
         let _wanted = shared.oob.want();
         let mut outcomes = ItemErrors::default();
+        let out_of_time = || shared.scan.run().stop.time_is_up();
         // The audit of one item; true when it ran.
         let audit_one = |e: HistEntry, prepared: Prepared| -> bool {
             wait_while_paused(shared);
-            if state_of(shared, id) == Some(TaskState::Cancelled) {
+            if state_of(shared, id) == Some(TaskState::Cancelled) || out_of_time() {
                 return false;
             }
             // #2224: a form's one-time token is renewed as the audit goes.
@@ -1070,8 +1071,8 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             // The task's own findings, read before `tasks` is locked.
             let found = crate::net::issue_owners::issues_owned_by(shared, id);
             if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
-                // An item cut short by Cancel was not audited.
-                if t.state != TaskState::Cancelled {
+                // An item cut short by Cancel or the time limit was not audited.
+                if t.state != TaskState::Cancelled && !out_of_time() {
                     t.done += 1;
                 }
                 t.issues_found = found;

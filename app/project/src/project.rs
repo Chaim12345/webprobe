@@ -1401,6 +1401,10 @@ pub struct ProjectRepeater {
     /// older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// The tab's own settings. Absent for a tab that follows Repeater's and
+    /// in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<ProjectRepeaterOptions>,
 }
 
 /// What a WebSocket Repeater tab needs to open its connection again.
@@ -2811,8 +2815,13 @@ pub struct ProjectSequencer {
     pub selector: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub field: String,
+    /// The regular expression of the custom location. Builds without
+    /// `custom_rule` have only this, and look for it in the body.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub custom: String,
+    /// The whole custom location, as the desktop app's form has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_rule: Option<serde_json::Value>,
     /// "Ignore tokens whose length deviates by ..." switched off. Older
     /// files carry none: tokens of a deviating length are ignored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2927,10 +2936,10 @@ impl ProjectCookieJar {
     }
 }
 
-/// Repeater's send options (issue #508). They are global in WebProbe (Burp
-/// keeps them per tab); `follow` is the index into `FollowMode::ALL`
+/// Repeater's send options (issue #508), or those of one tab; `follow` is
+/// the index into `FollowMode::ALL`
 /// (0 never, 1 on-site, 2 in-scope, 3 always).
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRepeaterOptions {
     pub update_cl: bool,
     pub follow: u8,
@@ -2938,6 +2947,9 @@ pub struct ProjectRepeaterOptions {
     /// "Allow HTTP/2 ALPN override". Older files carry none: off.
     #[serde(default)]
     pub h2_alpn_override: bool,
+    /// "Strip Connection header over HTTP/2". Older files carry none: on.
+    #[serde(default = "yes")]
+    pub h2_strip_connection: bool,
     /// "Normalize HTTP/1 line endings". Older files carry none: on.
     #[serde(default = "default_normalize_line_endings")]
     pub normalize_line_endings: bool,
@@ -3148,6 +3160,10 @@ pub struct SiteFilterRules {
     /// by_file_extension.hide_specific and hide_items (comma separated).
     pub hide_specific: bool,
     pub hide_items: String,
+    /// by_file_extension.show_only_specific and show_items.
+    pub show_specific: bool,
+    pub show_items: String,
+    pub search: MessageSearch,
     /// by_request_type
     pub hide_not_found: bool,
     pub only_parameterized: bool,
@@ -3160,6 +3176,30 @@ pub struct SiteFilterRules {
     pub hide_empty_folders: bool,
     /// by_method (#2104)
     pub by_method: webprobe_support::method_filter::MethodFilter,
+}
+
+/// by_search: what the requests and responses of the items are searched for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessageSearch {
+    pub term: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    /// Show the items that do not have the term.
+    pub negative: bool,
+}
+
+impl MessageSearch {
+    pub fn is_on(&self) -> bool {
+        !self.term.trim().is_empty()
+    }
+}
+
+/// Whether `extension`, with or without its dot, is in a list with commas.
+fn lists_extension(list: &str, extension: &str) -> bool {
+    let extension = extension.trim_start_matches('.');
+    let mut listed = list.split(',').map(|x| x.trim().trim_start_matches('.'));
+    !extension.is_empty() && listed.any(|x| x.eq_ignore_ascii_case(extension))
 }
 
 fn site_filter_true() -> bool {
@@ -3180,6 +3220,9 @@ impl Default for SiteFilterRules {
             show_other_binary: false,
             hide_specific: false,
             hide_items: "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg".into(),
+            show_specific: false,
+            show_items: "asp,aspx,jsp,php".into(),
+            search: Default::default(),
             hide_not_found: true,
             only_parameterized: false,
             only_commented: false,
@@ -3230,15 +3273,10 @@ impl SiteFilterRules {
         {
             return false;
         }
-        if self.hide_specific && !extension.is_empty() {
-            let ext = extension.trim_start_matches('.');
-            if self
-                .hide_items
-                .split(',')
-                .any(|x| x.trim().eq_ignore_ascii_case(ext))
-            {
-                return false;
-            }
+        if self.show_specific && !lists_extension(&self.show_items, extension)
+            || self.hide_specific && lists_extension(&self.hide_items, extension)
+        {
+            return false;
         }
         !self.only_parameterized || params
     }
@@ -6046,6 +6084,7 @@ mod tests {
                 }],
                 sni: None,
                 made_by: None,
+                options: None,
                 text_tags: Vec::new(),
                 ws: None,
             }],
@@ -6395,6 +6434,7 @@ mod tests {
                 follow: 2,
                 process_cookies: true,
                 h2_alpn_override: true,
+                h2_strip_connection: false,
                 normalize_line_endings: false,
                 enforce_protocol_in_redirections: true,
                 reuse_h1: true,
@@ -6944,6 +6984,7 @@ mod tests {
             serde_json::from_str(r#"{"update_cl":true,"follow":1,"process_cookies":true}"#)
                 .unwrap();
         assert!(!o.h2_alpn_override);
+        assert!(o.h2_strip_connection);
         assert!(o.normalize_line_endings);
         assert!(!o.enforce_protocol_in_redirections);
     }
@@ -7528,6 +7569,7 @@ mod tests {
             history: Vec::new(),
             sni: None,
             made_by: None,
+            options: None,
             text_tags: Vec::new(),
             ws: None,
         };
@@ -7731,6 +7773,7 @@ mod tests {
             history: Vec::new(),
             sni: None,
             made_by: None,
+            options: None,
             text_tags: Vec::new(),
             ws: None,
         };
@@ -8459,6 +8502,7 @@ mod engine_restore_tests {
                 history: Vec::new(),
                 sni: None,
                 made_by: None,
+                options: None,
                 text_tags: Vec::new(),
                 ws: None,
             }],
@@ -8982,6 +9026,7 @@ mod project_reset_tests {
                 follow: 3,
                 process_cookies: true,
                 h2_alpn_override: true,
+                h2_strip_connection: false,
                 normalize_line_endings: false,
                 enforce_protocol_in_redirections: true,
                 reuse_h1: true,

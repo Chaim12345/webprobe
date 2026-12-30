@@ -56,6 +56,7 @@ use target_view::TargetView;
 mod bapp_file_ui;
 mod ext_downloads;
 mod ext_view;
+mod extract_form;
 use ext_view::ExtView;
 mod intruder_view;
 use intruder_view::IntruderView;
@@ -139,6 +140,7 @@ mod render_tab;
 mod repaint;
 mod repeater_groups;
 mod repeater_ops;
+mod repeater_tab_options;
 mod report;
 mod response_diff;
 mod rule_auth_ui;
@@ -481,9 +483,9 @@ impl eframe::App for App {
         {
             let slot = webprobe_core::burp_config::repeater_state(&self.shared);
             if let Some(imported) = slot.imported.lock().take() {
-                tools::set_repeater_options(self, &imported);
+                repeater_tab_options::set_common(self, &imported);
             }
-            let mirrored = tools::repeater_options(self);
+            let mirrored = repeater_tab_options::common(self);
             let mut current = slot.current.lock();
             if *current != mirrored {
                 *current = mirrored;

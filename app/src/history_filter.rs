@@ -1877,17 +1877,29 @@ const BURP_SHOW_ITEMS: [&str; 4] = ["asp", "aspx", "jsp", "php"];
 
 /// Name what a display filter under `key` says of file extensions and is not
 /// taken from it.
-pub(crate) fn note_extensions(key: &str, filter: &serde_json::Value, notes: &mut Vec<String>) {
+pub(crate) fn note_extensions(
+    key: &str,
+    filter: &serde_json::Value,
+    has_show_items: bool,
+    notes: &mut Vec<String>,
+) {
     let list = |name: &str| {
         let list = filter.pointer(&format!("/by_file_extension/{name}"));
         list.and_then(serde_json::Value::as_array)
     };
-    if list("hide_items").is_some_and(|items| items.iter().any(|i| !i.is_string())) {
-        notes.push(format!(
-            "{key}.by_file_extension.hide_items: what is not text is left out"
-        ));
+    let taken: &[&str] = if has_show_items {
+        &["hide_items", "show_items"]
+    } else {
+        &["hide_items"]
+    };
+    for name in taken {
+        if list(name).is_some_and(|items| items.iter().any(|i| !i.is_string())) {
+            notes.push(format!(
+                "{key}.by_file_extension.{name}: what is not text is left out"
+            ));
+        }
     }
-    if list("show_items").is_some_and(|items| items[..] != BURP_SHOW_ITEMS) {
+    if !has_show_items && list("show_items").is_some_and(|items| items[..] != BURP_SHOW_ITEMS) {
         notes.push(format!(
             "{key}.by_file_extension.show_items is not supported; ignored"
         ));
@@ -2029,7 +2041,7 @@ impl HistoryFilter {
                 ));
             }
         }
-        note_extensions("proxy.http_history_display_filter", v, notes);
+        note_extensions("proxy.http_history_display_filter", v, false, notes);
         if let Some(port) = v
             .pointer("/by_listener/port")
             .and_then(serde_json::Value::as_str)

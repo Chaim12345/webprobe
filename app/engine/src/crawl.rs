@@ -4938,8 +4938,9 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
   }
   // The timers that have not run. A busy machine, or a page in the
   // background, runs one later than the page asked for.
-  // Without a prototype: the page may have been made to pollute it.
-  var timers = Object.create(null), waiting = 0;
+  // Without a prototype: the page may have been made to pollute it. Each with
+  // when it is due.
+  var timers = Object.create(null), waiting = 0, asked = 0;
   function forget(id) {
     if (timers[id]) { delete timers[id]; waiting--; }
   }
@@ -4958,6 +4959,39 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
       }
     } catch (e) {}
   }
+  // The same of a function that takes what to call then, as its last two
+  // arguments: until one is called. The browser always calls one, so a failure
+  // the page does not ask for is asked for here.
+  function callsBack(name, count) {
+    var orig = window[name];
+    if (typeof orig !== "function") { return; }
+    window[name] = function () {
+      var open = true;
+      waiting++;
+      asked++;
+      function answered() {
+        if (open) { open = false; waiting--; asked--; }
+      }
+      var given = Array.prototype.slice.call(arguments);
+      if (typeof given[count - 1] !== "function") { given[count - 1] = function () {}; }
+      var args = given.map(function (f) {
+        if (typeof f !== "function") { return f; }
+        return function () {
+          answered();
+          plan(0);
+          return Reflect.apply(f, this, arguments);
+        };
+      });
+      try {
+        return Reflect.apply(orig, window, args);
+      } catch (e) {
+        answered();
+        throw e;
+      }
+    };
+  }
+  callsBack("webkitRequestFileSystem", 4);
+  callsBack("webkitResolveLocalFileSystemURL", 3);
   waits("IDBFactory", "open");
   waits("StorageManager", "getDirectory");
   waits("CacheStorage", "open");
@@ -4976,7 +5010,9 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
         return a.playState === "running" && isFinite(a.effect.getComputedTiming().endTime);
       });
     } catch (e) {}
-    return [moving || waiting > 0 ? 300 : Math.max(0, planned - clock()), window.length > 0];
+    var now = clock(), overdue = asked > 0;
+    for (var id in timers) { overdue = overdue || timers[id] + 500 < now; }
+    return [moving || waiting > 0 ? 300 : Math.max(0, planned - now), window.length > 0, overdue];
   };
   if (typeof window.requestAnimationFrame === "function") {
     var origFrame = window.requestAnimationFrame;
@@ -4996,7 +5032,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
         return Reflect.apply(h, this, arguments);
       };
       id = origSetTimeout.apply(window, args);
-      timers[id] = true;
+      timers[id] = clock() + (Number(t) || 0);
       waiting++;
       return id;
     };
@@ -5183,7 +5219,6 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     if (typeof window.webkitRequestFileSystem === "function") {
       var origRequestFs = window.webkitRequestFileSystem;
       window.webkitRequestFileSystem = function (type, size, ok, err) {
-        plan(2500);
         return origRequestFs.call(window, type, size, function (fs) {
           patchFsEntry(fs && fs.root);
           if (typeof ok === "function") { ok(fs); }
@@ -5566,6 +5601,9 @@ fn dom_page(
 /// How long a loaded page must have asked for nothing before it can count as
 /// done.
 const DOM_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a page is watched at most whose timers are overdue, or that the
+/// browser owes an answer: the machine has not come to it.
+const DOM_OVERDUE_ENDS: std::time::Duration = std::time::Duration::from_secs(15);
 /// The end of a watch whatever the page does, such as load itself again.
 const DOM_WATCH_ENDS: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -5585,15 +5623,21 @@ fn watched_enough(
         return cdp.last_net.max(started).elapsed() >= dynamic.longest_watch();
     }
     let loaded = cdp.loaded_at.elapsed();
-    if loaded >= dynamic.longest_watch() {
-        return true;
-    }
-    if loaded.min(cdp.last_net.elapsed()) < DOM_QUIET {
+    let time_is_up = loaded >= dynamic.longest_watch();
+    if !time_is_up && loaded.min(cdp.last_net.elapsed()) < DOM_QUIET {
         return false;
     }
-    // What a frame has planned is not known here.
-    eval_json::<(f64, bool)>(cdp, "JSON.stringify(window.__wpDomLeft())")
-        .is_some_and(|(left, frames)| left <= 0.0 && (!frames || loaded >= dynamic.watch()))
+    let left = eval_json::<(f64, bool, bool)>(cdp, "JSON.stringify(window.__wpDomLeft())");
+    match left {
+        // The user's own limit holds for a busy machine too.
+        Some((_, _, true)) if time_is_up => {
+            loaded >= DOM_OVERDUE_ENDS.min(std::time::Duration::from_secs(dynamic.seconds))
+        }
+        _ if time_is_up => true,
+        // What a frame has planned is not known here.
+        Some((left, frames, _)) => left <= 0.0 && (!frames || loaded >= dynamic.watch()),
+        None => false,
+    }
 }
 
 #[expect(
@@ -5710,11 +5754,14 @@ fn dom_probe_with_binary(
     // scanner.javascript_analysis.max_dynamic_time_per_item caps the
     // watch.
     let dynamic = crate::scan_config::run_config(shared).lock().dynamic_js;
+    let mut enough = false;
     loop {
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
-        cdp.pump(100);
+        if !enough {
+            cdp.pump(100);
+        }
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
@@ -5736,9 +5783,12 @@ fn dom_probe_with_binary(
                 break;
             }
         }
-        if watched_enough(&mut cdp, started, dynamic) {
+        // What the page did since the hits were read, while it was asked what it
+        // has left, is in one more look.
+        if enough {
             break;
         }
+        enough = watched_enough(&mut cdp, started, dynamic);
     }
     let cancelled = shared.scan.run().stop.load(Ordering::SeqCst);
     let rendered_text = if cancelled || evaluation_failed {
@@ -6653,6 +6703,17 @@ mod dom_route_tests {
                              while (performance.now() < end) {{}} }}, 600); \
                              setTimeout(() => {{ {SINK} }}, 700)"
                         ),
+                        // Due within the five seconds, and run after them.
+                        "/overdue" => format!(
+                            "setTimeout(() => {{ const end = performance.now() + 2500; \
+                             while (performance.now() < end) {{}} }}, 3900); \
+                             setTimeout(() => {{ {SINK} }}, 4000)"
+                        ),
+                        "/files" => format!(
+                            "const f = () => {{ {SINK} }}; \
+                             if (window.webkitRequestFileSystem) {{ webkitRequestFileSystem(0, 1024, f, f); }} \
+                             else {{ f(); }}"
+                        ),
                         // One that was taken back is not waited for.
                         "/cleared" => {
                             format!("clearTimeout(setTimeout(() => {{}}, 4500)); {SINK}")
@@ -6675,7 +6736,10 @@ mod dom_route_tests {
         let shared = Shared::in_memory();
         let _browser = dom_browser_hold(&shared, "127.0.0.1");
         let mut quickest = std::time::Duration::MAX;
-        for page in ["now", "now", "timer", "chain", "late", "cleared", "frames"] {
+        let pages = [
+            "now", "now", "timer", "chain", "late", "overdue", "files", "cleared", "frames",
+        ];
+        for page in pages {
             let started = std::time::Instant::now();
             let probe = dom_analysis_probe(
                 &shared,

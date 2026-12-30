@@ -392,6 +392,8 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
     let locked_cookie_jar = Some(project::ProjectCookieJar::from_jar(
         &app.shared.session.cookie_jar.lock(),
     ));
+    let repeater_options =
+        crate::repeater_tab_options::saved(&crate::repeater_tab_options::common(app));
     let locked_intercept_rules = Some(app.shared.intercept.rules.lock().rules().to_vec());
     let locked_session_rules = app
         .shared
@@ -440,6 +442,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             result_line: r.result_line.clone(),
             history: Default::default(),
             sni: app.repeater.sni.get(&r.id).cloned(),
+            options: (app.rops.tab_options.get(&r.id)).map(crate::repeater_tab_options::saved),
             made_by: made.remove(&r.id),
             text_tags: webprobe_core::conversion_tags::traffic::saved(&app.shared, r.id),
             // #1131: a WebSocket tab's target and upgrade request.
@@ -817,16 +820,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             ..Default::default()
         },
         // Issue #508: Repeater's send options survive a restart.
-        repeater_options: Some(project::ProjectRepeaterOptions {
-            update_cl: app.repeater.update_cl,
-            follow: app.rops.follow as u8,
-            process_cookies: app.rops.process_cookies,
-            h2_alpn_override: app.rops.h2_alpn_override,
-            normalize_line_endings: app.rops.normalize_line_endings,
-            enforce_protocol_in_redirections: app.rops.enforce_protocol_in_redirections,
-            reuse_h1: app.rops.reuse_h1,
-            reuse_h2: app.rops.reuse_h2,
-        }),
+        repeater_options: Some(repeater_options),
         // Issue #508: the display filters and the Organizer / Comparer view.
         // The Organizer status menu stays in egui's memory (issue #271).
         history_filter: history_filter_to_project(&app.hist.filter),
@@ -875,7 +869,8 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             location: app.sequencer.loc,
             selector: app.sequencer.selector.clone(),
             field: app.sequencer.field.clone(),
-            custom: app.sequencer.custom.clone(),
+            custom: app.sequencer.custom.regex.clone(),
+            custom_rule: serde_json::to_value(&app.sequencer.custom).ok(),
             keep_abnormal_length: !app.sequencer.ignore_abnormal,
         },
         tool_settings: webprobe_core::tool_settings::get(&app.shared),
@@ -1049,7 +1044,7 @@ pub(crate) fn clear_session_tools(app: &mut App) {
     seq.bits = None;
     seq.status.clear();
     seq.field.clear();
-    seq.custom.clear();
+    seq.custom = crate::extract_form::ExtractForm::of_regex("");
     // The assistant: the conversation and a prompt built from a message.
     app.ai.messages.lock().clear();
     app.ai.input.clear();
@@ -1203,6 +1198,8 @@ pub(crate) fn apply_project_with(
         let mut bodies = std::collections::HashMap::new();
         // #972: each tab's "Override SNI" under its fresh id.
         let mut sni = std::collections::HashMap::new();
+        let mut tab_options = std::collections::HashMap::new();
+        let idle_ms = app.shared.streaming().lock().repeater_idle_ms;
         *app.shared.repeaters.lock() = data
             .repeaters
             .iter()
@@ -1228,6 +1225,9 @@ pub(crate) fn apply_project_with(
                         r.name
                     )),
                     None => {}
+                }
+                if let Some(own) = &r.options {
+                    tab_options.insert(id, crate::repeater_tab_options::restored(own, idle_ms));
                 }
                 (id, r)
             })
@@ -1283,6 +1283,7 @@ pub(crate) fn apply_project_with(
             .collect();
         app.repeater.bodies = bodies;
         app.repeater.sni = sni;
+        app.rops.tab_options = tab_options;
         // R-12: the project's groups over the tabs' fresh ids.
         let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
         app.repeater.groups.groups =
@@ -1677,28 +1678,15 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // none, so the live options go back to the new-app defaults instead of
     // keeping the previous project's follow mode and cookie processing.
     // The three protocol flags go with them (#802).
-    if let Some(o) = data.repeater_options {
-        app.repeater.update_cl = o.update_cl;
-        app.rops.follow = crate::repeater_ops::FollowMode::ALL
-            .get(o.follow as usize)
-            .copied()
-            .unwrap_or_default();
-        app.rops.process_cookies = o.process_cookies;
-        app.rops.h2_alpn_override = o.h2_alpn_override;
-        app.rops.normalize_line_endings = o.normalize_line_endings;
-        app.rops.enforce_protocol_in_redirections = o.enforce_protocol_in_redirections;
-        app.rops.reuse_h1 = o.reuse_h1;
-        app.rops.reuse_h2 = o.reuse_h2;
-    } else {
-        app.repeater.update_cl = true;
-        app.rops.follow = crate::repeater_ops::FollowMode::default();
-        app.rops.process_cookies = false;
-        app.rops.h2_alpn_override = false;
-        app.rops.normalize_line_endings = true;
-        app.rops.enforce_protocol_in_redirections = false;
-        app.rops.reuse_h1 = false;
-        app.rops.reuse_h2 = true;
-    }
+    let idle_ms = app.shared.streaming().lock().repeater_idle_ms;
+    let options = match &data.repeater_options {
+        Some(saved) => crate::repeater_tab_options::restored(saved, idle_ms),
+        None => webprobe_core::burp_config::RepeaterOptions {
+            streaming_response_timeout_millis: idle_ms,
+            ..Default::default()
+        },
+    };
+    crate::repeater_tab_options::set_common(app, &options);
     // #1253: "Behavior when closing result windows" is a setting too; older
     // files and Restore defaults carry none (Burp's defaults: ask).
     app.dash.attacks.close = data
@@ -1811,7 +1799,18 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.sequencer.selector = seq.selector.clone();
     }
     app.sequencer.field = seq.field.clone();
-    app.sequencer.custom = seq.custom.clone();
+    let rule = seq.custom_rule.clone();
+    app.sequencer.custom = rule
+        .and_then(|rule| serde_json::from_value(rule).ok())
+        .unwrap_or_else(|| {
+            // Older builds had an expression whose dot ends at a line break.
+            let line = if seq.custom.contains('.') {
+                "(?-s)"
+            } else {
+                ""
+            };
+            crate::extract_form::ExtractForm::of_regex(format!("{line}{}", seq.custom))
+        });
     app.sequencer.ignore_abnormal = !seq.keep_abnormal_length;
     // Intruder (#663: every tab) and Decoder buffers.
     for v in app.intr.tabs.parked.iter_mut().flatten() {
