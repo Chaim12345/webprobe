@@ -4936,6 +4936,18 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     ms = Number(ms) || 0;
     if (ms <= 5000) { planned = Math.max(planned, clock() + ms + 300); }
   }
+  // The timers that have not run. A busy machine, or a page in the
+  // background, runs one later than the page asked for.
+  // Without a prototype: the page may have been made to pollute it.
+  var timers = Object.create(null), waiting = 0;
+  function forget(id) {
+    if (timers[id]) { delete timers[id]; waiting--; }
+  }
+  ["clearTimeout", "clearInterval"].forEach(function (name) {
+    var orig = window[name];
+    if (typeof orig !== "function") { return; }
+    window[name] = function (id) { forget(id); return orig.apply(window, arguments); };
+  });
   // What the browser does on the side and then tells the page of.
   function waits(type, name) {
     try {
@@ -4964,7 +4976,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
         return a.playState === "running" && isFinite(a.effect.getComputedTiming().endTime);
       });
     } catch (e) {}
-    return [moving ? 300 : Math.max(0, planned - clock()), window.length > 0];
+    return [moving || waiting > 0 ? 300 : Math.max(0, planned - clock()), window.length > 0];
   };
   if (typeof window.requestAnimationFrame === "function") {
     var origFrame = window.requestAnimationFrame;
@@ -4973,9 +4985,20 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
   if (typeof window.setTimeout === "function") {
     var origSetTimeout = window.setTimeout;
     window.setTimeout = function (h, t) {
-      plan(t);
-      if (typeof h === "string") { record("setTimeout", h); return origSetTimeout.call(window, h, t); }
-      return origSetTimeout.apply(window, arguments);
+      if (typeof h === "string") { plan(t); record("setTimeout", h); return origSetTimeout.call(window, h, t); }
+      if (typeof h !== "function" || Number(t) > 5000) { return origSetTimeout.apply(window, arguments); }
+      var args = Array.prototype.slice.call(arguments);
+      var id;
+      args[0] = function () {
+        forget(id);
+        // What it starts, such as a request, is seen a moment later.
+        plan(0);
+        return Reflect.apply(h, this, arguments);
+      };
+      id = origSetTimeout.apply(window, args);
+      timers[id] = true;
+      waiting++;
+      return id;
     };
   }
   if (typeof window.setInterval === "function") {
@@ -6607,6 +6630,16 @@ mod dom_route_tests {
                             "setTimeout(() => fetch('/data').then(() => \
                              setTimeout(() => {{ {SINK} }}, 1200)), 1200)"
                         ),
+                        // The timer is due while another one keeps the page busy.
+                        "/late" => format!(
+                            "setTimeout(() => {{ const end = performance.now() + 1500; \
+                             while (performance.now() < end) {{}} }}, 600); \
+                             setTimeout(() => {{ {SINK} }}, 700)"
+                        ),
+                        // One that was taken back is not waited for.
+                        "/cleared" => {
+                            format!("clearTimeout(setTimeout(() => {{}}, 4500)); {SINK}")
+                        }
                         "/frames" => format!(
                             "let n = 0; const f = () => {{ if (++n < 60) requestAnimationFrame(f); \
                              else {{ {SINK} }} }}; requestAnimationFrame(f)"
@@ -6625,7 +6658,7 @@ mod dom_route_tests {
         let shared = Shared::in_memory();
         let _browser = dom_browser_hold(&shared, "127.0.0.1");
         let mut quickest = std::time::Duration::MAX;
-        for page in ["now", "now", "timer", "chain", "frames"] {
+        for page in ["now", "now", "timer", "chain", "late", "cleared", "frames"] {
             let started = std::time::Instant::now();
             let probe = dom_analysis_probe(
                 &shared,
