@@ -1147,6 +1147,19 @@ fn response_block(head: &[u8]) -> Vec<u8> {
     block
 }
 
+/// A header name as browsers write it over HTTP/1: "user-agent" is
+/// "User-Agent". HTTP/2 has lower case only, and its sender makes it so again;
+/// a server that speaks HTTP/1 gets what the browser would have sent it.
+fn http1_name(name: &str) -> String {
+    let mut first = true;
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        out.push(if first { c.to_ascii_uppercase() } else { c });
+        first = c == '-';
+    }
+    out
+}
+
 /// The HTTP/1.1 head of a decoded h2 request and its method; `None` when
 /// the request is malformed (RFC 9113 §8.3).
 fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
@@ -1215,7 +1228,7 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
     let cookie = (!cookies.is_empty()).then_some(("cookie", cookie.as_slice()));
     let headers = headers.iter().filter(|(k, _)| k != "host");
     for (k, v) in headers.map(|(k, v)| (k.as_str(), *v)).chain(cookie) {
-        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(http1_name(k).as_bytes());
         out.extend_from_slice(b": ");
         out.extend_from_slice(v);
         out.extend_from_slice(b"\r\n");
@@ -1408,8 +1421,9 @@ mod trailer_frame_tests {
         .unwrap();
         assert_eq!(
             head,
-            b"GET / HTTP/2\r\nHost: h.test\r\nx-a: caf\xe9\r\ncookie: a=\xff; b=1\r\n\r\n"
+            b"GET / HTTP/2\r\nHost: h.test\r\nX-A: caf\xe9\r\nCookie: a=\xff; b=1\r\n\r\n"
         );
+        assert_eq!(http1_name("sec-ch-ua-mobile"), "Sec-Ch-Ua-Mobile");
         let block = response_block(b"HTTP/1.1 200 OK\r\nX-B: \xe9 \r\n\r\n");
         let fields = hpack::Decoder::new().decode(&block).unwrap();
         assert_eq!(fields, [field(b":status", b"200"), field(b"x-b", b"\xe9")]);

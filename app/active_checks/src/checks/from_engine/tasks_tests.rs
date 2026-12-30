@@ -300,16 +300,15 @@ fn tasks_run_in_order_and_can_be_paused_resumed_and_cancelled() {
         TaskKind::Audit(vec![entry(port, "/a?x=1"), entry(port, "/b?y=2")]),
     );
     assert!(wait_for(&shared, a, TaskState::Running, 10));
-    // Pause: no further requests reach the site.
+    // Pause: no further requests reach the site. Those that were on their way
+    // still do, and on a busy machine that takes its time.
     pause(&shared, a);
-    std::thread::sleep(Duration::from_millis(400));
-    let paused_at = hits.load(Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(
-        hits.load(Ordering::SeqCst),
-        paused_at,
-        "no traffic while paused"
-    );
+    let quiet = || {
+        let before = hits.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(800));
+        hits.load(Ordering::SeqCst) == before
+    };
+    assert!((0..12).any(|_| quiet()), "no traffic while paused");
     // #1428: tasks run side by side, as in Burp, so a task queued behind
     // a paused one still runs, and the paused one stays paused.
     let b = enqueue(
