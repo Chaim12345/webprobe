@@ -4940,7 +4940,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
   // background, runs one later than the page asked for.
   // Without a prototype: the page may have been made to pollute it. Each with
   // when it is due.
-  var timers = Object.create(null), waiting = 0;
+  var timers = Object.create(null), waiting = 0, asked = 0;
   function forget(id) {
     if (timers[id]) { delete timers[id]; waiting--; }
   }
@@ -4959,30 +4959,39 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
       }
     } catch (e) {}
   }
-  // The same of a function that takes what to call then: until one is called.
-  function callsBack(name) {
+  // The same of a function that takes what to call then, as its last two
+  // arguments: until one is called. The browser always calls one, so a failure
+  // the page does not ask for is asked for here.
+  function callsBack(name, count) {
     var orig = window[name];
     if (typeof orig !== "function") { return; }
     window[name] = function () {
       var open = true;
       waiting++;
-      var args = Array.prototype.map.call(arguments, function (f) {
+      asked++;
+      function answered() {
+        if (open) { open = false; waiting--; asked--; }
+      }
+      var given = Array.prototype.slice.call(arguments);
+      if (typeof given[count - 1] !== "function") { given[count - 1] = function () {}; }
+      var args = given.map(function (f) {
         if (typeof f !== "function") { return f; }
         return function () {
-          if (open) { open = false; waiting--; plan(0); }
+          answered();
+          plan(0);
           return Reflect.apply(f, this, arguments);
         };
       });
       try {
         return Reflect.apply(orig, window, args);
       } catch (e) {
-        if (open) { open = false; waiting--; }
+        answered();
         throw e;
       }
     };
   }
-  callsBack("webkitRequestFileSystem");
-  callsBack("webkitResolveLocalFileSystemURL");
+  callsBack("webkitRequestFileSystem", 4);
+  callsBack("webkitResolveLocalFileSystemURL", 3);
   waits("IDBFactory", "open");
   waits("StorageManager", "getDirectory");
   waits("CacheStorage", "open");
@@ -5001,7 +5010,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
         return a.playState === "running" && isFinite(a.effect.getComputedTiming().endTime);
       });
     } catch (e) {}
-    var now = clock(), overdue = false;
+    var now = clock(), overdue = asked > 0;
     for (var id in timers) { overdue = overdue || timers[id] + 500 < now; }
     return [moving || waiting > 0 ? 300 : Math.max(0, planned - now), window.length > 0, overdue];
   };
@@ -5210,7 +5219,6 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     if (typeof window.webkitRequestFileSystem === "function") {
       var origRequestFs = window.webkitRequestFileSystem;
       window.webkitRequestFileSystem = function (type, size, ok, err) {
-        plan(2500);
         return origRequestFs.call(window, type, size, function (fs) {
           patchFsEntry(fs && fs.root);
           if (typeof ok === "function") { ok(fs); }
@@ -5593,8 +5601,8 @@ fn dom_page(
 /// How long a loaded page must have asked for nothing before it can count as
 /// done.
 const DOM_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
-/// How long a page is watched at most whose timers are overdue: the machine has
-/// not come to run them.
+/// How long a page is watched at most whose timers are overdue, or that the
+/// browser owes an answer: the machine has not come to it.
 const DOM_OVERDUE_ENDS: std::time::Duration = std::time::Duration::from_secs(15);
 /// The end of a watch whatever the page does, such as load itself again.
 const DOM_WATCH_ENDS: std::time::Duration = std::time::Duration::from_secs(30);
