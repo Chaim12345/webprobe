@@ -1508,6 +1508,25 @@ pub(crate) fn parse_timeout_secs(text: &str) -> Option<u64> {
     (secs.is_finite() && secs >= 0.0).then(|| (secs * 1000.0).round() as u64)
 }
 
+/// How the password is shown to an HTTP upstream proxy.
+fn proxy_login(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    login: &mut crate::upstream::ProxyLogin,
+) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(login.label())
+        .show_ui(ui, |ui| {
+            for one in crate::upstream::ProxyLogin::ALL {
+                ui.selectable_value(login, one, one.label());
+            }
+        })
+        .response
+        .on_hover_text(
+            "Basic sends the password readable. \"As the proxy asks\" sends nothing before the proxy wants a login, and then takes the strongest it offers. With NTLM or Digest the password is never sent as Basic.",
+        );
+}
+
 pub fn upstream_options(app: &mut App, ui: &mut Ui) {
     ui.label(
         RichText::new("Upstream routing")
@@ -1571,9 +1590,13 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             );
             ui.add(
                 egui::TextEdit::singleline(&mut config.password)
+                    .password(true)
                     .desired_width(130.0)
                     .font(egui::TextStyle::Monospace),
             );
+            if config.kind == UpstreamKind::Http {
+                proxy_login(ui, "upstream_login", &mut config.login);
+            }
         });
         if config.kind == UpstreamKind::Socks5 {
             ui.horizontal(|ui| {
@@ -1624,7 +1647,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
         let mut swap = None;
         let mut menu = RowMenu::new("upstream_rules");
         egui::Grid::new("upstream_rules")
-            .num_columns(9)
+            .num_columns(10)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
                 for h in [
@@ -1635,6 +1658,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                     "Port",
                     "Username",
                     "Password",
+                    "Login",
                     "",
                     "",
                 ] {
@@ -1668,6 +1692,11 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                             .password(true)
                             .desired_width(90.0),
                     );
+                    if r.config.kind == UpstreamKind::Http {
+                        proxy_login(ui, ("upstream_rule_login", i), &mut r.config.login);
+                    } else {
+                        ui.label("");
+                    }
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(i > 0, egui::Button::new("Up").small())

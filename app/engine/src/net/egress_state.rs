@@ -488,6 +488,7 @@ mod idle_conns_tests {
                                 username: username.into(),
                                 password: password.into(),
                                 bypass: Vec::new(),
+                                login: Default::default(),
                             });
                         }
                     }
@@ -497,6 +498,12 @@ mod idle_conns_tests {
         for bypass in [vec![""], vec!["a"], vec!["a", "b"], vec!["a\", \"b"]] {
             all.push(UpstreamConfig {
                 bypass: bypass.into_iter().map(String::from).collect(),
+                ..route(true)
+            });
+        }
+        for login in webprobe_upstream::upstream::ProxyLogin::ALL {
+            all.push(UpstreamConfig {
+                login,
                 ..route(true)
             });
         }
@@ -510,7 +517,7 @@ mod idle_conns_tests {
                 }
             }
         }
-        // Every field takes part: the struct has exactly these six, so a
+        // Every field takes part: the struct has exactly these seven, so a
         // field added later must be listed here (and is compared by the
         // derive).
         let UpstreamConfig {
@@ -520,6 +527,7 @@ mod idle_conns_tests {
             username: _,
             password: _,
             bypass: _,
+            login: _,
         } = route(true);
     }
 

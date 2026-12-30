@@ -9,6 +9,7 @@
 use webprobe_support::streaming::ResponseSink;
 use webprobe_support::util;
 use webprobe_upstream::ntlm;
+use webprobe_upstream::proxy_login;
 use webprobe_upstream::upstream::{UpstreamConfig, UpstreamKind, absolute_form_request};
 
 use super::conn_reuse::{Exchanged, SendConn, exchange_noting};
@@ -46,21 +47,35 @@ fn key_of(config: &UpstreamConfig) -> IdleKey {
 /// Whether `resp` is a proxy's 407 that asks for NTLM, and there is a login to
 /// answer it with.
 pub(super) fn wanted(config: &UpstreamConfig, resp: &[u8]) -> bool {
-    if config.kind != UpstreamKind::Http || config.username.is_empty() {
+    if config.kind != UpstreamKind::Http || config.username.is_empty() || !config.login.takes_ntlm()
+    {
         return false;
     }
     let (status, values) = asked(resp);
     status == "407" && values.iter().any(|v| ntlm::offered(v))
 }
 
-/// Whether the proxy has asked for NTLM before: then the login comes first.
+/// Whether `resp` is a proxy's 407 to `request`, as it was sent, that another
+/// login answers: the request can be sent again. NTLM is for [`wanted`].
+pub(super) fn answers(config: &UpstreamConfig, resp: &[u8], request: &[u8]) -> bool {
+    let (status, values) = asked(resp);
+    if status != "407" {
+        return false;
+    }
+    let sent = util::get_header(&util::parse_http(request).headers, "Proxy-Authorization");
+    proxy_login::answer(config, &values, sent.as_deref())
+}
+
+/// Whether the login is NTLM, by the user's choice or because the proxy has
+/// asked for it: then it comes first.
 pub(super) fn known(shared: &Shared, config: &UpstreamConfig) -> bool {
     if config.kind != UpstreamKind::Http || config.username.is_empty() {
         return false;
     }
+    webprobe_upstream::upstream::settle_login(config);
     let logins: ProxyLogins = shared.tool_state.get_or_insert();
     let wanted = logins.wanted.lock();
-    wanted.contains(&key_of(config))
+    proxy_login::is_ntlm(config) || wanted.contains(&key_of(config))
 }
 
 /// Send `request` (origin form) for `host:port` on a connection that is logged
@@ -135,7 +150,9 @@ pub(super) fn send(
     let challenge = values.iter().find_map(|v| ntlm::challenge_of(v));
     let full = match challenge {
         Some(challenge) if open && status == "407" => {
-            let answer = ntlm::authenticate_header(challenge, &config.username, &config.password)
+            let (user, password) = (&config.username, &config.password);
+            let version = config.login.ntlm_version();
+            let answer = ntlm::authenticate_header(challenge, user, password, version)
                 .map_err(|e| e.to_string())?;
             login(&last, &answer)
         }
@@ -148,6 +165,7 @@ pub(super) fn send(
         // connection left to answer on: the proxy's own words are the result.
         _ => {
             logins.wanted.lock().remove(&key);
+            proxy_login::forget(config);
             return Ok((resp, PROTOCOL, Some(timing), false, Vec::new()));
         }
     };
@@ -262,7 +280,8 @@ mod tests {
     #[test]
     fn a_plain_target_is_reached_through_a_proxy_that_wants_ntlm() {
         let seen = Seen::default();
-        let shared = through(proxy(seen.clone()), WORD);
+        let port = proxy(seen.clone());
+        let shared = through(port, WORD);
         let post = b"POST /up HTTP/1.1\r\nHost: a.test\r\nContent-Length: 5\r\n\r\nhello";
         assert_eq!(status(&send_raw(&shared, "a.test", 80, post)), "200");
         // Another host over the same login.
@@ -272,7 +291,13 @@ mod tests {
         assert_eq!(
             *seen.lock(),
             [
-                (0, up.clone(), "basic", 5),
+                // What it wants is asked first, with a page of its own.
+                (
+                    0,
+                    format!("GET http://127.0.0.1:{port}/ HTTP/1.1"),
+                    "none",
+                    0
+                ),
                 (1, up.clone(), "negotiate", 0),
                 (1, up, "answer", 5),
                 (1, "GET http://b.test:80/b HTTP/1.1".into(), "none", 0),
@@ -287,6 +312,6 @@ mod tests {
         let get = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
         assert_eq!(status(&send_raw(&shared, "a.test", 80, get)), "407");
         let kinds: Vec<_> = seen.lock().iter().map(|s| s.2).collect();
-        assert_eq!(kinds, ["basic", "negotiate", "answer"]);
+        assert_eq!(kinds, ["none", "negotiate", "answer"]);
     }
 }
