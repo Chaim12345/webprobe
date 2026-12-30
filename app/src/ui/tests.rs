@@ -5382,6 +5382,32 @@ fn dashboard_audit_items_show_phases_insertion_points_and_times() {
     }
 }
 
+/// The Issues tab of a scan task has the task's issues and none of the
+/// controls of the live audit and of single scans.
+#[test]
+fn the_issues_of_a_scan_task_come_without_the_live_audits_controls() {
+    let mut app = App::new(net::Shared::in_memory());
+    webprobe_core::tasks::set_engine_paused(&app.shared, true);
+    let audit = crate::tasks::TaskKind::Audit(Vec::new());
+    let id = crate::tasks::enqueue(&app.shared, "Audit one", audit);
+    app.dash.sub = 2;
+    let ctx = egui::Context::default();
+    let shows = |app: &mut App, card, want: &str| {
+        app.dash.task = card;
+        painted_frame(&ctx, Vec::new(), app, target::dashboard);
+        has_text(
+            &painted_frame(&ctx, Vec::new(), app, target::dashboard),
+            want,
+        )
+    };
+    use crate::dash_view::DashCard;
+    for control in ["Scan speed", "live passive scan of proxied traffic"] {
+        assert!(!shows(&mut app, DashCard::Task(id), control), "{control}");
+        assert!(shows(&mut app, DashCard::Audit, control), "{control}");
+    }
+    assert!(shows(&mut app, DashCard::Task(id), "Report issues"));
+}
+
 /// "Rename task" on a task's card opens the dialog with the task's name, and
 /// Enter keeps what it holds.
 #[test]
