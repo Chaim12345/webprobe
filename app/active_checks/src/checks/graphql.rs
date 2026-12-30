@@ -492,7 +492,7 @@ impl RequestCheck for SpoofableClientIp {
 /// `x-requested-with` — from a raw request (burp.Zii_.java:25-64),
 /// returning the rewritten request and the names removed.
 /// Bare-LF headers are not stripped; this helper expects CRLF.
-fn strip_auth_headers(raw: &[u8]) -> (Vec<u8>, Vec<String>) {
+pub(super) fn strip_auth_headers(raw: &[u8]) -> (Vec<u8>, Vec<String>) {
     let Some(end) = util::find_head_end(raw) else {
         return (raw.to_vec(), Vec::new());
     };
