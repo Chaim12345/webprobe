@@ -2975,6 +2975,10 @@ fn default_hide_items() -> String {
     "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg".into()
 }
 
+fn default_show_items() -> String {
+    "asp,aspx,jsp,php".into()
+}
+
 fn default_show_status() -> [bool; 4] {
     [true; 4]
 }
@@ -3029,6 +3033,10 @@ pub struct ProjectHistoryFilter {
     #[serde(default = "default_hide_items")]
     pub hide_items: String,
     #[serde(default)]
+    pub show_specific: bool,
+    #[serde(default = "default_show_items")]
+    pub show_items: String,
+    #[serde(default)]
     pub hide_without_response: bool,
     #[serde(default)]
     pub only_parameterized: bool,
@@ -3065,6 +3073,8 @@ impl Default for ProjectHistoryFilter {
             show_status: default_show_status(),
             hide_specific: true,
             hide_items: default_hide_items(),
+            show_specific: false,
+            show_items: default_show_items(),
             hide_without_response: false,
             only_parameterized: false,
             hidden_sources: Vec::new(),
@@ -3196,7 +3206,8 @@ impl MessageSearch {
 }
 
 /// Whether `extension`, with or without its dot, is in a list with commas.
-fn lists_extension(list: &str, extension: &str) -> bool {
+/// Whether a filter's comma separated `list` has `extension`.
+pub fn lists_extension(list: &str, extension: &str) -> bool {
     let extension = extension.trim_start_matches('.');
     let mut listed = list.split(',').map(|x| x.trim().trim_start_matches('.'));
     !extension.is_empty() && listed.any(|x| x.eq_ignore_ascii_case(extension))
@@ -6461,6 +6472,8 @@ mod tests {
                 show_status: [false, true, false, true],
                 hide_specific: false,
                 hide_items: "php".into(),
+                show_specific: true,
+                show_items: "json".into(),
                 hide_without_response: true,
                 only_parameterized: true,
                 hidden_sources: vec!["scanner".into()],
