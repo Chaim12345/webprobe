@@ -2105,12 +2105,6 @@ impl HistoryFilter {
         {
             self.listener = port.trim().to_string();
         }
-        if v.pointer("/filter_mode")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| m != "SETTINGS")
-        {
-            notes.push("proxy.http_history_display_filter.filter_mode: a script is not run from an options file; add it to the Bambda library. The settings filter is used".to_string());
-        }
     }
 }
 
@@ -2195,11 +2189,5 @@ mod burp_options_tests {
         assert!(f.only_commented && !f.only_highlighted);
         assert_eq!(out["by_annotation"]["show_only_commented_items"], true);
         assert!(notes.is_empty(), "{notes:?}");
-        let script = serde_json::json!({"filter_mode": "BAMBDA"});
-        f.apply_burp_options(&script, &mut notes);
-        assert!(
-            notes.len() == 1 && notes[0].contains("not run"),
-            "{notes:?}"
-        );
     }
 }
