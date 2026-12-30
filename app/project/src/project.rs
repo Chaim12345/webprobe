@@ -1720,10 +1720,6 @@ pub struct ProjectWsService {
     pub listener: u16,
 }
 
-fn is_zero_port(port: &u16) -> bool {
-    *port == 0
-}
-
 /// Put the listeners of saved connections back, by the ids `renamed` gives
 /// them ([`crate::net::WsState::replace_history_with`]).
 pub fn restore_ws_listeners(
