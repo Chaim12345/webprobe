@@ -29,6 +29,7 @@ pub(crate) fn history_cache_key(
             .filter(|_| filter.in_scope_only)
             .map(net::ScopeRules::cache_key)
             .unwrap_or_default(),
+        annotations: None,
     }
 }
 
@@ -871,7 +872,7 @@ fn proxy_history_with_browser_launcher(
     if let Some(row) = app.hist.sel.and_then(|id| open_rows.became(id)) {
         app.hist.sel = Some(row);
     }
-    let key = history_cache_key(
+    let mut key = history_cache_key(
         &app.hist.filter,
         app.hist.table.sort_col,
         app.hist.table.sort_asc,
@@ -881,6 +882,7 @@ fn proxy_history_with_browser_launcher(
         app.bambdas.tables.history.column_version(),
         scope.as_ref(),
     );
+    key.annotations = crate::hist_view::annotations_seen(&app.hist.filter, &app.shared.history);
     // A long history is gone through on a worker thread, and the view on
     // screen stays until the new one is there.
     // `None`: rows the view was made from are gone.

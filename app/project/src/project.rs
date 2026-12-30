@@ -3037,6 +3037,10 @@ pub struct ProjectHistoryFilter {
     #[serde(default = "default_show_items")]
     pub show_items: String,
     #[serde(default)]
+    pub only_commented: bool,
+    #[serde(default)]
+    pub only_highlighted: bool,
+    #[serde(default)]
     pub hide_without_response: bool,
     #[serde(default)]
     pub only_parameterized: bool,
@@ -3075,6 +3079,8 @@ impl Default for ProjectHistoryFilter {
             hide_items: default_hide_items(),
             show_specific: false,
             show_items: default_show_items(),
+            only_commented: false,
+            only_highlighted: false,
             hide_without_response: false,
             only_parameterized: false,
             hidden_sources: Vec::new(),
@@ -6474,6 +6480,8 @@ mod tests {
                 hide_items: "php".into(),
                 show_specific: true,
                 show_items: "json".into(),
+                only_commented: true,
+                only_highlighted: true,
                 hide_without_response: true,
                 only_parameterized: true,
                 hidden_sources: vec!["scanner".into()],
