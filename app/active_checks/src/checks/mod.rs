@@ -46,6 +46,7 @@ mod grpc_checks;
 mod idor_by_name;
 mod idor_checks;
 mod js_expression;
+pub use js_expression::JsExpression;
 mod json_markup_xss;
 mod jsonp_checks;
 mod jwt_extra_checks;

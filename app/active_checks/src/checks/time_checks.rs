@@ -413,8 +413,7 @@ impl PointCheck for ServerSideJsInjection {
             webprobe_variations::Accuracy::Normal => 3,
             webprobe_variations::Accuracy::MinimizeFalsePositives => 6,
         };
-        // WebProbe extra: what the expression comes to, before the waits.
-        if crate::scan_config::run_extra_checks(&cx.shared) && js_expression::probe(cx, ip) {
+        if js_expression::was_found(cx, pt.idx) {
             cx.progress();
             return;
         }

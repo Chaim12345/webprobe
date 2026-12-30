@@ -348,6 +348,7 @@ fn registry_order_is_pinned() {
         points,
         [
             "active.regular-expression-dos",
+            "active.server-side-js-expression",
             "active.light-probes",
             "active.external-interaction",
             "active.os-command-injection",
