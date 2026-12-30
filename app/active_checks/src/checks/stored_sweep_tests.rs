@@ -89,13 +89,19 @@ fn batch(port: u16, limit: usize, paths: &[&str]) -> Arc<Shared> {
             https: false,
         });
     }
-    let first = run.stored.item(0).unwrap();
-    let points = audit_points(&first.req, &Default::default());
-    let point = points.iter().find(|p| p.name == "note").unwrap();
-    let token = run.stored.token(0, point);
-    let planted = inject_payload(&first.req, point, &token);
-    run.stored.note_injection(&token, planted.as_bytes(), None);
+    plant(&shared, 0);
     shared
+}
+
+/// Give the `note` of item `index` its token.
+fn plant(shared: &Shared, index: usize) {
+    let run = shared.scan.run();
+    let item = run.stored.item(index).unwrap();
+    let points = audit_points(&item.req, &Default::default());
+    let point = points.iter().find(|p| p.name == "note").unwrap();
+    let token = run.stored.token(index, point);
+    let planted = inject_payload(&item.req, point, &token);
+    run.stored.note_injection(&token, planted.as_bytes(), None);
 }
 
 /// The pages the token was found on, in the order they were noted.
@@ -165,4 +171,34 @@ fn a_page_left_out_as_a_copy_is_looked_at() {
     let asked = seen.lock().unwrap().asked.clone();
     assert_eq!(asked.iter().filter(|p| *p == "/copy").count(), 1);
     assert_eq!(run.stored.items().len(), 2);
+}
+
+/// #1458: with too many pages for rounds, every token is put back once, and the
+/// audited pages and the copies are looked at after that. The copies had a round
+/// of their own, which sent every storing request of the scan another time.
+#[test]
+fn many_tokens_are_put_back_once_for_audited_pages_and_copies() {
+    let (port, seen) = site(1);
+    let paths: Vec<String> = (0..46).map(|i| format!("/save{i}?note=old")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).chain(["/a"]).collect();
+    let shared = batch(port, 1, &paths);
+    let run = shared.scan.run();
+    for item in 1..46 {
+        plant(&shared, item);
+    }
+    for i in 0..12 {
+        let mut copy = run.stored.item(46).unwrap();
+        copy.req = copy.req.replace("GET /a ", &format!("GET /copy{i} "));
+        copy.entry.path = format!("/copy{i}");
+        run.stored.add_copy(copy);
+    }
+    sweep_retrievals(&shared, 0);
+    let asked = seen.lock().unwrap().asked.clone();
+    let times = |start: &str| asked.iter().filter(|p| p.starts_with(start)).count();
+    assert_eq!(times("/save7?note=zwq7"), 1, "{asked:?}");
+    assert_eq!(times("/save7?note=old"), 1, "{asked:?}");
+    assert_eq!((times("/a"), times("/copy")), (1, 12), "{asked:?}");
+    let found = found_on(&shared);
+    assert_eq!(found.len(), 13, "the page and its copies: {found:?}");
+    assert_eq!(run.stored.items().len(), 47);
 }

@@ -171,6 +171,11 @@ impl StoredInputs {
         }
     }
 
+    /// How many pages of [`StoredInputs::add_copy`] have not been taken yet.
+    pub fn copies_waiting(&self) -> usize {
+        self.inner.lock().copies.len()
+    }
+
     /// The pages of [`StoredInputs::add_copy`] with the index that names each
     /// from now on. For the end of the audit: no item may be added after it.
     pub fn take_copies(&self) -> Vec<(usize, Item)> {
