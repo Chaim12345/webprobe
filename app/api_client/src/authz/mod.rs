@@ -659,7 +659,7 @@ pub fn check_ready(shared: &Arc<Shared>) -> Result<(), AuthzError> {
 pub fn login_step_from_history(shared: &Shared, id: u64) -> Result<String, AuthzError> {
     let e = shared.history.get(id).ok_or(AuthzError::NoItem(id))?;
     let raw = util::origin_form(&e.req_raw);
-    Ok(crate::macros::step_text(&raw, e.https, &[]))
+    Ok(crate::net::recorded_step(&e, &raw, Vec::new()))
 }
 
 /// [`parse_identities`] where an identity may also name its login as

@@ -4076,9 +4076,16 @@ pub fn export_macros(macros: &[crate::net::Macro]) -> Value {
                 .enumerate()
                 .map(|(i, step)| {
                     let p = webprobe_support::util::parse_http(&step.request);
-                    let host =
-                        webprobe_support::util::get_header(&p.headers, "Host").unwrap_or_default();
-                    let scheme = if step.https { "https" } else { "http" };
+                    let (scheme, default_port) = match step.https {
+                        true => ("https", 443),
+                        false => ("http", 80),
+                    };
+                    let host = match &step.to {
+                        Some((host, port)) if *port == default_port => host.clone(),
+                        Some((host, port)) => format!("{host}:{port}"),
+                        None => webprobe_support::util::get_header(&p.headers, "Host")
+                            .unwrap_or_default(),
+                    };
                     let mut params: Vec<Value> = Vec::new();
                     for (name, at) in &step.derive {
                         let (kind, original) = crate::macros::param_location(&step.request, name)
@@ -4132,25 +4139,15 @@ pub fn export_macros(macros: &[crate::net::Macro]) -> Value {
         .collect();
     json!({ "macros": list })
 }
-/// The server a macro item's `url` names and the one its request is sent to
-/// here, when they differ. A step is sent where its Host header says.
-fn other_server(item: &Value, request: &[u8]) -> Option<(String, String)> {
+/// The server that a macro item's `url` names, which is where Burp sends its
+/// request, whatever the Host header says: host, port, and whether over TLS.
+fn item_server(item: &Value) -> Option<(String, u16, bool)> {
     let url = item.get("url").and_then(Value::as_str)?;
     let (scheme, rest) = url.split_once("://")?;
-    let default_port = if scheme.eq_ignore_ascii_case("https") {
-        443
-    } else {
-        80
-    };
+    let https = scheme.eq_ignore_ascii_case("https");
     let authority = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
-    let named = |head: &[u8]| {
-        let (host, port) =
-            crate::net::host_of(&webprobe_support::util::parse_http(head), default_port);
-        format!("{}:{port}", host.to_ascii_lowercase())
-    };
-    let says = named(format!("GET / HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes());
-    let goes = named(request);
-    (says != goes).then_some((says, goes))
+    let (host, port) = crate::net::split_host_port(authority, if https { 443 } else { 80 });
+    Some((host, port, https))
 }
 
 /// Read Burp's `sessions.macros` (the object holding the `macros` array)
@@ -4192,25 +4189,15 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
                 ));
                 continue;
             }
-            if let Some((says, goes)) = other_server(item, &bytes) {
-                notes.push(format!(
-                    "macro {name:?} item {}: its URL is on {says}; it is sent to {goes}, which its Host header names",
-                    i + 1
-                ));
-            }
             let flag = |k: &str| item.get(k).and_then(Value::as_bool).unwrap_or(true);
             let mut step = crate::macros::Step {
-                request: bytes,
-                https: item
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .is_some_and(|u| u.to_ascii_lowercase().starts_with("https:")),
-                derive: Vec::new(),
-                preset: Vec::new(),
                 use_cookies: flag("use_request_cookies"),
                 accept_cookies: flag("accept_response_cookies"),
-                capture: Vec::new(),
+                ..crate::macros::plain_step(&bytes)
             };
+            if let Some((host, port, https)) = item_server(item) {
+                crate::net::aim_step(&mut step, (&host, port, https));
+            }
             for p in item
                 .get("request_parameters")
                 .and_then(Value::as_array)
@@ -4742,17 +4729,18 @@ mod sequencer_option_tests {
 mod macro_tests {
     use super::*;
 
-    /// #2158: a step is sent where its Host header says, so a URL on another
-    /// server is named; so are a word that is not known and a step without a
-    /// request.
+    /// #2158: a step is sent to the server of its URL, also when its Host header
+    /// names another one, and goes back to Burp with that URL. A word that is
+    /// not known and a step without a request are named.
     #[test]
-    fn what_a_macro_item_says_otherwise_than_its_request_is_named() {
+    fn a_macro_item_is_sent_to_the_server_of_its_url() {
         let item = |url: &str, host: &str| json!({"url": url, "request": format!("GET /a HTTP/1.1\r\nHost: {host}\r\n\r\n")});
         let read = |items: Vec<Value>| {
             let (mut macros, mut notes) = (Vec::new(), Vec::new());
             let file = json!({"macros": [{"description": "m", "items": items}]});
             apply_macros(&file, &mut macros, &mut notes);
-            (crate::macros::parse(&macros[0].request).len(), notes)
+            let steps = crate::macros::parse(&macros[0].request);
+            (steps, notes, export_macros(&macros))
         };
         for (url, host) in [
             ("http://a.test/a", "A.test"),
@@ -4760,21 +4748,26 @@ mod macro_tests {
             ("https://a.test/a", "a.test:443"),
             ("http://[::1]:8080/a", "[::1]:8080"),
         ] {
-            assert_eq!(read(vec![item(url, host)]), (1, Vec::new()), "{url}");
+            let (steps, notes, _) = read(vec![item(url, host)]);
+            assert_eq!((steps.len(), &steps[0].to), (1, &None), "{url}");
+            assert!(notes.is_empty(), "{notes:?}");
         }
-        for (url, host) in [
-            ("http://a.test:8080/a", "a.test"),
-            ("https://a.test/a", "b.test"),
+        for (url, host, port, https) in [
+            ("http://a.test:8080/a", "a.test", 8080, false),
+            ("https://a.test/a", "b.test", 443, true),
+            ("http://a.test:443/a", "a.test:443", 443, false),
         ] {
-            let (steps, notes) = read(vec![item(url, host)]);
-            assert_eq!((steps, notes.len()), (1, 1), "{notes:?}");
-            assert!(notes[0].contains("its URL is on a.test:"), "{notes:?}");
+            let (steps, notes, out) = read(vec![item(url, host)]);
+            assert!(notes.is_empty(), "{notes:?}");
+            let goes = crate::net::step_target(&steps[0], &steps[0].request);
+            assert_eq!(goes, ("a.test".to_string(), port, https));
+            assert_eq!(out["macros"][0]["items"][0]["url"], url);
         }
         let mut odd = item("http://a.test/a", "a.test");
         odd["request_parameters"] =
             json!([{"name": "p", "type": "url", "parameter_handling": "moon"}]);
-        let (steps, notes) = read(vec![odd, json!({"url": "http://a.test/"})]);
-        assert_eq!((steps, notes.len()), (1, 2), "{notes:?}");
+        let (steps, notes, _) = read(vec![odd, json!({"url": "http://a.test/"})]);
+        assert_eq!((steps.len(), notes.len()), (1, 2), "{notes:?}");
         assert!(
             notes[0].contains("moon") && notes[1].contains("no request"),
             "{notes:?}"
