@@ -6,13 +6,15 @@
 //!   request that carries credentials in a header (`Authorization`, or an
 //!   API-key header such as `X-Api-Key`) and no cookie is sent again
 //!   without them. The same successful answer means the operation does not
-//!   need them. A made-up credential is also tried. When it is refused
-//!   while no credential at all is accepted, the server checks credentials
-//!   only when they are given (Medium, Firm). When any value and none get
-//!   the same data, nothing looks at the credentials, and the operation may
-//!   simply be public (Information, Tentative). A page or a file is then
-//!   not named: a client, or a session rule, adds its credentials to every
-//!   request, so they say nothing about it.
+//!   need them. A made-up credential is also tried. When it gets another
+//!   answer while no credential at all is accepted, the server checks
+//!   credentials only when they are given (Medium, Firm). When any value
+//!   and none get the same data, nothing looks at the credentials: the
+//!   check is missing, or the operation is public (Low, Tentative). A page
+//!   or a file is then not named: a client, or a session rule, adds its
+//!   credentials to every request, so they say nothing about it. When the
+//!   made-up one gets no answer, or one that says nothing about it (429,
+//!   502 to 504), that is not known (Medium, Tentative).
 //! - **Older API version still served** (API9, improper inventory): for a
 //!   path with a version segment (`/v3/`), the lower versions are tried.
 //!   One that answers with a success, while a made-up version (`/v987/`)
@@ -78,6 +80,27 @@ pub fn same_answer(a: &[u8], b: &[u8]) -> bool {
     }
     let (la, lb) = (ba.len().max(1), bb.len().max(1));
     la.min(lb) * 10 >= la.max(lb) * 9
+}
+
+/// What the server did with a made-up credential.
+#[derive(Clone, Copy, PartialEq)]
+enum MadeUp {
+    /// It got another answer than the right one.
+    Refused(u16),
+    /// It got the same answer as the right one.
+    Accepted,
+    /// No answer, or one about the server's load and not the credential.
+    Unknown,
+}
+
+impl MadeUp {
+    fn of(base: &[u8], answer: Option<&[u8]>) -> Self {
+        match answer.map(|a| (a, status(a))) {
+            None | Some((_, 0 | 429 | 502..=504)) => Self::Unknown,
+            Some((a, _)) if same_answer(base, a) => Self::Accepted,
+            Some((_, code)) => Self::Refused(code),
+        }
+    }
 }
 
 /// The names of the credential headers a request carries.
@@ -146,31 +169,31 @@ impl RequestCheck for ApiAuthNotEnforced {
             };
             forged = util::replace_or_add_header(&forged, h, &value);
         }
-        let refused = rec
-            .send(cx, "forged", &forged)
-            .is_some_and(|r| matches!(status(&r), 401 | 403));
-        if !refused && !is_api_data(base) {
+        let answer = rec.send(cx, "forged", &forged);
+        let made_up = MadeUp::of(base, answer.as_deref());
+        if made_up == MadeUp::Accepted && !is_api_data(base) {
             return;
         }
         let names = creds.join(", ");
-        let (severity, confidence, why) = if refused {
-            (
+        let (severity, confidence, why) = match made_up {
+            MadeUp::Refused(code) => (
                 "medium",
                 "Firm",
                 format!(
-                    " A made-up value of the same header{} was refused ({}), so the server checks credentials only when they are given.",
+                    " A made-up value of the same header{} was not accepted (status {code}), so the server checks credentials only when they are given.",
                     if creds.len() > 1 { "s" } else { "" },
-                    rec.last("forged")
-                        .and_then(|e| e.response.map(|r| status(&r).to_string()))
-                        .unwrap_or_default()
                 ),
-            )
-        } else {
-            (
-                "info",
+            ),
+            MadeUp::Accepted => (
+                "low",
                 "Tentative",
                 " A made-up value was accepted too, so nothing looks at the credentials. The operation may be meant to be public; check whether it returns data that should need a login.".to_string(),
-            )
+            ),
+            MadeUp::Unknown => (
+                "medium",
+                "Tentative",
+                " A made-up value got no answer that shows whether it is checked.".to_string(),
+            ),
         };
         let desc = format!(
             "The request was sent again without its <b>{}</b> header{} and got the same successful answer (status {}) as with {}.{why} An attacker can call this operation without credentials.",
