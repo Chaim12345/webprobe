@@ -4937,13 +4937,13 @@ mod tests {
     }
 
     #[test]
-    fn runtime_file_reads_lines_skips_blanks_and_trims_cr() {
+    fn runtime_file_reads_lines_keeps_blanks_and_trims_cr() {
         let path = temp_file("payloads.txt", "one\r\ntwo\n\nthree\n");
         let source = PayloadSource::RuntimeFile {
             path: path.to_string_lossy().into_owned(),
         };
-        assert_eq!(source.generate(), ["one", "two", "three"]);
-        assert_eq!(source.len(), 3);
+        assert_eq!(source.generate(), ["one", "two", "", "three"]);
+        assert_eq!(source.len(), 4);
         let _ = std::fs::remove_file(path);
     }
 

@@ -339,11 +339,11 @@ mod tests {
         let mut app = app(source(&path));
         // A quick worker may have answered before the first call returns.
         let first = counts(&app).requests;
-        assert!(first == COUNTING || first == "3", "{first}");
-        assert_eq!(settled(&app).requests, "3");
+        assert!(first == COUNTING || first == "4", "{first}");
+        assert_eq!(settled(&app).requests, "4");
         assert!(app.intr.x.counts.borrow().pending.is_none());
-        std::fs::write(&path, b"one\ntwo\nthree\nfour\n").unwrap();
-        assert_eq!(settled(&app).sets[0].count, "4");
+        std::fs::write(&path, b"one\ntwo\nthree\nfour\nfive\n").unwrap();
+        assert_eq!(settled(&app).sets[0].count, "5");
         std::fs::remove_file(&path).unwrap();
         app.intr.sources[0] = source(std::path::Path::new("/no/such/list"));
         let missing = settled(&app).sets[0].error.clone().unwrap();
