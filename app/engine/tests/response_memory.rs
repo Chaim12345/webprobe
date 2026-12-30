@@ -104,5 +104,5 @@ fn a_response_that_nothing_changes_is_not_copied_for_the_changes() {
     let times = peak as f64 / SIZE as f64;
     eprintln!("peak: {times:.2} times the response");
     // As it was received, and in the form that history shows.
-    assert!(times < 2.5, "{times:.2} times the response in memory");
+    assert!(times < 2.2, "{times:.2} times the response in memory");
 }

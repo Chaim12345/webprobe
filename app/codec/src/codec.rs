@@ -486,13 +486,14 @@ pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) 
     };
     let body = &raw[parts.head_len..];
     let kind = response_body_kind(&raw[..parts.head_len], method);
-    let decoded_body: Vec<u8> = match kind {
+    // Copied only when it is decoded: it can be large.
+    let decoded_body: std::borrow::Cow<'_, [u8]> = match kind {
         BodyKind::Chunked => match decode_chunked(body) {
-            Some((payload, _)) => payload,
-            None => body.to_vec(),
+            Some((payload, _)) => payload.into(),
+            None => body.into(),
         },
-        BodyKind::Length(n) => body[..n.min(body.len())].to_vec(),
-        _ => body.to_vec(),
+        BodyKind::Length(n) => body[..n.min(body.len())].into(),
+        _ => body.into(),
     };
     let encoding = util::get_header(&parts.headers, "Content-Encoding").unwrap_or_default();
     let decoded_body = if encoding.is_empty() {
@@ -503,7 +504,7 @@ pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) 
             return (raw.to_vec(), None);
         };
         cut = decoded.1;
-        decoded.0
+        decoded.0.into()
     };
     // Never show an encoded-but-not-decoded body as if it were text.
     let mut out = String::with_capacity(parts.head_len + decoded_body.len() + 32);

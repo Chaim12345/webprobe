@@ -5,5 +5,6 @@ server sent it, as the client would get it, and twice on its way into Proxy
 history. The first two were equal unless a rule, an extension or interception
 changed something.
 
-A second copy is now made only when one of them can change the response, and the
-received one is let go before history makes its own.
+Now it is there twice: as it was received, and in the form that history keeps. A
+further copy is made only when one of them can change the response, or when its
+body has to be unpacked.
