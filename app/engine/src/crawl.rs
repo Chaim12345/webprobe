@@ -2976,7 +2976,13 @@ const CLICKABLES_JS: &str = r#"(() => {
   const sel = 'button, [role=button], [role=menuitem], [role=tab], [onclick], a:not([href]), [mat-button], [mat-icon-button], [mat-raised-button]';
   const els = Array.from(document.querySelectorAll(sel)).filter(e => {
     if (e.offsetParent === null || e.disabled) return false;
-    if (e.closest('form') && (e.type === 'submit' || e.getAttribute('type') === 'submit')) return false;
+    // The form step presses these, and leaves out what destroys something.
+    // From the attribute too: not every engine reports `type` for a button
+    // that names none.
+    const named = (e.getAttribute('type') || '').toLowerCase();
+    const submits = e.type === 'submit' || named === 'submit'
+      || (e.tagName === 'BUTTON' && !['button', 'reset'].includes(named));
+    if (submits && (e.closest('form') || e.hasAttribute('form'))) return false;
     return true;
   });
   window.__wpClick = els;

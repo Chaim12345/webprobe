@@ -14,8 +14,11 @@ fn asked_of_the_form(crawl: impl Fn(&Arc<crate::net::Shared>, String)) -> Vec<St
     let seen = asked.clone();
     let port = lab_serve(l, move |_, path, _| {
         seen.lock().unwrap().push(path.to_string());
+        // Some engines do not report `type` for a button that names none; the
+        // script makes every browser one of them.
         let text = if path == "/" {
-            "<form action=/q method=get><input name=qty type=number min=1 max=10>\
+            "<script>Object.defineProperty(HTMLButtonElement.prototype, 'type', {get: () => undefined})</script>\
+             <form action=/q method=get><input name=qty type=number min=1 max=10>\
              <input name=code maxlength=4><input name=day type=date>\
              <button name=do value=preview>Preview</button>\
              <button name=do value=save>Save</button>\
