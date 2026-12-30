@@ -2,18 +2,23 @@
 //! its passive and active phase, and the insertion points the audit used
 //! (Burp's Passive phases / Active phases / JavaScript phases, insertion
 //! point and time columns, and Insertion points pane). Kept in the session's
-//! tool state, by history entry id.
+//! tool state, by history entry id; what a scan crawled is in no history, so
+//! those items are kept here too, by task and under ids of their own.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use webprobe_session::history::ProxyHistory;
 use webprobe_support::sync::Mutex;
 use webprobe_support::util::now_secs;
 
-use crate::net::Shared;
+use crate::net::{HistEntry, Shared};
 
 /// Records kept at most; the oldest (lowest id) go first.
 const MAX_RECORDS: usize = 100_000;
+
+/// The ids of the items a scan crawled start here, above every history id.
+const FIRST_CRAWLED: u64 = 1 << 40;
 
 /// Where one phase of an item's audit stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +87,10 @@ pub struct AuditRecords(Arc<Mutex<Records>>);
 struct Records {
     by_id: BTreeMap<u64, AuditRecord>,
     revision: u64,
+    /// Ids given to crawled items so far.
+    crawled: u64,
+    /// The items each scan task crawled and audits.
+    by_task: BTreeMap<u64, Arc<ProxyHistory>>,
 }
 
 impl AuditRecords {
@@ -91,6 +100,43 @@ impl AuditRecords {
 
     pub fn get(&self, id: u64) -> Option<AuditRecord> {
         self.0.lock().by_id.get(&id).cloned()
+    }
+
+    /// Give the crawled `items` of scan task `task` ids of their own, and list
+    /// them as the task's. A crawl numbers its items from the start each
+    /// time, which are the ids of other items, in the history and in other
+    /// scans.
+    pub fn list<'a>(&self, task: u64, items: impl Iterator<Item = &'a mut HistEntry>) {
+        let mut listed = Vec::new();
+        let of_task = {
+            let mut records = self.0.lock();
+            for item in items {
+                item.id = FIRST_CRAWLED + records.crawled;
+                records.crawled += 1;
+                listed.push(item.clone());
+            }
+            Arc::clone(records.by_task.entry(task).or_default())
+        };
+        of_task.extend(listed);
+    }
+
+    /// The items scan task `task` crawled and audits, in the order planned;
+    /// None before its audit starts, and for a task that was given its items.
+    pub fn items_of(&self, task: u64) -> Option<Arc<ProxyHistory>> {
+        self.0.lock().by_task.get(&task).cloned()
+    }
+
+    /// Task `task` was removed from the list.
+    pub fn forget_task(&self, task: u64) {
+        self.0.lock().by_task.remove(&task);
+    }
+
+    /// Another project replaces this one, whose ids start anew.
+    pub fn clear(&self) {
+        let mut records = self.0.lock();
+        records.by_id.clear();
+        records.by_task.clear();
+        records.revision += 1;
     }
 
     /// Changes with every [`Self::update`].
@@ -115,6 +161,37 @@ impl AuditRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crawled_items_have_ids_of_their_own_in_every_scan() {
+        let records = AuditRecords::default();
+        records.update(1, |r| r.active = Some(Phase::Done));
+        let page = |path: &str| HistEntry {
+            id: 1,
+            path: path.into(),
+            ..Default::default()
+        };
+        let mut first = [page("/a"), page("/b")];
+        let mut second = [page("/c")];
+        records.list(7, first.iter_mut());
+        records.list(8, second.iter_mut());
+        for e in first.iter().chain(&second) {
+            assert_eq!(records.get(e.id), None, "{} has a record", e.path);
+            records.update(e.id, |r| r.passive = Some(Phase::Queued));
+        }
+        let paths = |task| {
+            let items = records.items_of(task).unwrap().snapshot();
+            items.into_iter().map(|e| e.path).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (paths(7), paths(8)),
+            (vec!["/a".into(), "/b".into()], vec!["/c".into()])
+        );
+        records.forget_task(7);
+        assert!(records.items_of(7).is_none() && records.items_of(8).is_some());
+        records.clear();
+        assert!(records.items_of(8).is_none() && records.get(1).is_none());
+    }
 
     #[test]
     fn an_item_is_timed_from_its_first_running_phase_to_its_last() {

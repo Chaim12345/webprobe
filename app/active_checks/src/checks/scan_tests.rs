@@ -6432,9 +6432,7 @@ fn an_audit_records_its_phases_and_insertion_points() {
         timing: None,
     };
     audit_requests(&shared, vec![entry]);
-    let record = audit_record::AuditRecords::of(&shared)
-        .get(31)
-        .expect("recorded");
+    let record = record_of_the_one_item(&shared);
     assert_eq!(record.passive, Some(audit_record::Phase::Done));
     assert_eq!(record.active, Some(audit_record::Phase::Done));
     for name in ["alpha", "beta"] {
@@ -7178,10 +7176,18 @@ fn the_end_of_the_time_ends_the_item_being_audited() {
         since.elapsed()
     );
     assert!(asked.load(Ordering::SeqCst) > 1, "the audit had begun");
-    let record = audit_record::AuditRecords::of(&shared).get(7).unwrap();
+    let record = record_of_the_one_item(&shared);
     assert_eq!(record.active, Some(audit_record::Phase::Stopped));
     drop(limit);
     assert!(!shared.scan.run().stop.load(Ordering::SeqCst));
+}
+
+/// The audit record of the one item audited without a task.
+fn record_of_the_one_item(shared: &net::Shared) -> audit_record::AuditRecord {
+    let records = audit_record::AuditRecords::of(shared);
+    let items = records.items_of(0).expect("listed").snapshot();
+    assert_eq!(items.len(), 1);
+    records.get(items[0].id).expect("recorded")
 }
 
 /// RV-3 (#1299) from a real send: a newsletter form mails whatever

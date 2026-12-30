@@ -5219,6 +5219,53 @@ fn dashboard_audit_items_follow_every_change() {
     assert!(app.dash.task == crate::dash_view::DashCard::Audit);
 }
 
+/// A scan's Audit items are the pages it crawled, numbered from 1 and with
+/// their own phases; proxy traffic to the same site is not among them.
+#[test]
+fn dashboard_audit_items_of_a_scan_are_the_pages_it_crawled() {
+    use webprobe_core::scan::audit_record::{AuditRecords, Phase};
+    webprobe_core::scan::register_task_ops();
+    let shared = net::Shared::in_memory();
+    webprobe_core::tasks::set_engine_paused(&shared, true);
+    let page = |id: u64, path: &str| net::HistEntry {
+        id,
+        host: "a.test".into(),
+        port: 80,
+        path: path.into(),
+        audited: true,
+        ..Default::default()
+    };
+    shared.history.push(page(1, "/browsed"));
+    let mut app = App::new(shared.clone());
+    let kind = crate::tasks::TaskKind::CrawlAudit {
+        urls: vec!["http://a.test/".into()],
+        audit_only: false,
+    };
+    let task = crate::tasks::enqueue(&shared, "Crawl and audit", kind);
+    app.dash.task = crate::dash_view::DashCard::Task(task);
+    app.dash.sub = 1;
+    let ctx = egui::Context::default();
+    let texts = painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    assert!(!has_text(&texts, "/browsed"), "{texts:?}");
+
+    // The crawl numbers its items from 1 as well.
+    let mut crawled = [page(1, "/crawled"), page(2, "/found")];
+    let records = AuditRecords::of(&shared);
+    records.list(task, crawled.iter_mut());
+    records.update(crawled[1].id, |r| r.active = Some(Phase::Stopped));
+    painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    let texts = painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    for want in ["/crawled", "/found", "Stopped", "1", "2"] {
+        assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+    }
+    assert!(!has_text(&texts, "/browsed"), "{texts:?}");
+    assert!(records.get(1).is_none(), "the browsed item has no phases");
+
+    webprobe_core::tasks::cancel(&shared, task);
+    webprobe_core::tasks::remove(&shared, task);
+    assert!(records.items_of(task).is_none());
+}
+
 /// The Comparer lists and sorts by the start of each item, whatever its
 /// size, and says its full length.
 #[test]
