@@ -1300,6 +1300,7 @@ pub(crate) fn apply_project_with(
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
         app.rops.api.restore(&app.shared);
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
+        app.hist.update_burp_number_column(&app.shared);
         project::kept::replace(&app.shared, data.kept.clone());
         app.proj.held_back = data.held_back.clone();
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());

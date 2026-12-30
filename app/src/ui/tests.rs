@@ -574,7 +574,7 @@ mod suite {
     fn history_sorts_by_the_bambda_custom_column() {
         let history: Vec<_> = (1..=3).map(|id| row(id, "example.test")).collect();
         let mut state = TableState::new();
-        state.sort_col = 21; // the custom column is appended after the 21 built-in ones
+        state.sort_col = 22; // the custom column is appended after the 22 built-in ones
         state.sort_asc = true;
         let custom = |id: u64| match id {
             1 => "c".to_string(),
@@ -5036,9 +5036,54 @@ fn history_source_column_sorts_by_the_source_name() {
     assert_eq!(key(net::HistSource::Crawler), "Crawler");
     let custom = |_: u64| "custom".to_string();
     assert_eq!(
-        history_sort_key(&row(net::HistSource::Scanner), 21, Some(&custom)),
+        history_sort_key(&row(net::HistSource::Scanner), 22, Some(&custom)),
         "custom"
     );
+}
+
+/// #2356: rows added from a Burp project are numbered on from the rows there
+/// are, so "Burp #" shows by itself; without another number it is not there.
+#[test]
+fn the_burp_number_column_shows_when_rows_have_another_number() {
+    use webprobe_core::burp_project::ProjectBurpOrigin;
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let origin = |numbers: Vec<(u64, u64, u32)>| ProjectBurpOrigin {
+        path: "a.burp".into(),
+        numbers,
+        ..Default::default()
+    };
+    for id in [1, 2, 3] {
+        app.shared.history.push(net::HistEntry {
+            id,
+            host: "h.test".into(),
+            ..Default::default()
+        });
+    }
+    let shown = |app: &mut crate::App| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut texts = String::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(2600.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| crate::ui::history::proxy_history(app, ui));
+            texts = format!("{:?}", out.platform_output.accesskit_update);
+            out.drop_without_applying_deltas();
+        }
+        (texts.contains("Burp #"), texts.contains("\"1486\""))
+    };
+    let mut data = crate::project_io::project_snapshot(&mut app);
+    data.burp_origin = Some(origin(vec![(1, 2, 1)]));
+    crate::project_io::apply_project(&mut app, &data, true);
+    assert_eq!(shown(&mut app), (false, false));
+    data.burp_origin = Some(origin(vec![(2, 3, 1485)]));
+    crate::project_io::apply_project(&mut app, &data, true);
+    assert_eq!(shown(&mut app), (true, true));
 }
 
 /// The two response timers sort by the number, and a row without a timing has
