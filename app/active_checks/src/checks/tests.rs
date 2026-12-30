@@ -1529,7 +1529,37 @@ fn lab_scan_with(
     req_raw: String,
     tweak: impl FnOnce(&mut crate::scan_config::ScanConfig),
 ) -> Vec<(String, String, String)> {
-    let shared = crate::net::Shared::new();
+    lab_scan_on(
+        crate::net::Shared::new(),
+        port,
+        keep,
+        method,
+        path,
+        req_raw,
+        tweak,
+    )
+}
+
+/// [`lab_scan`] with WebProbe's own checks on.
+fn lab_scan_extra(port: u16, keep: &[&str], path: &str, req: String) -> Vec<(String, String)> {
+    let shared = crate::net::Shared::in_memory();
+    let extra = &shared.scan_cfg.extra_checks;
+    extra.store(true, std::sync::atomic::Ordering::SeqCst);
+    lab_scan_on(shared, port, keep, "GET", path, req, |_| {})
+        .into_iter()
+        .map(|(_, severity, confidence)| (severity, confidence))
+        .collect()
+}
+
+fn lab_scan_on(
+    shared: std::sync::Arc<crate::net::Shared>,
+    port: u16,
+    keep: &[&str],
+    method: &str,
+    path: &str,
+    req_raw: String,
+    tweak: impl FnOnce(&mut crate::scan_config::ScanConfig),
+) -> Vec<(String, String, String)> {
     let mut cfg = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
         if !keep.contains(&id) {
@@ -3348,6 +3378,52 @@ fn r10_spoofable_ip_and_backup_file_against_a_live_lab() {
         "{got:?}"
     );
     assert!(got.contains(&("Backup file", "info", "Certain")), "{got:?}");
+}
+
+/// The first four refuse a wrong token, each in its own way, but not a
+/// missing one. `/data` looks at none, `/page` is a page that a session
+/// rule's token was added to, and the last three give a wrong token no
+/// answer that says anything about it.
+#[test]
+fn credentials_nothing_looks_at_are_no_missing_check() {
+    crate::test_checks();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, target, raw| {
+        let json = "application/json";
+        let forged = raw.contains("Bearer wp");
+        let (status, ct, body) = match target {
+            "/checked" if forged => ("401 Unauthorized", json, "{\"error\":1}"),
+            "/bad" if forged => ("400 Bad Request", json, "{\"error\":1}"),
+            "/crash" if forged => ("500 Internal Server Error", "text/plain", "jwt malformed"),
+            "/login" if forged => ("302 Found\r\nLocation: /signin", "text/html", ""),
+            "/busy" if forged => ("429 Too Many Requests", json, "{}"),
+            "/lost" | "/lost-page" if forged => return String::new(),
+            "/checked" | "/bad" | "/crash" | "/login" | "/data" | "/busy" | "/lost" => {
+                ("200 OK", json, "{\"id\":1,\"name\":\"a\"}")
+            }
+            "/page" | "/lost-page" => ("200 OK", "text/html", "<html><title>t</title>home</html>"),
+            _ => ("404 Not Found", json, "{}"),
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let scan = |path: &str| {
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer t\r\n\r\n"
+        );
+        lab_scan_extra(port, &["active.api-auth-not-enforced"], path, req)
+    };
+    let is = |severity: &str, confidence: &str| vec![(severity.into(), confidence.into())];
+    for path in ["/checked", "/bad", "/crash", "/login"] {
+        assert_eq!(scan(path), is("medium", "Firm"), "{path}");
+    }
+    assert_eq!(scan("/data"), is("low", "Tentative"));
+    for path in ["/busy", "/lost", "/lost-page"] {
+        assert_eq!(scan(path), is("medium", "Tentative"), "{path}");
+    }
+    assert!(scan("/page").is_empty());
 }
 
 /// R-10 G.15: the lab serves the same page with or without the

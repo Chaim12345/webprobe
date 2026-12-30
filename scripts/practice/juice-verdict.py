@@ -5,6 +5,8 @@ Prints a Markdown summary. Exit: 0 both SQL injections are reported, 1 they are
 not, 2 the run does not count (the target died or there is no report).
 """
 import collections
+import gzip
+import json
 import pathlib
 import re
 import sys
@@ -31,6 +33,8 @@ FLAWS = [
     ("J26", "JavaScript library with known flaws", r"(?i)vulnerable.*(javascript|librar|dependenc)", r""),
 ]
 REQUIRED = ("J1", "J2")
+# How many places of one issue the summary names.
+PLACES = 30
 
 
 def read(path):
@@ -47,6 +51,27 @@ def issues(report):
         where = f"{issue.findtext('path') or ''} {issue.findtext('location') or ''}"
         out.append((issue.findtext("severity") or "", issue.findtext("name") or "", where))
     return out
+
+
+def requests_to(directory, parts):
+    """How many requests the scanner sent to each of the paths `parts`."""
+    sent = dict.fromkeys(parts, 0)
+    try:
+        with gzip.open(directory / "log.jsonl.gz", "rt", errors="replace") as log:
+            for line in log:
+                entry = json.loads(line)
+                if entry.get("tool") == "Scanner":
+                    for part in parts:
+                        sent[part] += part in entry.get("path", "")
+    except (OSError, EOFError, ValueError):
+        pass
+    return sent
+
+
+def path_of(where):
+    """The path in a location pattern, "" for none."""
+    found = re.match(r"/[\w/-]+", where)
+    return found.group() if found else ""
 
 
 def judge(directory):
@@ -89,10 +114,17 @@ def judge(directory):
         f"- Browser crawl: {'started' if 'crawl.browser.started' in scan else 'did not start'}",
         f"- Scanner memory, highest sample: {max(peak) // 1024 if peak else '?'} MiB",
         "",
-        "| Flaw | | Reported |",
-        "|---|---|---|",
+        "| Flaw | | Reported | Audit requests |",
+        "|---|---|---|---|",
     ]
-    lines += [f"| {flaw} | {title} | {'yes' if hit[flaw] else 'no'} |" for flaw, title, _, _ in FLAWS]
+    sent = requests_to(directory, {path_of(where) for *_, where in FLAWS} - {""})
+    lines += [
+        f"| {flaw} | {title} | {'yes' if hit[flaw] else 'no'} | {sent.get(path_of(where), '')} |"
+        for flaw, title, _, where in FLAWS
+    ]
+    # What the scanner warned of, such as a page it gave up.
+    warned = collections.Counter(re.findall(r"(?:WARN|ERROR) webprobe: event_code=\"([\w.]+)", scan))
+    lines += ["", "Warnings: " + (", ".join(f"{code} {n}" for code, n in warned.most_common()) or "none")]
     counts = collections.Counter((severity, name) for severity, name, _ in found)
     order = {"High": 0, "Medium": 1, "Low": 2}
     lines += ["", f"### {len(found)} issues", "", "| Severity | Issue | Count |", "|---|---|---|"]
@@ -100,6 +132,16 @@ def judge(directory):
         f"| {severity} | {name} | {count} |"
         for (severity, name), count in sorted(counts.items(), key=lambda kv: (order.get(kv[0][0], 3), kv[0][1]))
     ]
+    # Where, so that a false alarm shows without the report file.
+    places = collections.defaultdict(list)
+    for severity, name, where in found:
+        if severity in order:
+            path, _, location = where.partition(" ")
+            places[severity, name].append((location or path).replace("|", "\\|"))
+    lines += ["", "### Where, High to Low", "", "| Issue | Places |", "|---|---|"]
+    for (severity, name), at in sorted(places.items(), key=lambda kv: (order[kv[0][0]], kv[0][1])):
+        more = f" and {len(at) - PLACES} more" if len(at) > PLACES else ""
+        lines.append(f"| {severity}: {name} | {'<br>'.join(at[:PLACES])}{more} |")
     return code, "\n".join(lines)
 
 
