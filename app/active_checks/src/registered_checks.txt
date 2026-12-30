@@ -1,5 +1,6 @@
 active.input-returned-stored|per insertion point
 active.regular-expression-dos|per insertion point
+active.server-side-js-expression|per insertion point
 active.light-probes|per insertion point
 active.external-interaction|per insertion point
 active.os-command-injection|per insertion point

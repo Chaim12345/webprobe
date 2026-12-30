@@ -4,6 +4,9 @@ use super::*;
 pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     // WebProbe extra, before the others: their payloads can hang what it finds.
     &SlowRegularExpression,
+    // The same, before what makes such an expression fail: some servers never
+    // answer then, and each payload waits.
+    &JsExpression,
     &LightProbes,
     &ExternalInteraction,
     &OsCommandInjection,
