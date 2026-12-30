@@ -275,13 +275,27 @@ fn account_line(text: &str, name: &str) -> bool {
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
         let rest = &text[at + name.len()..];
         let end = |c: char| c == ':' || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>');
-        !word_before
-            && rest.find(end).is_some_and(|n| {
-                rest[n..]
-                    .strip_prefix(':')
-                    .is_some_and(|id| id.starts_with(|c: char| c.is_ascii_digit() || c == '-'))
-            })
+        let Some(ids) = rest
+            .find(end)
+            .and_then(|n| rest[n..].strip_prefix(':'))
+            .filter(|ids| ids.starts_with(|c: char| c.is_ascii_digit() || c == '-'))
+        else {
+            return false;
+        };
+        !word_before || home_follows(ids)
     })
+}
+
+/// Whether `ids`, what follows the password field, goes on like a line of a
+/// password file: two numbers, a comment and an absolute path. Such a line is
+/// one also right behind other text: an entity in `<b>text&x;</b>` puts the
+/// file there, and a page may drop its line breaks.
+fn home_follows(ids: &str) -> bool {
+    let mut fields = ids.splitn(4, ':');
+    let mut field = || fields.next().unwrap_or_default();
+    let number = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit());
+    let (user, group, _comment, home) = (field(), field(), field(), field());
+    number(user) && number(group) && home.starts_with('/')
 }
 
 /// burp.Zp3a.Zd/ZG: the negative control. The first known filename in the

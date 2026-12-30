@@ -1648,7 +1648,7 @@ optional `delay_ms` between them).
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
 | `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
-| `history_rows` | HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows. |
+| `history_rows` | HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight, source (proxy, scanner or crawler) and, for an item imported from a Burp project, burp_number: its number there. q keeps rows whose host or path contains it; source keeps one tool's rows. |
 | `history_search` | Search request and response text across proxy history in task scope. source keeps the HTTP history rows of one source (proxy, scanner or crawler). |
 | `known_vulnerabilities` | Look a product and version up in the CVE List kept on this machine; sends nothing and cannot download the list. Without arguments: the products covered and the age of the data. |
 | `iis_short_names` | Find out whether a server gives away the 8.3 short names of a folder (IIS tilde enumeration), and list them. The scope is asked before each request. |
