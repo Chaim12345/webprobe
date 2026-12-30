@@ -71,6 +71,9 @@ the agent tool `tags_expand {"text": ...}` does the same.
 | `<@replace('find','with')>` | every occurrence replaced |
 | `<@substring(0,8)>` | the bytes from the first position up to the second; without the second, to the end |
 | `<@uppercase>`, `<@lowercase>`, `<@length>` | the text in upper or lower case; its length in bytes |
+| `<@url-encode-key>`, `<@url-encode-unicode>` | only the characters with a meaning in a URL as `%XX`; every character as `%uXXXX` |
+| `<@url-decode-path>` | `%XX` undone; a plus sign stays, where `url-decode` makes it a space |
+| `<@html-encode-all('decimal')>` | every character as a numeric reference: `hex` (without an argument) or `decimal` |
 | `<@base64url-encode>`, `<@base64url-decode>` | Base64 as tokens have it: `-` and `_`, no padding. Decoding takes either alphabet, with or without padding |
 | `<@jwt-decode>` | the header and the claims of a signed token as JSON, and its signature as written. The signature is not checked |
 | `<@compress('zlib')>`, `<@decompress('zlib')>` | `gzip` (without an argument), `zlib`, `deflate` (raw), `br` or `zstd`. Compressing gives bytes |

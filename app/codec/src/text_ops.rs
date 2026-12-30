@@ -242,6 +242,60 @@ pub(crate) fn unescape(_: &[&[u8]], text: &[u8]) -> Done {
     Ok(out.into_bytes())
 }
 
+// ----- URL and HTML -----
+
+/// Only what has a meaning in a URL, as in Intruder.
+pub(crate) fn url_encode_key(_: &[&[u8]], text: &[u8]) -> Done {
+    let text = String::from_utf8_lossy(text);
+    Ok(webprobe_support::util::url_encode_key(&text).into_bytes())
+}
+
+/// The form that JavaScript's old `escape` and IIS know.
+pub(crate) fn url_encode_unicode(_: &[&[u8]], text: &[u8]) -> Done {
+    let text = String::from_utf8_lossy(text);
+    let units = text.encode_utf16().map(|unit| format!("%u{unit:04x}"));
+    Ok(units.collect::<String>().into_bytes())
+}
+
+/// Percent escapes only: a plus sign stays, as in a path.
+pub(crate) fn url_decode_path(_: &[&[u8]], text: &[u8]) -> Done {
+    let digit = |at: usize| (*text.get(at)? as char).to_digit(16);
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        match (digit(at + 1), digit(at + 2)) {
+            (Some(high), Some(low)) if text[at] == b'%' => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            _ => {
+                out.push(text[at]);
+                at += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Every character as a numeric reference.
+pub(crate) fn html_encode_all(args: &[&[u8]], text: &[u8]) -> Done {
+    let form: fn(u32) -> String = match word(args, 0, "hex").as_str() {
+        "hex" => |c| format!("&#x{c:x};"),
+        "decimal" => |c| format!("&#{c};"),
+        other => {
+            return Err(refused(format!(
+                "the form is hex or decimal, not {other:?}"
+            )));
+        }
+    };
+    let text = String::from_utf8_lossy(text);
+    Ok(text
+        .chars()
+        .map(|c| form(c as u32))
+        .collect::<String>()
+        .into_bytes())
+}
+
 // ----- Invisible Unicode -----
 
 /// The tag characters: U+E0000 and the ASCII code of what each stands for.
@@ -702,6 +756,21 @@ mod tests {
                 input
             );
         }
+    }
+
+    #[test]
+    fn urls_and_html_are_encoded_in_the_form_that_is_asked_for() {
+        assert_eq!(text("url-encode-unicode", &[], "a<é"), "%u0061%u003c%u00e9");
+        let key = text("url-encode-key", &[], "a/b&c");
+        assert!(key.starts_with('a') && !key.contains('&'), "{key}");
+        assert_eq!(text("url-decode-path", &[], "a+b%2Bc%zz%4"), "a+b+c%zz%4");
+        assert_eq!(text("html-encode-all", &[], "a<"), "&#x61;&#x3c;");
+        assert_eq!(text("html-encode-all", &["decimal"], "a<"), "&#97;&#60;");
+        for form in ["hex", "decimal"] {
+            let there = text("html-encode-all", &[form], "é<b>");
+            assert_eq!(text("html-decode", &[], there), "é<b>");
+        }
+        assert!(run("html-encode-all", &["octal"], "a").is_err());
     }
 
     #[test]

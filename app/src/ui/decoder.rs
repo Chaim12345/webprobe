@@ -74,6 +74,14 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                             let _ = ui.add(egui::Button::new(RichText::new(theme::icon::QUESTION).size(15.0)).frame(false)).on_hover_text("Transform the data, or the part you select, with the menus below; each result opens a new panel underneath, and follows when you edit the data.");
                         });
                     });
+                    if let Some(step) = find_operation(&mut app.decoder.find, ui) {
+                        if step.args.is_empty() {
+                            apply = Some((k, step));
+                        } else {
+                            app.decoder.pending.clear();
+                            app.decoder.form = Some((k, step));
+                        }
+                    }
                     for (label, ops) in [
                         ("Decode as ...", vec![Op::UrlDecode, Op::HtmlDecode, Op::Base64Decode, Op::AsciiHexDecode, Op::HexDecode, Op::OctalDecode, Op::BinaryDecode, Op::GzipDecode]),
                         ("Encode as ...", vec![Op::UrlEncode, Op::HtmlEncode, Op::Base64Encode, Op::AsciiHexEncode, Op::HexEncode, Op::OctalEncode, Op::BinaryEncode, Op::GzipEncode]),
@@ -138,6 +146,85 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
         let part = selection(&app.decoder, k);
         push_part(&mut app.decoder, k, step, part);
     }
+}
+
+/// Every operation: its name in the menus, what it does, and its step, with an
+/// empty text for each argument.
+fn operations() -> impl Iterator<Item = (&'static str, String, Step)> {
+    use crate::decoder_ops::{OP_NAMES, hash_menu_ops, op_name};
+    let plain = OP_NAMES.iter().map(|(_, op)| *op).chain(hash_menu_ops());
+    let plain = plain.map(|op| {
+        let name = op_name(op);
+        (op_label(op), name.clone(), Step::plain(name))
+    });
+    let asking = BUILT_IN.iter().map(|op| {
+        let step = Step {
+            op: op.name.into(),
+            args: vec![String::new(); op.max],
+        };
+        (op.label, format!("{} {}", op.name, op.about), step)
+    });
+    plain.chain(asking)
+}
+
+/// The operations that have every word of `text` in their name or in what they
+/// do; those whose name begins with it first, then those with it in the name.
+fn matching_operations(text: &str) -> Vec<(&'static str, String, Step)> {
+    let text = text.trim().to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<_> = operations()
+        .filter(|(label, about, _)| {
+            let all = format!("{label} {about}").to_lowercase();
+            text.split_whitespace().all(|word| all.contains(word)) && seen.insert(*label)
+        })
+        .collect();
+    found.sort_by_key(|(label, ..)| {
+        let label = label.to_lowercase();
+        (!label.starts_with(&text), !label.contains(&text))
+    });
+    found
+}
+
+/// A button that opens a search over all operations; the one that was chosen.
+/// Enter takes the first.
+fn find_operation(text: &mut String, ui: &mut Ui) -> Option<Step> {
+    let button = ui.add_sized([200.0, 22.0], egui::Button::new("Find an operation ..."));
+    if button.clicked() {
+        text.clear();
+    }
+    let mut chosen = None;
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(text)
+                    .hint_text("Name, or what it does")
+                    .desired_width(280.0),
+            );
+            if button.clicked() {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let found = matching_operations(text);
+            if found.is_empty() {
+                ui.label("No operation has these words.");
+            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    ui.set_width(280.0);
+                    for (n, (label, about, step)) in found.into_iter().enumerate() {
+                        let row = ui.selectable_label(false, label).on_hover_text(about);
+                        if row.clicked() || enter && n == 0 && !text.trim().is_empty() {
+                            chosen = Some(step);
+                        }
+                    }
+                });
+            if chosen.is_some() {
+                ui.close();
+            }
+        });
+    chosen
 }
 
 /// The editor of a stage. The text that an operation was applied to is
@@ -699,6 +786,24 @@ mod tests {
         // #1674: the message was about the old input; an edit removes it.
         input_edited(&mut state);
         assert!(state.error.is_empty());
+    }
+
+    /// #2424: by name, by what it does, and by the name in a tag.
+    #[test]
+    fn an_operation_is_found_by_its_words() {
+        let first = |text: &str| matching_operations(text).first().map(|(label, ..)| *label);
+        assert_eq!(first("base64 d"), Some("Base64 decode"));
+        assert_eq!(first("SHA-384"), Some("SHA-384"));
+        assert_eq!(first("json white"), Some("JSON: remove white space"));
+        assert_eq!(first("html-decode"), Some("HTML decode"));
+        assert!(first("no such thing").is_none());
+        let all = matching_operations("");
+        assert!(all.len() > 100, "{}", all.len());
+        for (label, _, step) in &all {
+            let known = webprobe_core::arg_ops::find(&step.op).is_some()
+                || crate::decoder_ops::parse_op(&step.op).is_some();
+            assert!(known, "{label}: {}", step.op);
+        }
     }
 
     #[test]
