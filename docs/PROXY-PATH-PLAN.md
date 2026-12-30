@@ -163,5 +163,5 @@ struct Answer {
 ## After this plan
 
 1. ~~A row that is there from the start (#2398).~~ Done as a list of open requests beside the history (`net/open_rows.rs`): a row still gets its number when it is written, because readers of the history go by the number.
-2. **One copy of a response less.** `edit` copies the response for the rules even when there are none. Measure the peak with a 20 MB response first; `Answer::response` becomes an `Option` if it is worth it.
+2. ~~**One copy of a response less.**~~ Done: `Answer::upstream` is there only when a rule, an extension or interception can change the response, and `record` lets the received one go before it makes history's form. `app/engine/tests/response_memory.rs` measures it.
 3. A macro step's target, item 3 of `docs/SEND-PATH-PLAN.md`.

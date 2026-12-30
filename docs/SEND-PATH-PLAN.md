@@ -140,6 +140,6 @@ Each of these gets a plan of its own when its turn comes, in this order:
 1. **The middle of `deliver`** (done; the proxy's 672-line function): see `docs/PROXY-PATH-PLAN.md`.
 2. **Single Repeater sends** (done): they ran the extension handlers themselves, before the cookie jar and the session rules. `before_send` does it now, as for every other tool.
 3. **A macro step's target** (done): `to=host:port` on the step line, written only when the Host header does not say it (`net::step_target`, `net::aim_step`). Old projects are read as before.
-4. **`SendCtx` and a scope for each scan task** (ADR 0002, phase 3): task, budget and cancellation travel in the context, and the remaining thread-locals go.
+4. **A scope and limits for each scan** (done as far as it changes anything): a scan's exclusions hold for every request it sends (`exclusions.rs`, #2406). Its time limit does not yet end the page being audited (#2408). The remaining thread-locals can move into `SendContext` when something needs it; by itself that changes no behaviour.
 5. **A crawl that can be replayed** (#2259).
 6. **Settings beside what they configure:** `burp_config.rs` is split by section whenever a task touches one, not in one move.

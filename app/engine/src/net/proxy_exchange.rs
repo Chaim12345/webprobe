@@ -215,13 +215,35 @@ struct Sent<'a> {
 /// A response on its way to the client.
 struct Answer {
     /// #942: as the server sent it, for history when rules, hooks or
-    /// interception change what the client gets.
-    upstream: Vec<u8>,
+    /// interception change what the client gets. None while `response` is
+    /// just that: a second copy of every response is what the proxy would
+    /// spend most memory on.
+    upstream: Option<Vec<u8>>,
     /// What the client gets.
     response: Vec<u8>,
     /// Of an incomplete one: the bytes as received, which are the evidence,
     /// and what is missing.
     incomplete: Option<(Vec<u8>, String)>,
+}
+
+impl Answer {
+    /// The client gets `changed` instead.
+    fn change(&mut self, changed: Vec<u8>) {
+        let before = std::mem::replace(&mut self.response, changed);
+        self.upstream.get_or_insert(before);
+    }
+
+    /// Keep the server's response apart: `response` is about to be changed in
+    /// place.
+    fn set_apart(&mut self) {
+        if self.upstream.is_none() {
+            self.upstream = Some(self.response.clone());
+        }
+    }
+
+    fn into_upstream(self) -> Vec<u8> {
+        self.upstream.unwrap_or(self.response)
+    }
 }
 
 /// What a row has besides its request.
@@ -590,38 +612,37 @@ impl<'a> Exchange<'a> {
             &mut upstream,
             &mut self.ann,
         );
-        let mut response = if sent.response_rules {
-            rules.apply_in(
-                &upstream,
+        let mut answer = Answer {
+            upstream: None,
+            response: upstream,
+            incomplete,
+        };
+        if sent.response_rules && rules.rules().iter().any(|rule| rule.enabled) {
+            answer.change(rules.apply_in(
+                &answer.response,
                 &webprobe_analysis::rules::MessageContext {
                     host: &self.host,
                     port: self.port,
                     secure: self.https,
                     request: Some(sent.request),
                 },
-            )
-        } else {
-            upstream.clone()
-        };
+            ));
+        }
         // Proxy > Response modification rules, after match and replace (Burp's
         // order between the two was not measured).
         let modification = super::response_modification(shared);
         if modification.any() {
-            response = modification.apply(&response);
+            answer.change(modification.apply(&answer.response));
         }
         // Read again: a handler may have taken its time.
         let edits = super::incoming_request_edits(shared);
         if edits.connection_close_on_responses {
-            response = super::conn_reuse::set_connection(&response, "close");
+            answer.change(super::conn_reuse::set_connection(&answer.response, "close"));
         }
         if edits.http10_to_client {
-            response = super::response_as_http10(&response);
+            answer.change(super::response_as_http10(&answer.response));
         }
-        Answer {
-            upstream,
-            response,
-            incomplete,
-        }
+        answer
     }
 
     /// Give the client the server's response: rules, handlers and interception
@@ -634,6 +655,9 @@ impl<'a> Exchange<'a> {
         let mut answer = self.edit(response, sent);
         // What was decided about the request is not about its response.
         self.ann.intercept = None;
+        if !shared.ext_hooks.lock().active_hooks().is_empty() {
+            answer.set_apart();
+        }
         if !shared.ext_handle_response(
             sent.service,
             &self.method,
@@ -645,21 +669,28 @@ impl<'a> Exchange<'a> {
             // Burp's error page goes to the client; history keeps the response
             // as the server sent it (golden montoya-proxy).
             give(stream, &self.error_page(RESPONSE_DROPPED));
-            self.keep_undelivered(answer.upstream, None, sent);
+            self.keep_undelivered(answer.into_upstream(), None, sent);
             shared.log("Response dropped by an extension hook");
             return true;
         }
         let asked = self.asked(sent.kept);
         let decided = self.ann.intercept;
         let alive = || !client_gone(&*stream);
-        let Some(response) = intercept_response(shared, answer.response, &asked, decided, &alive)
-        else {
+        // Asked once: a response that may be held is kept apart first, for
+        // when the user changes or drops it.
+        let intercepted = if shared.intercept.on.load(Ordering::SeqCst) {
+            answer.set_apart();
+            intercept_response(shared, answer.response, &asked, decided, &alive)
+        } else {
+            Some(answer.response)
+        };
+        let Some(response) = intercepted else {
             // The server has answered: history keeps what it sent, as for a
             // response an extension dropped.
             let note = held_back("Response", &*stream);
             let (upstream, note) = match answer.incomplete {
                 Some((received, missing)) => (received, format!("{missing}; {note}")),
-                None => (answer.upstream, note),
+                None => (answer.upstream.unwrap_or_default(), note),
             };
             self.keep_undelivered(upstream, Some(note), sent);
             return true;
@@ -692,9 +723,10 @@ impl<'a> Exchange<'a> {
                 self.keep_as_it_is(sent.kept, received.into(), Some(missing), true, sent.timing)
             }
             None => {
-                let upstream = &answer.upstream;
-                let original = (response != *upstream)
-                    .then(|| Body::from(webprobe_codec::codec::normalize_response(upstream)));
+                let changed = answer.upstream.filter(|upstream| response != *upstream);
+                let original = changed.map(|upstream| {
+                    Body::from(webprobe_codec::codec::normalize_response(&upstream))
+                });
                 let ended = Ended {
                     response: Some(response),
                     note: None,
