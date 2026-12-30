@@ -295,13 +295,17 @@ mod pool_tests {
         let held = pool.acquire(&shared);
         std::thread::scope(|scope| {
             for i in 0..4 {
-                let (pool, shared, order) = (pool.clone(), shared.clone(), &order);
+                let (queued, shared, order) = (pool.clone(), shared.clone(), &order);
                 scope.spawn(move || {
-                    let _place = pool.acquire(&shared);
+                    let _place = queued.acquire(&shared);
                     order.lock().unwrap().push(i);
                 });
                 // Queued before the next one asks.
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                let from = std::time::Instant::now();
+                while pool.waiting() <= i {
+                    assert!(from.elapsed() < std::time::Duration::from_secs(60));
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
             }
             drop(held);
             let _again = pool.acquire(&shared);

@@ -3992,7 +3992,14 @@ fn held_listeners_open_when_they_are_let_go() {
     set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", extra)]).unwrap();
     std::thread::sleep(Duration::from_millis(600));
     let up = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
-    assert!(!up(early) && !up(extra));
+    // Asked of the engine, not of the ports: another process may have taken
+    // a port since it was picked, and would answer there.
+    let bound = || shared.listen.bound_port.load(Ordering::SeqCst);
+    assert!(!shared.listen.running.load(Ordering::SeqCst));
+    assert_eq!(bound(), 0);
+    let extras = shared.listen.all.lock().clone();
+    assert_eq!(extras.len(), 1);
+    assert!(extras.iter().all(|l| !l.running.load(Ordering::SeqCst)));
 
     shared.listen.proxy_port.store(main, Ordering::SeqCst);
     shared.listen.held.store(false, Ordering::SeqCst);
@@ -4001,7 +4008,7 @@ fn held_listeners_open_when_they_are_let_go() {
         assert!(std::time::Instant::now() < end, "the listeners stay closed");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(!up(early));
+    assert_eq!(bound(), main);
 }
 
 /// A port change moves the primary listener without waiting for a client

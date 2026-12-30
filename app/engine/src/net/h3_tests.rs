@@ -315,7 +315,11 @@ fn the_proxy_passes_an_http3_stream_on_as_it_arrives() {
     let mut byte = [0u8; 1];
     for event in ["event 1", "event 2"] {
         while !String::from_utf8_lossy(&seen).contains(event) {
-            client.read_exact(&mut byte).expect(event);
+            if let Err(e) = client.read_exact(&mut byte) {
+                let seen = String::from_utf8_lossy(&seen);
+                let events = shared.events.lock();
+                panic!("no {event}: {e}; the client has {seen:?}; {events:?}");
+            }
             seen.push(byte[0]);
         }
         go();

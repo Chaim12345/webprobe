@@ -28,7 +28,42 @@ fn response(stream: &mut impl Write) {
     stream.flush().unwrap();
 }
 
-fn serve(mut stream: impl Read + Write, counts: Arc<Counts>, reply: Reply, connection: usize) {
+/// A connection whose reads end by timeout only once the test is over: a busy
+/// machine can take longer to send than any limit, and an origin that has left
+/// by then never sees the request.
+struct UntilStop<S> {
+    stream: S,
+    counts: Arc<Counts>,
+}
+
+impl<S: Read> Read for UntilStop<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        loop {
+            // Read before the look at `stop`: what came before it counts.
+            let over = self.counts.stop.load(Ordering::SeqCst);
+            match self.stream.read(buf) {
+                Err(e) if matches!(e.kind(), TimedOut | WouldBlock) && !over => {}
+                done => return done,
+            }
+        }
+    }
+}
+
+impl<S: Write> Write for UntilStop<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn serve(stream: impl Read + Write, counts: Arc<Counts>, reply: Reply, connection: usize) {
+    let mut stream = UntilStop {
+        stream,
+        counts: counts.clone(),
+    };
     loop {
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
