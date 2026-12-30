@@ -2810,8 +2810,13 @@ pub struct ProjectSequencer {
     pub selector: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub field: String,
+    /// The regular expression of the custom location. Builds without
+    /// `custom_rule` have only this, and look for it in the body.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub custom: String,
+    /// The whole custom location, as the desktop app's form has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_rule: Option<serde_json::Value>,
     /// "Ignore tokens whose length deviates by ..." switched off. Older
     /// files carry none: tokens of a deviating length are ignored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

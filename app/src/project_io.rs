@@ -875,7 +875,8 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             location: app.sequencer.loc,
             selector: app.sequencer.selector.clone(),
             field: app.sequencer.field.clone(),
-            custom: app.sequencer.custom.clone(),
+            custom: app.sequencer.custom.regex.clone(),
+            custom_rule: serde_json::to_value(&app.sequencer.custom).ok(),
             keep_abnormal_length: !app.sequencer.ignore_abnormal,
         },
         tool_settings: webprobe_core::tool_settings::get(&app.shared),
@@ -1811,7 +1812,18 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.sequencer.selector = seq.selector.clone();
     }
     app.sequencer.field = seq.field.clone();
-    app.sequencer.custom = seq.custom.clone();
+    let rule = seq.custom_rule.clone();
+    app.sequencer.custom = rule
+        .and_then(|rule| serde_json::from_value(rule).ok())
+        .unwrap_or_else(|| {
+            // Older builds had an expression whose dot ends at a line break.
+            let line = if seq.custom.contains('.') {
+                "(?-s)"
+            } else {
+                ""
+            };
+            crate::extract_form::ExtractForm::of_regex(format!("{line}{}", seq.custom))
+        });
     app.sequencer.ignore_abnormal = !seq.keep_abnormal_length;
     // Intruder (#663: every tab) and Decoder buffers.
     for v in app.intr.tabs.parked.iter_mut().flatten() {

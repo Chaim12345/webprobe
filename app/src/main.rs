@@ -56,6 +56,7 @@ use target_view::TargetView;
 mod bapp_file_ui;
 mod ext_downloads;
 mod ext_view;
+mod extract_form;
 use ext_view::ExtView;
 mod intruder_view;
 use intruder_view::IntruderView;

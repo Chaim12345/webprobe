@@ -7,6 +7,7 @@ use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
 use webprobe_core::byte_text;
+use webprobe_core::intruder_run::{ExtractEnd, ExtractItem, ExtractStart};
 
 // ================= Sequencer =================
 
@@ -42,37 +43,63 @@ fn input_fields(resp: &[u8]) -> Vec<(String, String)> {
     fields.collect()
 }
 
-/// The token in a response: the header `selector` (0), the cookie (1), what
-/// the expression matches (2) or the form field (3).
-fn extract_token(response: &[u8], mode: usize, selector: &str) -> Option<Vec<u8>> {
-    let parts = crate::util::parse_http(response);
-    match mode {
-        3 => input_fields(response)
-            .into_iter()
-            .find(|(name, _)| name == selector)
-            .map(|(_, value)| value.into_bytes()),
-        0 => crate::util::get_header(&parts.headers, selector).map(|v| v.into_bytes()),
-        1 => parts
-            .headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
-            .find_map(|(_, cookie)| {
-                let first = cookie.split(';').next().unwrap_or("");
-                let (name, value) = first.split_once('=')?;
-                name.trim()
-                    .eq_ignore_ascii_case(selector)
-                    .then(|| value.trim().as_bytes().to_vec())
-            }),
-        _ => {
-            let body = String::from_utf8_lossy(&response[parts.head_len.min(response.len())..])
-                .into_owned();
-            // The first capture group is the token (whole match when the
-            // expression has no group).
-            let re = regex::Regex::new(selector).ok()?;
-            let caps = re.captures(&body)?;
-            caps.get(1)
-                .or_else(|| caps.get(0))
-                .map(|m| m.as_str().as_bytes().to_vec())
+/// Where the token is in a response.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TokenAt {
+    Cookie(String),
+    Field(String),
+    Custom(ExtractItem),
+}
+
+impl TokenAt {
+    /// The place chosen in the view; `None` when it is not filled in.
+    fn chosen(app: &App) -> Option<Self> {
+        let state = &app.sequencer;
+        let named = |name: &String| Some(name.clone()).filter(|n| !n.trim().is_empty());
+        match state.loc {
+            0 => named(&state.selector).map(Self::Cookie),
+            1 => named(&state.field).map(Self::Field),
+            _ => Self::custom(state.custom.item()).map(Self::Custom),
+        }
+    }
+
+    fn custom(mut item: ExtractItem) -> Option<ExtractItem> {
+        if let Some(pattern) = &mut item.regex {
+            // Without a group the token is the whole match.
+            let groups = regex::Regex::new(pattern).ok()?.captures_len();
+            if pattern.trim().is_empty() {
+                return None;
+            }
+            if groups == 1 {
+                *pattern = format!("({pattern})");
+            }
+            return Some(item);
+        }
+        let whole = matches!(&item.start, ExtractStart::After(s) if s.is_empty())
+            && matches!(&item.end, ExtractEnd::Delimiter(s) if s.is_empty());
+        (!whole).then_some(item)
+    }
+
+    fn token(&self, response: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::Field(field) => input_fields(response)
+                .into_iter()
+                .find(|(name, _)| name == field)
+                .map(|(_, value)| value.into_bytes()),
+            // A server that renews a session may clear the cookie first: what
+            // a browser keeps is the last one.
+            Self::Cookie(cookie) => crate::util::parse_http(response)
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
+                .filter_map(|(_, set)| set.split(';').next()?.split_once('='))
+                .filter(|(name, value)| name.trim() == cookie && !value.trim().is_empty())
+                .last()
+                .map(|(_, value)| value.trim().as_bytes().to_vec()),
+            Self::Custom(item) => {
+                let found = webprobe_core::intruder_run::extract_value(item, response, usize::MAX)?;
+                Some(byte_text::to_bytes(&found).into_owned())
+            }
         }
     }
 }
@@ -164,6 +191,9 @@ impl PartialEq for OneBody {
 
 /// The cookies a response sets, and the fields of its forms.
 pub type Names = crate::row_cache::RowCache<OneBody, (Vec<String>, Vec<String>)>;
+
+/// The token that the chosen place has in the selected response.
+pub type Preview = crate::row_cache::RowCache<(OneBody, Option<TokenAt>), Option<String>>;
 
 /// Hidden/form input names in an HTML response (Sequencer's "Form field:").
 fn form_field_names(resp: &[u8]) -> Vec<String> {
@@ -537,26 +567,49 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                                 app.sequencer.loc = 2;
                             }
                         });
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut app.sequencer.custom)
-                                    .desired_width(340.0),
-                            )
-                            .changed()
-                        {
-                            app.sequencer.loc = 2;
+                        if app.sequencer.custom.regex_mode {
+                            let text = egui::TextEdit::singleline(&mut app.sequencer.custom.regex)
+                                .desired_width(340.0);
+                            if ui.add(text).changed() {
+                                app.sequencer.loc = 2;
+                            }
+                        } else {
+                            ui.label(app.sequencer.custom.item().label());
                         }
                         if ui
                             .button(RichText::new("Configure").strong())
-                            .on_hover_text(
-                                "The first capture group of this regular expression is the token",
-                            )
+                            .on_hover_text("Say where the token starts and ends, or give a regular expression whose first group is the token")
                             .clicked()
                         {
                             app.sequencer.loc = 2;
+                            app.sequencer.custom_open = !app.sequencer.custom_open;
                         }
                         ui.end_row();
                     });
+                if shown(2) && app.sequencer.custom_open {
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        ui.vertical(|ui| app.sequencer.custom.ui(ui));
+                    });
+                }
+                if has_req {
+                    let at = TokenAt::chosen(app);
+                    let found = (app.sequencer.preview)
+                        .rows_for((OneBody(resp.clone()), at.clone()), || {
+                            let token = at.as_ref()?.token(&resp)?;
+                            let text = String::from_utf8_lossy(&token).into_owned();
+                            Some(text.chars().take(120).collect())
+                        });
+                    let text = match (&*found, at) {
+                        (_, None) => "Choose where the token is.".to_string(),
+                        (Some(token), _) => format!("Token in this response: {token}"),
+                        (None, _) => "This response has no token there.".to_string(),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        ui.label(RichText::new(text).size(12.5).color(theme::ink_dim()));
+                    });
+                }
             });
             if live_running {
                 // Burp's capture results show requests/tokens/errors
@@ -811,16 +864,11 @@ fn analysis_settings(ui: &mut Ui, s: &mut crate::seq_bits::Settings) {
 /// Burp's live capture: re-issue the request in the background and collect
 /// the token from each response until stopped (or 20,000 tokens).
 fn start_live_capture(app: &mut App, e: net::HistEntry) {
-    let (mode, selector) = match app.sequencer.loc {
-        0 => (1, app.sequencer.selector.clone()),
-        1 => (3, app.sequencer.field.clone()),
-        _ => (2, app.sequencer.custom.clone()),
-    };
-    if selector.trim().is_empty() {
+    let Some(at) = TokenAt::chosen(app) else {
         app.sequencer.status =
             "choose where the token is (cookie, form field or custom location)".into();
         return;
-    }
+    };
     let parts = crate::util::parse_http(&e.req_raw);
     let host = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
     if host.is_empty() {
@@ -862,8 +910,7 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
         port: p,
         https,
         request: req,
-        mode,
-        selector,
+        at,
         limit,
         throttle,
         next_start: crate::sync::Mutex::new(std::time::Instant::now()),
@@ -894,8 +941,7 @@ struct CaptureRun {
     port: u16,
     https: bool,
     request: Vec<u8>,
-    mode: usize,
-    selector: String,
+    at: TokenAt,
     limit: usize,
     /// "Throttle between requests": the least time between two starts.
     throttle: std::time::Duration,
@@ -983,10 +1029,7 @@ impl CaptureRun {
             // Requests count successful sends; a failed send is an error,
             // not another request (#593).
             self.counts.0.fetch_add(1, SeqCst);
-            if let Some(t) = up
-                .resp
-                .and_then(|r| extract_token(&r, self.mode, &self.selector))
-            {
+            if let Some(t) = up.resp.and_then(|r| self.at.token(&r)) {
                 // A thread past the limit adds nothing.
                 if self.tokens.fetch_add(1, SeqCst) < self.limit {
                     self.buf.lock().push(t);
@@ -1080,6 +1123,7 @@ impl PauseGate {
 #[cfg(test)]
 mod seq_tests {
     use super::*;
+    use crate::extract_form::ExtractForm;
 
     #[test]
     fn tokens_are_saved_one_per_line() {
@@ -1162,7 +1206,7 @@ mod seq_tests {
             },
         );
         app.sequencer.loc = 2;
-        app.sequencer.custom = "token=([a-z0-9]+)".into();
+        app.sequencer.custom = ExtractForm::of_regex("token=([a-z0-9]+)");
         let entry = net::HistEntry {
             host: "127.0.0.1".into(),
             port,
@@ -1240,7 +1284,7 @@ mod seq_tests {
                 },
             );
             app.sequencer.loc = 2;
-            app.sequencer.custom = "token=([a-z0-9]+)".into();
+            app.sequencer.custom = ExtractForm::of_regex("token=([a-z0-9]+)");
             let entry = net::HistEntry {
                 host: "127.0.0.1".into(),
                 port,
@@ -1299,25 +1343,58 @@ mod seq_tests {
         let page = format!("HTTP/1.1 200 OK\r\n\r\n{page}");
         let page = page.as_bytes();
         assert_eq!(form_field_names(page), ["csrf", "other", "empty"]);
-        let token =
-            |name: &str| extract_token(page, 3, name).map(|t| String::from_utf8(t).unwrap());
+        let token = |name: &str| {
+            let at = TokenAt::Field(name.into());
+            at.token(page).map(|t| String::from_utf8(t).unwrap())
+        };
         assert_eq!(token("csrf").as_deref(), Some("x>y"));
         assert_eq!(token("other").as_deref(), Some("a & b"));
         assert_eq!(token("empty").as_deref(), Some(""));
         assert_eq!(token("no"), None);
     }
 
+    fn custom(form: &ExtractForm, response: &[u8]) -> Option<Vec<u8>> {
+        TokenAt::Custom(TokenAt::custom(form.item())?).token(response)
+    }
+
     #[test]
     fn regex_token_uses_the_first_capture_group() {
         let r = b"HTTP/1.1 200 OK\r\n\r\n{\"answer\":\"16\"}";
+        for regex in [r#""answer":"([0-9]+)""#, "[0-9]+"] {
+            let found = custom(&ExtractForm::of_regex(regex), r);
+            assert_eq!(found, Some(b"16".to_vec()), "{regex}");
+        }
+        for nothing in ["", "([0-9]+"] {
+            assert_eq!(custom(&ExtractForm::of_regex(nothing), r), None);
+        }
+    }
+
+    /// A token in a header, such as a code in the address of a redirection.
+    #[test]
+    fn a_custom_token_can_be_in_a_header() {
+        let r = b"HTTP/1.1 302 Found\r\nLocation: /cb?code=a\xe91&s=2\r\n\r\ncode=no&";
+        let form = ExtractForm {
+            start_expr: "code=".into(),
+            end_expr: "&".into(),
+            ..ExtractForm::default()
+        };
+        assert_eq!(custom(&form, r), Some(b"a\xe91".to_vec()));
         assert_eq!(
-            super::extract_token(r, 2, r#""answer":"([0-9]+)""#),
-            Some(b"16".to_vec())
+            custom(&ExtractForm::default(), r),
+            None,
+            "nothing filled in"
         );
-        assert_eq!(
-            super::extract_token(r, 2, r#"[0-9]+"#),
-            Some(b"16".to_vec())
-        );
+    }
+
+    /// The cookie a browser keeps: the last one of exactly that name that has
+    /// a value.
+    #[test]
+    fn a_cookie_set_twice_is_the_last_one() {
+        let r = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=old; Path=/\r\nset-cookie: SID=other\r\nSet-Cookie: sid=new; Path=/\r\nSet-Cookie: sid=; Path=/admin\r\n\r\n";
+        let token = |name: &str| TokenAt::Cookie(name.into()).token(r);
+        assert_eq!(token("sid"), Some(b"new".to_vec()));
+        assert_eq!(token("SID"), Some(b"other".to_vec()));
+        assert_eq!(token("Sid"), None);
     }
 }
 
