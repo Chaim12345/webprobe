@@ -13,6 +13,10 @@ can read it.
   proxy offers only Basic, that is what it gets.
 - Digest is new. NTLMv1 is used when you choose it.
 - The login of a server in a Burp options file is taken over, and written back.
+  Burp has no "As the proxy asks": such a server is written as Basic, with a mark
+  by which WebProbe reads it back as it was. In Burp it sends the password as
+  Basic, and saving the file says so.
+- Project files and options files hold the password as readable text, as before.
 
 If you used a domain password with an upstream proxy before this version, over a
 network that others can read, consider changing it.
