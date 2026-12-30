@@ -466,9 +466,7 @@ impl From<RepeaterFollow> for crate::redirect_follow::FollowMode {
 /// Burp's project options `repeater` section, modelled as a snapshot the
 /// desktop UI fills from its Repeater state (the state itself lives in the
 /// app crate, which this crate cannot reach; #805). Only the keys WebProbe
-/// acts on are modelled: Burp's `unpack_gzip_deflate` has no counterpart
-/// here and is noted as unsupported on import. Defaults match a live
-/// Burp export.
+/// acts on are modelled. Defaults match a live Burp export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RepeaterOptions {
     pub allow_http2_alpn_override: bool,
@@ -484,6 +482,8 @@ pub struct RepeaterOptions {
     /// limit. In force from `StreamSettings::repeater_idle_ms`.
     pub streaming_response_timeout_millis: u64,
     pub strip_connection_header_over_http2: bool,
+    /// "Unpack compressed responses".
+    pub unpack_gzip_deflate: bool,
     pub update_content_length: bool,
 }
 
@@ -500,6 +500,7 @@ impl Default for RepeaterOptions {
             streaming_response_timeout_millis:
                 webprobe_support::streaming::StreamSettings::default().repeater_idle_ms,
             strip_connection_header_over_http2: true,
+            unpack_gzip_deflate: true,
             update_content_length: true,
         }
     }
@@ -754,6 +755,10 @@ pub fn add_repeater_options(options: &mut Value, repeater: &RepeaterOptions) {
                 Value::Bool(repeater.strip_connection_header_over_http2),
             ),
             (
+                "unpack_gzip_deflate",
+                Value::Bool(repeater.unpack_gzip_deflate),
+            ),
+            (
                 "update_content_length",
                 Value::Bool(repeater.update_content_length),
             ),
@@ -795,6 +800,7 @@ pub fn apply_repeater_options(
                 | "process_cookies_in_redirections"
                 | "streaming_response_timeout_millis"
                 | "strip_connection_header_over_http2"
+                | "unpack_gzip_deflate"
                 | "update_content_length"
         ) {
             notes.push(format!("unsupported setting `repeater.{key}` ignored"));
@@ -848,6 +854,7 @@ pub fn apply_repeater_options(
             "strip_connection_header_over_http2",
             &mut repeater.strip_connection_header_over_http2,
         ),
+        ("unpack_gzip_deflate", &mut repeater.unpack_gzip_deflate),
         ("update_content_length", &mut repeater.update_content_length),
     ] {
         match section.get(key) {
@@ -6455,6 +6462,7 @@ mod keep_alive_setting_tests {
             process_cookies_in_redirections: true,
             strip_connection_header_over_http2: false,
             streaming_response_timeout_millis: 90_000,
+            unpack_gzip_deflate: false,
             update_content_length: false,
         };
         let mut tree = json!({});
@@ -6471,8 +6479,7 @@ mod keep_alive_setting_tests {
     #[test]
     fn repeater_options_apply_a_live_burp_section() {
         // The section exactly as a live Burp export carries it
-        // (qa/burp-comparison-2026-12-07), unmodelled keys included:
-        // modelled keys apply, the rest are noted, nothing else moves.
+        // (qa/burp-comparison-2026-12-07): every key applies.
         let tree = json!({
             "repeater": {
                 "allow_http2_alpn_override": true,
@@ -6503,13 +6510,11 @@ mod keep_alive_setting_tests {
                 process_cookies_in_redirections: true,
                 streaming_response_timeout_millis: 1234,
                 strip_connection_header_over_http2: false,
+                unpack_gzip_deflate: false,
                 update_content_length: false,
             }
         );
-        assert_eq!(
-            notes,
-            ["unsupported setting `repeater.unpack_gzip_deflate` ignored"]
-        );
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]

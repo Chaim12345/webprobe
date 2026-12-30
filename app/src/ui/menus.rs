@@ -529,11 +529,9 @@ pub fn target_parts(target: &str, https_default: bool) -> (String, u16, bool) {
 
 pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
     ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
-    // Responses are always shown decoded here; Burp's switch is on by default.
-    let mut always = true;
-    ui.add_enabled(
-        false,
-        egui::Checkbox::new(&mut always, "Unpack compressed responses"),
+    ui.checkbox(
+        &mut app.rops.unpack_responses,
+        "Unpack compressed responses",
     );
     ui.menu_button("Follow redirections", |ui| {
         for m in crate::repeater_ops::FollowMode::ALL {

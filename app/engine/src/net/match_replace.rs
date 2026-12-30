@@ -477,6 +477,14 @@ pub fn unpacked_response(resp: &[u8]) -> Option<Vec<u8>> {
     (note.is_none() && out != resp).then_some(out)
 }
 
+/// The response as a Repeater tab shows and keeps it. With "Unpack compressed
+/// responses" on, a compressed body is unpacked as the proxy does it for a
+/// client; one that does not unpack to its end stays as it came.
+pub fn shown_response(response: Vec<u8>, unpack: bool) -> Vec<u8> {
+    let unpacked = unpack.then(|| unpacked_response(&response)).flatten();
+    unpacked.unwrap_or(response)
+}
+
 /// The request with an `HTTP/1.1` request line rewritten to `HTTP/1.0`;
 /// every other byte is kept.
 pub fn request_as_http10(req: &[u8]) -> Vec<u8> {

@@ -2963,6 +2963,9 @@ pub struct ProjectRepeaterOptions {
     /// "HTTP/2 connection reuse". Older files carry none: on.
     #[serde(default = "yes")]
     pub reuse_h2: bool,
+    /// "Unpack compressed responses". Older files carry none: on.
+    #[serde(default = "yes")]
+    pub unpack_responses: bool,
 }
 
 fn default_normalize_line_endings() -> bool {
@@ -6456,6 +6459,7 @@ mod tests {
                 enforce_protocol_in_redirections: true,
                 reuse_h1: true,
                 reuse_h2: false,
+                unpack_responses: false,
             }),
             history_filter: ProjectHistoryFilter {
                 text: "admin".into(),
@@ -7006,7 +7010,7 @@ mod tests {
                 .unwrap();
         assert!(!o.h2_alpn_override);
         assert!(o.h2_strip_connection);
-        assert!(o.normalize_line_endings);
+        assert!(o.normalize_line_endings && o.unpack_responses);
         assert!(!o.enforce_protocol_in_redirections);
     }
 
@@ -9052,6 +9056,7 @@ mod project_reset_tests {
                 enforce_protocol_in_redirections: true,
                 reuse_h1: true,
                 reuse_h2: false,
+                unpack_responses: false,
             }),
             ..ProjectData::default()
         };
