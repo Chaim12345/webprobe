@@ -852,10 +852,10 @@ fn location_key(e: &HistEntry) -> String {
 /// Run the added live tasks over one exchange of `tool`, sent under
 /// `ctx`: a passive crawl adds the item itself (a tool's own send) and the
 /// response's links, a passive audit runs the passive checks on the
-/// live-audit worker, in order, and an active audit queues the item. Nothing
-/// passive runs while task execution is paused (an active audit's queue is
-/// held instead), or for an exchange without a response (it would only use
-/// up a location).
+/// live-audit worker, in order, and an active audit queues the item. While
+/// task execution is paused the exchange waits for the passive ones, and an
+/// active audit's queue is held. An exchange without a response is left out
+/// (it would only use up a location).
 pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
     let tasks = live_tasks(shared);
     if tasks.is_empty() || e.path == "/favicon.ico" || e.resp_raw.is_none() {
@@ -863,17 +863,39 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
     }
     let origin = history_host(e);
     let url = origin.clone() + &e.path;
-    // Suite scope with no include rule takes nothing (#1122: no enabled
-    // include rule means nothing is in scope).
-    let within = {
-        let scope = shared.scope.lock();
-        scope.has_includes() && scope.in_scope(&url)
-    };
+    let within = in_suite_scope(shared, &url);
     let loc = location_key(e);
     tasks.queue_active(tool, &url, within, &loc, e);
-    if !shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+    if shared.scan.engine_paused.load(Ordering::SeqCst) {
+        let (tool, e) = (tool.to_string(), Box::new(e.clone()));
+        live_audit(shared).hold(live_audit::Held::Added(tool, e, ctx.clone()));
         return;
     }
+    run_added(shared, tool, e, |e| {
+        if !live_audit(shared).enqueue_wait(e, ctx.clone())
+            && let Some(hooks) = scan_hooks()
+        {
+            // No worker: run here, one at a time across the tools' threads.
+            let _one = tasks.1.lock();
+            let issues = hooks.passive_check_live(shared, e);
+            hooks.add_passive_issues(shared, issues);
+        }
+    });
+}
+
+/// Run the passive live tasks the user added over one exchange; `audit` runs
+/// the passive checks when one of them takes it.
+pub(super) fn run_added(
+    shared: &Shared,
+    tool: &str,
+    e: &HistEntry,
+    audit: impl FnOnce(&HistEntry),
+) {
+    let tasks = live_tasks(shared);
+    let origin = history_host(e);
+    let url = origin.clone() + &e.path;
+    let within = in_suite_scope(shared, &url);
+    let loc = location_key(e);
     let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) else {
         return;
     };
@@ -892,10 +914,7 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
             }
             shared.crawl.items.push(item);
         }
-        let in_scope = |u: &str| {
-            let scope = shared.scope.lock();
-            scope.has_includes() && scope.in_scope(u)
-        };
+        let in_scope = |u: &str| in_suite_scope(shared, u);
         let mut found: Vec<(String, String, String)> = hooks
             .crawl_links(&origin, &e.path, resp)
             .into_iter()
@@ -924,14 +943,16 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
             }
         }
     }
-    if tasks.take(LiveKind::Audit, tool, &url, within, &loc)
-        && !live_audit(shared).enqueue_wait(e, ctx.clone())
-    {
-        // No worker: run here, one at a time across the tools' threads.
-        let _one = tasks.1.lock();
-        let issues = hooks.passive_check_live(shared, e);
-        hooks.add_passive_issues(shared, issues);
+    if tasks.take(LiveKind::Audit, tool, &url, within, &loc) {
+        audit(e);
     }
+}
+
+/// Whether `url` is in the suite scope. A scope with no include rule takes
+/// nothing (#1122: no enabled include rule means nothing is in scope).
+fn in_suite_scope(shared: &Shared, url: &str) -> bool {
+    let scope = shared.scope.lock();
+    scope.has_includes() && scope.in_scope(url)
 }
 
 /// [`observe`] for a tool's own send (Repeater, Intruder), which has no
@@ -1097,9 +1118,13 @@ mod tests {
         );
         // Paused task execution runs nothing.
         shared.crawl.links.lock().clear();
-        shared.scan_cfg.enabled.store(false, Ordering::SeqCst);
+        shared.scan.engine_paused.store(true, Ordering::SeqCst);
         send(&shared);
         assert!(shared.crawl.links.lock().is_empty(), "paused");
+        // Resume runs it over what was sent meanwhile.
+        shared.scan.engine_paused.store(false, Ordering::SeqCst);
+        live_audit(&shared).release(&shared);
+        assert!(!shared.crawl.links.lock().is_empty(), "resumed");
     }
 
     /// `crawler.live_passive_crawl`: what a live passive crawl adds

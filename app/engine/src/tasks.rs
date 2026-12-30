@@ -41,6 +41,8 @@ pub struct ScanOps {
     /// audit's plan leaves nothing to attack (passive, or no point under
     /// its ranges). M4 rows 9-10.
     pub audit_gate: fn(&Shared, u64, &HistEntry) -> bool,
+    /// Forget the items a task crawled; None for every task.
+    pub forget_items: fn(&Shared, Option<u64>),
 }
 
 static SCAN_OPS: OnceLock<ScanOps> = OnceLock::new();
@@ -434,7 +436,8 @@ fn wait_for_extension(shared: &Shared, id: u64) {
             shared.log_for_task(
                 id,
                 &format!(
-                    "Task {id}: the extension that started this audit is still loading; its own scan checks do not run in it"
+                    "{}: the extension that started this audit is still loading; its own scan checks do not run in it",
+                    called(shared, id)
                 ),
             );
             return;
@@ -563,17 +566,21 @@ pub fn cancel(shared: &Shared, id: u64) {
 /// Pause or resume task execution (#1433), as Burp's Dashboard button and
 /// Montoya's `TaskExecutionEngine.setState` do: while paused, no scanner
 /// request of any task starts and no queued task is claimed. Requests in
-/// flight finish.
+/// flight finish. The live tasks go on taking traffic, which waits: they run
+/// over it on Resume.
 pub fn set_engine_paused(shared: &Shared, paused: bool) {
     shared.scan.engine_paused.store(paused, Ordering::SeqCst);
+    if !paused {
+        crate::net::live_audit(shared).release(shared);
+    }
     notify_change(shared);
     shared.wake();
 }
 
 /// Pause or resume task execution as the Dashboard's button does: the
-/// live audit and every scan task together (#1433).
+/// live tasks and every scan task together (#1433). Whether a live task
+/// captures is its own switch, which this leaves alone.
 pub fn set_task_execution_paused(shared: &Shared, paused: bool) {
-    shared.scan_cfg.enabled.store(!paused, Ordering::SeqCst);
     set_engine_paused(shared, paused);
 }
 
@@ -616,6 +623,7 @@ pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> b
     // UG-2: no live audit may queue a new scan task from the old project's
     // items behind the fence.
     crate::net::live_tasks(shared).clear_queues();
+    crate::net::live_audit(shared).forget_held();
     // Under the tasks lock, so the runner cannot claim a task (and open
     // its run) between the fence and the list of tasks to cancel.
     let (fenced, open) = {
@@ -637,6 +645,9 @@ pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> b
     };
     for id in open {
         cancel(shared, id);
+    }
+    if let Some(ops) = scan_ops() {
+        (ops.forget_items)(shared, None);
     }
     // No early return when nothing holds the scanner yet: a task still
     // starting is covered by the wait on its run.
@@ -661,6 +672,9 @@ pub fn remove(shared: &Shared, id: u64) {
     // #1428: a finished task keeps its run (progress, stored inputs) until
     // it leaves the list.
     if removed {
+        if let Some(ops) = scan_ops() {
+            (ops.forget_items)(shared, Some(id));
+        }
         shared.scan.close_task_run(id);
     }
     shared.wake();
@@ -787,8 +801,11 @@ impl ItemErrors {
             shared.log_for_task(
                 id,
                 &format!(
-                    "Task {id} paused: {} of {} audit item(s) failed ({} in a row)",
-                    self.failed, self.done, self.in_a_row
+                    "{} paused: {} of {} audit item(s) failed ({} in a row)",
+                    called(shared, id),
+                    self.failed,
+                    self.done,
+                    self.in_a_row
                 ),
             );
             pause(shared, id);
@@ -850,6 +867,16 @@ pub fn errors_of(shared: &Shared, task: &ScanTask) -> usize {
     }
 }
 
+/// Task `id` as a line of the log names it. The Dashboard numbers its cards
+/// after the live tasks, so the bare id would be another card's number.
+pub(crate) fn called(shared: &Shared, id: u64) -> String {
+    let tasks = shared.tasks.lock();
+    match tasks.iter().find(|t| t.id == id) {
+        Some(task) => format!("Task \"{}\"", task.name),
+        None => format!("Task {id}"),
+    }
+}
+
 fn wait_idle(shared: &Shared) {
     shared.scan.wait_idle(None);
 }
@@ -892,7 +919,10 @@ fn run_to_the_end(shared: &Shared, id: u64, work: impl FnOnce()) {
     if !done {
         // What it started must not go on without it.
         run.stop.store(true, Ordering::SeqCst);
-        shared.log_for_task(id, &format!("Task {id} stopped by an internal error"));
+        shared.log_for_task(
+            id,
+            &format!("{} stopped by an internal error", called(shared, id)),
+        );
     }
     run.paused.store(false, Ordering::SeqCst);
     shared.scan.end_task(id);
@@ -911,7 +941,10 @@ fn run_to_the_end(shared: &Shared, id: u64, work: impl FnOnce()) {
             t.finished = Some(webprobe_support::util::now_secs());
         }
     }
-    shared.log_for_task(id, &format!("Task {id} ended: {found} issue(s)"));
+    shared.log_for_task(
+        id,
+        &format!("{} ended: {found} issue(s)", called(shared, id)),
+    );
     // A live task's scan starts again with every new item.
     if let Some(name) = finished
         && !crate::net::live_tasks(shared).is_batch(id)
@@ -1090,7 +1123,8 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             shared.log_for_task(
                 id,
                 &format!(
-                    "Task {id}: follow-up pass over {} failed audit item(s)",
+                    "{}: follow-up pass over {} failed audit item(s)",
+                    called(shared, id),
                     retry.len()
                 ),
             );

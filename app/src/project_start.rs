@@ -2232,7 +2232,7 @@ mod tests {
         desktop.proj.path = file.display().to_string();
         crate::project_io::restore_project(&mut desktop, true);
         assert!(crate::tasks::engine_paused(&desktop.shared));
-        assert!(!desktop.shared.scan_cfg.enabled.load(Ordering::SeqCst));
+        assert!(desktop.shared.scan_cfg.enabled.load(Ordering::SeqCst));
         crate::tasks::set_task_execution_paused(&desktop.shared, false);
         assert!(!crate::tasks::engine_paused(&desktop.shared));
         assert!(desktop.shared.scan_cfg.enabled.load(Ordering::SeqCst));

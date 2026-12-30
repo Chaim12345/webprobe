@@ -119,8 +119,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     // with Summary | Audit items | Issues | Event log | Logger | Audit log.
     // #1313: task execution is paused by the button below or at start-up
     // (the live audit and the scan tasks are held either way).
-    let live_on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst)
-        && !webprobe_core::tasks::engine_paused(&app.shared);
+    let live_on = !webprobe_core::tasks::engine_paused(&app.shared);
     if !live_on {
         let r = ui.available_rect_before_wrap();
         let band = egui::Rect::from_min_size(
@@ -757,7 +756,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let mut st = app.dash.items_table.clone();
                         // Copied and sorted once per change of the history,
                         // the card, the sort, or (sorted by phase) a phase.
-                        let history = &app.shared.history;
+                        // A scan's own pages are in no history: the scan
+                        // keeps them.
+                        let crawled = match card {
+                            crate::dash_view::DashCard::Task(id) => records.items_of(id),
+                            _ => None,
+                        };
+                        let history = crawled.as_deref().unwrap_or(&app.shared.history);
                         let listed = card_task(card).is_some();
                         let phases = (st.sort_col >= 5).then(|| records.revision());
                         let key = crate::dash_view::ItemsKey {
@@ -769,10 +774,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             sort: (st.sort_col, st.sort_asc),
                         };
                         let rows = app.dash.items_rows.rows_for(key, || {
-                            let task_rows = task_rows(&app.shared.tasks.lock(), card);
-                            let mut rows = history.newest(Which::Proxied, 2000, |e| {
-                                card_row_matches(card, &task_rows, e)
-                            });
+                            let mut rows = if crawled.is_some() {
+                                history.newest(Which::All, 2000, |_| listed)
+                            } else {
+                                let task_rows = task_rows(&app.shared.tasks.lock(), card);
+                                history.newest(Which::Proxied, 2000, |e| {
+                                    card_row_matches(card, &task_rows, e)
+                                })
+                            };
                             table::sort_rows(&mut rows, &st, |e, col| match col {
                                 0 => format!("{:020}", e.id),
                                 1 => history_host(e),
@@ -790,6 +799,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         {
                             app.dash.items_sel = None;
                         }
+                        // A scan's items are numbered from 1.
+                        let before = match &crawled {
+                            Some(_) => rows.iter().map(|e| e.id).min().map_or(0, |id| id - 1),
+                            None => 0,
+                        };
                         table::keyboard_select(
                             ui.ctx(),
                             &rows[..],
@@ -818,7 +832,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 }
                                 let record = records.get(e.id).unwrap_or_default();
                                 let mut cells = vec![
-                                    (0, e.id.to_string(), None),
+                                    (0, (e.id - before).to_string(), None),
                                     (1, history_host(e), None),
                                     (2, e.method.clone(), None),
                                     (3, e.path.clone(), None),
@@ -1487,7 +1501,17 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                 net_errors.to_string(),
             )
         } else {
-            (audited, audited, 0, 0, msgs + done, net_errors.to_string())
+            // What came while task execution was paused is not audited yet.
+            let held = webprobe_core::net::live_audit(&app.shared).held_for_audit();
+            let done_now = audited.saturating_sub(held);
+            (
+                audited,
+                done_now,
+                held,
+                0,
+                msgs + done,
+                net_errors.to_string(),
+            )
         };
     if view_cfg {
         // Burp's "View configuration" shows the configuration the
@@ -1686,8 +1710,6 @@ enum TaskRows {
     Missing,
     /// An Audit or Single task: exactly its own items.
     Ids(std::collections::HashSet<u64>),
-    /// A crawl-audit task: rows under its seed URLs.
-    Urls(Vec<String>),
 }
 
 /// #1324 item E / #1336 item 2: the Dashboard's Audit log, after Burp's
@@ -2060,10 +2082,9 @@ fn task_rows(tasks: &[crate::tasks::ScanTask], card: crate::dash_view::DashCard)
         Some(crate::tasks::TaskKind::Single { entry, .. }) => {
             TaskRows::Ids([entry.id].into_iter().collect())
         }
-        Some(
-            crate::tasks::TaskKind::CrawlAudit { urls, .. }
-            | crate::tasks::TaskKind::Crawl { urls },
-        ) => TaskRows::Urls(urls.clone()),
+        Some(crate::tasks::TaskKind::CrawlAudit { .. } | crate::tasks::TaskKind::Crawl { .. }) => {
+            TaskRows::Ids(Default::default())
+        }
         // F-22 D1 stub: an agent task's exchanges live in the proxy
         // history, not in scan audit items; the D2 card owns this view.
         // One that still sends its requests has no items to show.
@@ -2100,12 +2121,11 @@ fn audit_item_panes(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let shown: String = text.chars().take(200_000).collect();
-                    ui.label(
-                        egui::RichText::new(shown)
-                            .monospace()
-                            .size(12.0)
-                            .color(theme::ink()),
-                    );
+                    let shown = egui::RichText::new(shown).monospace().size(12.0);
+                    // A column justifies its text, which spaces a message out.
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.label(shown.color(theme::ink()));
+                    });
                 });
         }
     });
@@ -2190,23 +2210,8 @@ fn card_row_matches(
         (crate::dash_view::DashCard::Audit | crate::dash_view::DashCard::Direct, _) => e.audited,
         (_, TaskRows::Missing) => false,
         (_, TaskRows::Ids(ids)) => ids.contains(&e.id),
-        (_, TaskRows::Urls(urls)) if !urls.is_empty() => {
-            let key = format!("{}{}", history_host(e), e.path());
-            urls.iter().any(|u| seed_matches(&key, u))
-        }
-        _ => e.audited,
+        (_, TaskRows::NotATask) => e.audited,
     }
-}
-
-/// Whether `key` (a history row's `scheme://host[:port]` plus path) lies
-/// under the crawl seed `seed`: equal, or the next character starts a new
-/// path part (`/`), the query (`?`) or the fragment (`#`). A bare prefix
-/// would let the seed `https://host/app` also match `/apple`, and
-/// `https://host` match `https://hostile`. A trailing slash on the seed is
-/// ignored.
-fn seed_matches(key: &str, seed: &str) -> bool {
-    key.strip_prefix(seed.trim_end_matches('/'))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
 }
 
 /// R-16, Burp's API-only scan: each operation of the definition becomes a
@@ -4443,59 +4448,6 @@ mod site_selection_tests {
         assert!(page.contains("Location: http://h.test/x\r\n"), "{page}");
         site_rows_command(&mut app, &rows, "show_browser");
         assert!(answer(&app).is_none(), "no response is stored");
-    }
-}
-
-#[cfg(test)]
-mod crawl_seed_match_tests {
-    use super::seed_matches;
-
-    /// #590: the seed `/app` covers `/app`, `/app/x` and `/app?q`, not `/apple`.
-    #[test]
-    fn seed_match_respects_path_boundaries() {
-        let seed = "https://host/app";
-        for key in [
-            "https://host/app",
-            "https://host/app/x",
-            "https://host/app?q=1",
-            "https://host/app#frag",
-        ] {
-            assert!(seed_matches(key, seed), "{key} is under {seed}");
-        }
-        for key in [
-            "https://host/apple",
-            "https://host/application/x",
-            "https://host/ap",
-            "https://other/app",
-        ] {
-            assert!(!seed_matches(key, seed), "{key} is not under {seed}");
-        }
-    }
-
-    /// #590: a trailing slash on the seed is trimmed and the root seed still
-    /// matches every path on its host, but not a longer host name.
-    #[test]
-    fn seed_match_handles_trailing_slash_and_root_seeds() {
-        assert!(seed_matches("https://host/app", "https://host/app/"));
-        assert!(seed_matches("https://host/app/x", "https://host/app/"));
-        assert!(!seed_matches("https://host/apple", "https://host/app/"));
-        assert!(seed_matches("https://host/", "https://host/"));
-        assert!(seed_matches("https://host/a/b?x=1", "https://host/"));
-        assert!(!seed_matches("https://hostile/x", "https://host/"));
-    }
-
-    /// #590: a non-default port is part of the host key and keeps matching.
-    #[test]
-    fn seed_match_keeps_port_forms_working() {
-        let seed = "http://host:8080/app";
-        assert!(seed_matches("http://host:8080/app", seed));
-        assert!(seed_matches("http://host:8080/app/x", seed));
-        assert!(!seed_matches("http://host:8080/apple", seed));
-        assert!(!seed_matches("http://host:80801/app", "http://host:8080"));
-        assert!(
-            !seed_matches("http://host/app", seed),
-            "another port is another origin"
-        );
     }
 }
 

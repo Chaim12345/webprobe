@@ -840,9 +840,18 @@ impl Run {
                 [first, ..] => format!("{first} (+{} more)", wave.len() - 1),
                 [] => "linked files".into(),
             };
-            let rnd = random_name();
-            let base_paths: Vec<(String, bool)> = wave
+            let mut todo: Vec<(String, bool)> = wave
                 .iter()
+                .flat_map(|d| candidates(d, &self.cfg, case_insensitive))
+                .collect();
+            // A word can hold a slash (`.git/config`): its folder needs a
+            // baseline of its own.
+            let folders: BTreeSet<String> = (todo.iter())
+                .map(|(path, is_dir)| parent_dir(path, *is_dir))
+                .filter(|d| !baselines.contains_key(d) && !wave.contains(d))
+                .collect();
+            let rnd = random_name();
+            let base_paths: Vec<(String, bool)> = (wave.iter().chain(&folders))
                 .flat_map(|d| {
                     [
                         (format!("{d}{rnd}.html"), false),
@@ -872,10 +881,6 @@ impl Run {
                     e.0 = sig;
                 }
             }
-            let mut todo: Vec<(String, bool)> = wave
-                .iter()
-                .flat_map(|d| candidates(d, &self.cfg, case_insensitive))
-                .collect();
             // Linked entries whose parent now has a baseline.
             let ready: Vec<(String, bool)> = linked
                 .iter()

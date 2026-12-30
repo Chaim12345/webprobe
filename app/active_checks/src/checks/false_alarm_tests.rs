@@ -21,6 +21,13 @@ fn a_password_file_marker_starts_an_account_line() {
         hits(r#"{"file":"root:x:0:0::/root:/bin/sh\nbin:x:1:1::/bin:\nnobody:*:-2:-2::"}"#),
         vec!["ROOT:", "BIN:", "NOBODY:"]
     );
+    // An entity put the file behind the element's text, and the page dropped
+    // the line breaks.
+    assert_eq!(
+        hits("<b>textroot:x:0:0:root:/root:/bin/bashdaemon:x:1:1::/:/bin/shbin:x:2:2:bin:/bin:"),
+        vec!["ROOT:", "BIN:"]
+    );
+    assert!(hits("xroot:x:0:0 of 5, sbin:y:1:2:3").is_empty());
     assert_eq!(hits("root:$6$salt$hash:19000:0:99999:7:::"), vec!["ROOT:"]);
     // Such text already on the page does not hide a file that is then read.
     let before = file_marker_baseline("_to_root: bool", OS_UNIX);

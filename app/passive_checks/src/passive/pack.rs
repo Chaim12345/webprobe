@@ -1176,7 +1176,9 @@ pub fn code_blocks(b: &[u8]) -> (usize, u32) {
 
 /// Source code disclosure (burp.Zgph.ZX, factory burp.Zenq.Ze, text
 /// burp.Zwv5) for responses Burp classes as text (burp.Zmlg.ZC: unknown,
-/// HTML, text, script, CSS, XML, JSON). One issue per host.
+/// HTML, text, script, CSS, XML, JSON). One issue per host. What the server
+/// calls a video, sound, image or font is only read when it looks like text:
+/// two bytes of a film are "<?" often enough.
 pub fn source_code(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let texty = |m: &str| matches!(m, "" | "HTML" | "text" | "script" | "CSS" | "XML" | "JSON");
     let stated = if cx.ct.trim().is_empty() {
@@ -1184,7 +1186,9 @@ pub fn source_code(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     } else {
         webprobe_support::mime::burp_mime(&cx.ct, &[])
     };
-    if !(texty(stated) || texty(webprobe_support::mime::burp_mime("", cx.body))) {
+    let looks = webprobe_support::mime::burp_mime("", cx.body);
+    let media = looks.is_empty() && !crate::scan::is_content(&cx.ct);
+    if !texty(stated) && (media || !texty(looks)) {
         return;
     }
     let (found, flags) = code_blocks(scanned(cx));

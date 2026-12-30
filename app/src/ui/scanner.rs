@@ -408,11 +408,8 @@ pub(super) fn issue_rows(
     (std::sync::Arc::clone(&app.dash.scan_issues), rows)
 }
 
-pub(crate) fn scanner_of(
-    app: &mut App,
-    ui: &mut Ui,
-    only: Option<&std::collections::HashSet<u64>>,
-) {
+/// What the scanner is, its speed, accuracy and requests at once.
+fn scan_controls(app: &App, ui: &mut Ui) {
     ui.label(
         RichText::new("Scanner")
             .color(theme::ink())
@@ -462,6 +459,65 @@ pub(crate) fn scanner_of(
         crate::scan_config_ui::extra_checks(ui, &app.shared);
     });
     ui.add_space(2.0);
+}
+
+/// The scan of the request selected in the history, with its progress, and
+/// the live audit's switch.
+fn scan_one_controls(app: &mut App, ui: &mut Ui, busy: bool, done: usize, total: usize) {
+    let btn = RichText::new(if busy {
+        "scanning..."
+    } else {
+        "Run active scan on selected request"
+    })
+    .color(if busy {
+        theme::ink_faint()
+    } else {
+        theme::accent()
+    })
+    .size(13.0);
+    if !busy && ui.button(btn).clicked() {
+        if let Some(id) = app.hist.sel {
+            let e = app.shared.history.get(id);
+            if let Some(e) = e {
+                run_active_scan_on(app, &e);
+            }
+        } else {
+            feedback::toast(
+                feedback::Level::Warn,
+                "Select a request in Proxy history first",
+            );
+        }
+    }
+    if total > 0 && feedback::progress(ui, done, total, busy) {
+        app.shared.scan.run().stop.store(true, Ordering::SeqCst);
+        feedback::toast(feedback::Level::Warn, "Active scan cancelled");
+    }
+    ui.separator();
+    let mut on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
+    if ui
+        .checkbox(&mut on, "live passive scan of proxied traffic")
+        .changed()
+    {
+        app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
+        app.shared.log(if on {
+            "Live passive scan: on"
+        } else {
+            "Live passive scan: off"
+        });
+    }
+}
+
+pub(crate) fn scanner_of(
+    app: &mut App,
+    ui: &mut Ui,
+    only: Option<&std::collections::HashSet<u64>>,
+) {
+    // The controls are for the live audit and a scan of one request; a scan
+    // task has its settings already.
+    let controls = only.is_none() || !matches!(app.dash.task, crate::dash_view::DashCard::Task(_));
+    if controls {
+        scan_controls(app, ui);
+    }
 
     {
         let records = app.shared.scan.dom_outcomes.lock();
@@ -497,46 +553,8 @@ pub(crate) fn scanner_of(
         app.shared.scan.run().total.load(Ordering::SeqCst),
     );
     ui.horizontal(|ui| {
-        let btn = RichText::new(if busy {
-            "scanning..."
-        } else {
-            "Run active scan on selected request"
-        })
-        .color(if busy {
-            theme::ink_faint()
-        } else {
-            theme::accent()
-        })
-        .size(13.0);
-        if !busy && ui.button(btn).clicked() {
-            if let Some(id) = app.hist.sel {
-                let e = app.shared.history.get(id);
-                if let Some(e) = e {
-                    run_active_scan_on(app, &e);
-                }
-            } else {
-                feedback::toast(
-                    feedback::Level::Warn,
-                    "Select a request in Proxy history first",
-                );
-            }
-        }
-        if total > 0 && feedback::progress(ui, done, total, busy) {
-            app.shared.scan.run().stop.store(true, Ordering::SeqCst);
-            feedback::toast(feedback::Level::Warn, "Active scan cancelled");
-        }
-        ui.separator();
-        let mut on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
-        if ui
-            .checkbox(&mut on, "live passive scan of proxied traffic")
-            .changed()
-        {
-            app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
-            app.shared.log(if on {
-                "Live passive scan: on"
-            } else {
-                "Live passive scan: off"
-            });
+        if controls {
+            scan_one_controls(app, ui, busy, done, total);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // A task's view shows part of the list; clearing is for the

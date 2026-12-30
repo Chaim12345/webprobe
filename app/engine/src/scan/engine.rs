@@ -2494,7 +2494,7 @@ fn audit_items(
         .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
         .collect();
     // Requests given whole are all attacked, in the order given.
-    let audited: Vec<(HistEntry, bool)> = if listed {
+    let mut audited: Vec<(HistEntry, bool)> = if listed {
         let mut planned = audit_order(audited, &mut state.planned);
         // #2257: one page under many folders, when the server says so.
         let folders = &mut state.planned.folders;
@@ -2521,6 +2521,7 @@ fn audit_items(
     crate::tasks::audit_items_found(shared, task, audited.len());
     // #1031: every item is queued for both phases before the first runs.
     let records = super::audit_record::AuditRecords::of(shared);
+    records.list(task, audited.iter_mut().map(|(e, _)| e));
     let analyses_scripts = {
         let config = crate::scan_config::run_config(shared);
         let config = config.lock();

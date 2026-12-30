@@ -509,7 +509,7 @@ const TRACK: &str = "GET /track/7 HTTP/1.1\r\nHost: HOST\r\n\r\n";
 
 #[test]
 fn an_expression_the_server_evaluates_is_reported_without_a_wait() {
-    let check = time_checks::ServerSideJsInjection;
+    let check = js_expression::JsExpression;
     assert_eq!(points_reported(&check, orders(true), TRACK).len(), 1);
     assert!(points_reported(&check, orders(false), TRACK).is_empty());
 }
