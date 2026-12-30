@@ -146,14 +146,23 @@ fn start(app: &mut App, ctx: &egui::Context) {
         job: Job::default(),
     };
     let shared = app.shared.clone();
-    let (alpn, strip) = (app.rops.h2_alpn_override, app.rops.h2_strip_connection);
+    // The settings of the tab a request came from, or Repeater's.
+    let (own, common) = (
+        app.rops.tab_options.clone(),
+        crate::repeater_tab_options::common(app),
+    );
     run.job.start(ctx, "masked-compare", move || {
         // As Repeater sends them: its session rules and tags apply. No
         // redirection is followed, so the count is what is sent.
         let _tool = net::tool_scope("Repeater");
         let send = |sent: &Sent| {
             let text = String::from_utf8_lossy(&sent.request);
-            let choice = crate::repeater_ops::http2_choice(&text, alpn, strip);
+            let options = (sent.tab).and_then(|t| own.get(&t)).unwrap_or(&common);
+            let choice = crate::repeater_ops::http2_choice(
+                &text,
+                options.allow_http2_alpn_override,
+                options.strip_connection_header_over_http2,
+            );
             let request = to_send(&shared, sent);
             let got = send_following_with(
                 &shared,

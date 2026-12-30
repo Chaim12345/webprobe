@@ -440,6 +440,29 @@ impl RepeaterFollow {
     }
 }
 
+impl From<crate::redirect_follow::FollowMode> for RepeaterFollow {
+    fn from(follow: crate::redirect_follow::FollowMode) -> Self {
+        use crate::redirect_follow::FollowMode;
+        match follow {
+            FollowMode::Never => Self::Never,
+            FollowMode::OnSite => Self::OnSite,
+            FollowMode::InScope => Self::InScope,
+            FollowMode::Always => Self::Always,
+        }
+    }
+}
+
+impl From<RepeaterFollow> for crate::redirect_follow::FollowMode {
+    fn from(follow: RepeaterFollow) -> Self {
+        match follow {
+            RepeaterFollow::Never => Self::Never,
+            RepeaterFollow::OnSite => Self::OnSite,
+            RepeaterFollow::InScope => Self::InScope,
+            RepeaterFollow::Always => Self::Always,
+        }
+    }
+}
+
 /// Burp's project options `repeater` section, modelled as a snapshot the
 /// desktop UI fills from its Repeater state (the state itself lives in the
 /// app crate, which this crate cannot reach; #805). Only the keys WebProbe

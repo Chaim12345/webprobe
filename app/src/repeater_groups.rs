@@ -482,6 +482,7 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
             send_group::group_of(&app.repeater.groups.groups, r.id).is_some_and(|g| g.id == group)
         })
         .map(|r| {
+            let options = crate::repeater_tab_options::of_tab(app, r.id);
             GroupItem {
                 tab: r.id,
                 host: r.host.clone(),
@@ -493,13 +494,13 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
                 request: app.repeater.wire_for_group(
                     r.id,
                     &r.request,
-                    app.rops.normalize_line_endings && r.ws.is_none(),
+                    options.normalize_line_endings && r.ws.is_none(),
                 ),
                 http2: crate::reqfmt::is_http2(&r.request),
                 // #972: the tab's "Override SNI", given to the connection.
                 sni: app.repeater.sni.get(&r.id).cloned(),
                 websocket: r.ws.is_some(),
-                update_content_length: app.repeater.update_cl,
+                update_content_length: options.update_content_length,
             }
         })
         .collect()
@@ -555,12 +556,9 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     }
     // #971 review: "Update Content-Length" applies to each grouped request,
     // as Send does for a single tab.
-    if app.repeater.update_cl {
-        update_group_lengths(app, group);
-    }
-    let keep_alive = webprobe_core::scan_config::keep_alive(&app.shared);
+    update_group_lengths(app, group);
     let items = group_items(app, group);
-    let problems = send_group::validate(mode, &items, keep_alive);
+    let problems = send_group::validate(mode, &items);
     if !problems.is_empty() {
         let mut msg = problems[0].text().to_string();
         if problems.len() > 1 {
@@ -678,11 +676,14 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     });
 }
 
-/// Rewrite Content-Length on every tab of `group` from its own body bytes,
-/// as `repeater_send` does for the selected tab (AR-09 body sync first).
+/// Rewrite Content-Length on every tab of `group` that has the setting on, from
+/// its own body bytes, as `repeater_send` does for the selected tab (AR-09 body
+/// sync first).
 pub(crate) fn update_group_lengths(app: &mut crate::App, group: u64) {
+    let mut ids: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
+    ids.retain(|id| crate::repeater_tab_options::of_tab(app, *id).update_content_length);
     let mut reps = app.shared.repeaters.lock();
-    for r in reps.iter_mut() {
+    for r in reps.iter_mut().filter(|r| ids.contains(&r.id)) {
         if send_group::group_of(&app.repeater.groups.groups, r.id).is_some_and(|g| g.id == group) {
             app.repeater.sync_body(r.id, &r.request);
             r.request = crate::reqfmt::update_content_length(&r.request);
@@ -825,6 +826,8 @@ pub struct ClosedTab {
     pub response_sources: Vec<Option<net::RepResponseSource>>,
     /// Its "Override SNI" (#972), restored with the tab.
     pub sni: Option<String>,
+    /// Its own settings, restored with the tab.
+    pub options: Option<webprobe_core::burp_config::RepeaterOptions>,
     /// A WebSocket tab's upgrade request (#1131): reopening makes a new,
     /// disconnected session with it.
     pub ws_handshake: Option<String>,
@@ -844,6 +847,7 @@ impl ClosedTab {
             history: t.history,
             response_sources: t.response_sources,
             sni: None,
+            options: None,
             ws_handshake: None,
         }
     }

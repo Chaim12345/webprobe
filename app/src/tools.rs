@@ -1993,7 +1993,10 @@ fn project_options_of(app: &App) -> (serde_json::Value, Vec<String>) {
         &mut json,
         &webprobe_core::traffic_log::settings(&app.shared),
     );
-    webprobe_core::burp_config::add_repeater_options(&mut json, &repeater_options(app));
+    webprobe_core::burp_config::add_repeater_options(
+        &mut json,
+        &crate::repeater_tab_options::common(app),
+    );
     webprobe_core::resource_pool::export_from(&app.shared, &mut json);
     {
         let request = app.shared.mr.request.lock().clone();
@@ -2471,30 +2474,10 @@ pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes:
         }
     }
     // From the options in force: a key the file lacks stays as it is.
-    let mut repeater = repeater_options(app);
+    let mut repeater = crate::repeater_tab_options::common(app);
     if webprobe_core::burp_config::apply_repeater_options(json, &mut repeater, notes) {
-        set_repeater_options(app, &repeater);
+        crate::repeater_tab_options::set_common(app, &repeater);
     }
-}
-
-/// Repeater's settings for the project options' `repeater` section: its
-/// send options, and the two of them that are kept elsewhere.
-pub(crate) fn repeater_options(app: &App) -> webprobe_core::burp_config::RepeaterOptions {
-    webprobe_core::burp_config::RepeaterOptions {
-        update_content_length: app.repeater.update_cl,
-        streaming_response_timeout_millis: app.shared.streaming().lock().repeater_idle_ms,
-        ..app.rops.options_snapshot()
-    }
-}
-
-/// Put a `repeater` section in force.
-pub(crate) fn set_repeater_options(
-    app: &mut App,
-    options: &webprobe_core::burp_config::RepeaterOptions,
-) {
-    app.rops.apply_options(options);
-    app.repeater.update_cl = options.update_content_length;
-    app.shared.streaming().lock().repeater_idle_ms = options.streaming_response_timeout_millis;
 }
 
 /// The Proxy history, WebSockets history and site map display filters of a
@@ -2647,9 +2630,9 @@ mod tests {
         );
         let slot = webprobe_core::burp_config::repeater_state(&app.shared);
         let imported = slot.imported.lock().take().expect("queued");
-        set_repeater_options(&mut app, &imported);
+        crate::repeater_tab_options::set_common(&mut app, &imported);
         assert!(!app.repeater.update_cl);
-        assert_eq!(repeater_options(&app), imported);
+        assert_eq!(crate::repeater_tab_options::common(&app), imported);
         assert_eq!(imported.streaming_response_timeout_millis, 2500);
     }
 

@@ -262,12 +262,15 @@ fn a_stop_ends_the_crawl_and_the_browser_against_live_browser() {
     });
     let held = hold(&shared);
     let began = Instant::now();
-    let _ = browser_crawl(&shared, &format!("{origin}/"));
+    let crawled = browser_crawl(&shared, &format!("{origin}/")).map(|items| items.len());
     assert!(began.elapsed() < Duration::from_secs(20));
     assert!(!log.lock().iter().any(|l| l.contains("/4")), "{log:?}");
     drop(held);
     let pid_then = *running.lock();
-    assert!(pid_then.is_some(), "the browser asked for the page");
+    assert!(
+        pid_then.is_some(),
+        "the browser did not ask for the page: {crawled:?}, {log:?}"
+    );
     // Elsewhere it cannot be told.
     #[cfg(unix)]
     assert!(!webprobe_support::util::process_exists(pid_then.unwrap()));
