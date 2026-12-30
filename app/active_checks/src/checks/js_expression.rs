@@ -105,8 +105,8 @@ impl PointCheck for JsExpression {
 
 fn found_key(cx: &ScanCtx, point: usize) -> String {
     format!(
-        "js-expression|{}|{}|{point}",
-        cx.entry.method, cx.entry.path
+        "js-expression|{}:{}|{}|{}|{point}",
+        cx.host, cx.port, cx.entry.method, cx.entry.path
     )
 }
 
