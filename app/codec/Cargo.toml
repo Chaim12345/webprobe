@@ -13,8 +13,10 @@ workspace = true
 webprobe-support = { path = "../support" }
 base64.workspace = true
 brotli = "7"
+encoding_rs = "0.8"
 flate2.workspace = true
 ruzstd = "0.9"
+serde = { workspace = true }
 serde_json.workspace = true
 # AES of Decoder and the conversion tags (arg_ops.rs): AES-GCM, and through its
 # `aes` block cipher AES-CBC and AES-ECB.

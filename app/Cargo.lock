@@ -7427,8 +7427,10 @@ dependencies = [
  "aes-gcm",
  "base64",
  "brotli",
+ "encoding_rs",
  "flate2",
  "ruzstd",
+ "serde",
  "serde_json",
  "webprobe-support",
 ]
