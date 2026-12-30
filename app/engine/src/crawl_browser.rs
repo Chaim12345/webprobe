@@ -192,6 +192,15 @@ pub struct Running {
 
 impl Running {
     pub fn start(shared: &Shared, bin: &Path, engine: &Engine) -> Result<Running, StartError> {
+        // Another program can take the free port before the browser listens
+        // on it: such a browser never answers, one on another port does.
+        match Self::start_once(shared, bin, engine) {
+            Err(StartError::NoAnswer) => Self::start_once(shared, bin, engine),
+            started => started,
+        }
+    }
+
+    fn start_once(shared: &Shared, bin: &Path, engine: &Engine) -> Result<Running, StartError> {
         let began = Instant::now();
         let port = free_port()?;
         let profile = driven_browser::profile(driven_browser::Kind::Crawl, port);
