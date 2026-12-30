@@ -100,6 +100,8 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Match against pre-URL-encoded payloads",
             "Attack results",
             "Make unmodified baseline request: For GET and HEAD, Always, Never",
+            "Request headers",
+            "Update Content-Length header",
             "Redirections",
             "Follow redirections: Never, On-site only, In-scope only, Always",
             "Process cookies in redirections",
