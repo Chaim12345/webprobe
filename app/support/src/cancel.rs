@@ -12,7 +12,12 @@ use std::time::{Duration, Instant};
 
 #[derive(Default, Debug)]
 pub struct CancelToken {
+    /// What readers see: somebody cancelled, or the time is up.
     flag: Arc<AtomicBool>,
+    /// Somebody cancelled.
+    asked: AtomicBool,
+    /// See [`CancelToken::expire`].
+    expired: AtomicBool,
     lock: Mutex<()>,
     changed: Condvar,
 }
@@ -42,13 +47,40 @@ impl CancelToken {
     }
 
     /// Set or clear the token. Setting it wakes every waiter; the store
-    /// happens before the lock is taken, so a waiter that has just found
-    /// the token clear is already waiting when the wake-up is sent.
+    /// happens under the lock, so a waiter that has just found the token
+    /// clear is already waiting when the wake-up is sent. Clearing it leaves
+    /// a token whose time is up as it is.
     pub fn store(&self, cancelled: bool, order: Ordering) {
-        self.flag.store(cancelled, order);
-        if cancelled {
-            let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.asked.store(cancelled, Ordering::SeqCst);
+        let set = cancelled || self.time_is_up();
+        self.flag.store(set, order);
+        if set {
             self.changed.notify_all();
+        }
+    }
+
+    /// The time for the work is up: the token reads as cancelled, and stays so
+    /// until [`allow_time`](Self::allow_time), whoever clears it meanwhile.
+    pub fn expire(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.expired.store(true, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    /// Whether the work ran out of time, also when somebody cancelled it too.
+    pub fn time_is_up(&self) -> bool {
+        self.expired.load(Ordering::SeqCst)
+    }
+
+    /// Undo [`expire`](Self::expire). A token that somebody cancelled stays
+    /// cancelled.
+    pub fn allow_time(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.expired.swap(false, Ordering::SeqCst) {
+            let asked = self.asked.load(Ordering::SeqCst);
+            self.flag.store(asked, Ordering::SeqCst);
         }
     }
 
@@ -113,6 +145,24 @@ mod tests {
         );
         token.reset();
         assert!(!token.load(Ordering::SeqCst));
+    }
+
+    /// The end of the time is not a cancel by somebody, and neither undoes the
+    /// other.
+    #[test]
+    fn a_token_whose_time_is_up_is_not_cleared_with_a_cancel() {
+        let token = CancelToken::new();
+        let flag = token.flag();
+        token.expire();
+        assert!(token.sleep(Duration::from_secs(30)) && flag.load(Ordering::SeqCst));
+        token.reset();
+        assert!(token.is_cancelled() && token.time_is_up());
+        token.allow_time();
+        assert!(!token.is_cancelled() && !flag.load(Ordering::SeqCst));
+        token.expire();
+        token.cancel();
+        token.allow_time();
+        assert!(token.is_cancelled() && !token.time_is_up());
     }
 
     #[test]

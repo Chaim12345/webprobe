@@ -267,10 +267,11 @@ The checkbox is in the live task's crawl settings.
 
 `scanner.audit_optimization.maximum_crawl_and_audit_time` (minutes, 0 = no
 limit, Burp's default) is applied. A crawl and audit, an audit of selected
-items or a crawl run sets its deadline when it starts: the crawl stops as
-at its own time limit, and no further item is audited once it has passed
-(logged as `scan.time_limit`). An item already being audited finishes. The
-deadline belongs to the run only and is cleared when it ends. The editor
+items or a crawl run starts a timer. When it runs out the task stops as if it
+was told to, the item being audited included, as in Burp (logged as
+`scan.time_limit`; until #2408 that item was audited to its end). The time the
+task is paused does not count. What the audit stored is still looked for, for a
+tenth of the limit and at least a minute. The limit belongs to the run only. The editor
 has the field under Audit optimization; Burp's "Lightweight" and "CICD
 Optimized" built-ins set it.
 

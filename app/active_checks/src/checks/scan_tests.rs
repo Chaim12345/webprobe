@@ -7133,6 +7133,57 @@ fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
     assert!(pooled_smtp(&shared, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes()).is_empty());
 }
 
+/// #2408: when the time of a scan is up, the item being audited ends too, and
+/// its record says that it was cut short.
+#[test]
+fn the_end_of_the_time_ends_the_item_being_audited() {
+    crate::test_checks();
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let count = Arc::clone(&count);
+            std::thread::spawn(move || {
+                let mut b = [0u8; 8192];
+                let _ = s.read(&mut b);
+                count.fetch_add(1, Ordering::SeqCst);
+                // Slow enough that the whole audit takes minutes.
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            });
+        }
+    });
+    let shared = net::Shared::in_memory();
+    let path = "/search?q=a&page=1&sort=name";
+    let mut e = entry(path, false, "ok");
+    e.id = 7;
+    e.host = "127.0.0.1".into();
+    e.port = port;
+    e.req_raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
+    let since = Instant::now();
+    let limit = crate::scan::TimeLimit::start(&shared, Duration::from_secs(2));
+    audit_requests(&shared, vec![e]);
+    assert!(
+        since.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        since.elapsed()
+    );
+    assert!(asked.load(Ordering::SeqCst) > 1, "the audit had begun");
+    let record = audit_record::AuditRecords::of(&shared).get(7).unwrap();
+    assert_eq!(record.active, Some(audit_record::Phase::Stopped));
+    drop(limit);
+    assert!(!shared.scan.run().stop.load(Ordering::SeqCst));
+}
+
 /// RV-3 (#1299) from a real send: a newsletter form mails whatever
 /// address it is given, through the local Collaborator's SMTP listener,
 /// and the audit reports Burp's "External service interaction (SMTP)" on
