@@ -523,7 +523,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                 set.push_str(&t);
                             }
                     }
-                    1 => crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x),
+                    1 => crate::intruder_ui::resource_pool_panel(ui, &app.shared, &mut app.intr.x),
                     _ => {
                         crate::conversion_tags_ui::switch(app, ui, webprobe_core::conversion_tags::TagTool::Intruder);
                         if crate::intruder_ui::settings_panel(ui, &mut app.intr.x) {
