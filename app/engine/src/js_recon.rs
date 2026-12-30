@@ -161,6 +161,13 @@ pub fn secret_hits(text: &str, budget: Option<std::time::Duration>) -> Vec<Secre
             if kind == "OpenAI API key" && m.as_str().starts_with("sk-ant-") {
                 continue;
             }
+            // The quote that ends a label, as in `"Password:"),show("`, is
+            // followed by code and not by a value.
+            if kind == "Hard-coded credential"
+                && m.as_str().starts_with([')', ']', '}', ',', ';', '+', '?'])
+            {
+                continue;
+            }
             // Placeholders are not secrets.
             let low = m.as_str().to_ascii_lowercase();
             if [
@@ -587,6 +594,14 @@ mod tests {
                 && aws.masked.contains('*')
                 && !aws.masked.contains("SFODNN")
         );
+    }
+
+    #[test]
+    fn the_code_behind_a_label_is_no_secret() {
+        let found = |text: &str| secret_hits(text, None).len();
+        assert_eq!(found(r#"e("label",{},"Password:"),o?e("code",null)"#), 0);
+        assert_eq!(found(r#"u="a?password="+encodeURIComponent(p)+"&b=""#), 0);
+        assert_eq!(found(r#"c={password:"Tr0ub4dor&3xyz"}"#), 1);
     }
 
     /// #1862: both providers' keys begin with `sk-`. The keys are put
