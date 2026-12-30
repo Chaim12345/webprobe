@@ -111,6 +111,12 @@ pub struct TaskRun {
     /// (issues, crawl items, Logger rows) are dropped. Shared with the runs
     /// that work for this one, as `stop` is, whenever they were made (#1819).
     pub fenced: Arc<AtomicBool>,
+    /// Requests the run did not send because their URL is excluded (#2406).
+    /// Shared like `fenced`.
+    pub left_out: Arc<AtomicUsize>,
+    /// The URL prefixes the scan must not request. Set as a scan begins, from
+    /// its configuration.
+    pub excluded: Mutex<Arc<[String]>>,
     /// The run this one audits items for, beside its other children (a
     /// batch auditing several items at once): it shares that run's stop
     /// token and stored-input store, and that run's pause holds it too.
@@ -168,6 +174,8 @@ impl TaskRun {
             stop: Arc::clone(&self.stop),
             stored: Arc::clone(&self.stored),
             fenced: Arc::clone(&self.fenced),
+            left_out: Arc::clone(&self.left_out),
+            excluded: Mutex::new(Arc::clone(&self.excluded.lock())),
             parent: Some(Arc::clone(self)),
             reuse_connections: AtomicBool::new(self.reuse_connections.load(Ordering::SeqCst)),
             ..TaskRun::default()

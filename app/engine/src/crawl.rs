@@ -257,8 +257,8 @@ fn fetch_raw(
 /// excludes `url`.
 pub fn excluded(shared: &Shared, url: &str) -> bool {
     let config = crate::scan_config::run_config(shared);
-    let by_scan = config.lock().crawl.excluded(url);
-    by_scan || shared.scope.lock().excludes(url)
+    let prefixes = config.lock().crawl.exclude.clone();
+    crate::exclusions::excludes(shared, &prefixes, url, None)
 }
 
 /// What one crawl may request. Every crawl engine asks it, and asks just

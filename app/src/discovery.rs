@@ -180,6 +180,8 @@ fn start_from_ui(app: &mut crate::App) {
     let d = &mut app.eng.discovery;
     cfg.file_words = files;
     cfg.dir_words = dirs;
+    let start_dir = &cfg.start_dir;
+    let admits = not_excluded(app.shared.clone(), https, host.clone(), port, start_dir);
     let send = sender_for(app.shared.clone(), https, host, port);
     d.status = format!(
         "Started on {origin}{} ({})",
@@ -189,7 +191,7 @@ fn start_from_ui(app: &mut crate::App) {
     d.cfg = cfg.clone();
     d.added = 0;
     d.sel = None;
-    d.run = Some(start(cfg, authority, send));
+    d.run = Some(start(cfg, authority, send, admits));
 }
 
 /// Copy new results into the site map (Burp: "Add discovered content to
@@ -825,7 +827,8 @@ mod tests {
         });
         let names: Vec<String> = (0..200).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let p = start(cfg(&names, &[]), "h.test".into(), blocks);
+        let all: Admits = std::sync::Arc::new(|_| true);
+        let p = start(cfg(&names, &[]), "h.test".into(), blocks, all.clone());
         wait(&p);
         assert!(p.found.lock().is_empty(), "{:?}", p.found.lock().len());
         let why = p.error.lock().clone().unwrap_or_default();
@@ -833,7 +836,7 @@ mod tests {
 
         let dead: Sender =
             std::sync::Arc::new(|_: &[u8]| Err(SendFailed("connection refused".into())));
-        let p = start(cfg(&names, &[]), "h.test".into(), dead);
+        let p = start(cfg(&names, &[]), "h.test".into(), dead, all);
         wait(&p);
         assert!(p.unanswered.load(Ordering::SeqCst));
         assert!(p.sent.load(Ordering::SeqCst) < 100);

@@ -428,3 +428,107 @@ mod pool_tests {
         assert_eq!(pool.in_flight(), 2);
     }
 }
+
+/// #2406: a scan does not request what is excluded, whatever part of it asks.
+#[cfg(test)]
+mod exclusion_tests {
+    use super::*;
+    use crate::net::{ScopeRule, ScopeRules};
+    use std::io::{Read, Write};
+
+    /// A server that answers 200, and the paths it was asked for.
+    fn server() -> (u16, Arc<webprobe_support::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = line.split(' ').nth(1).unwrap_or_default().to_string();
+                seen.lock().push(path);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        (port, asked)
+    }
+
+    fn request(port: u16, path: &str) -> Vec<u8> {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+            .into_bytes()
+    }
+
+    fn answered(shared: &Arc<Shared>, port: u16, path: &str) -> bool {
+        send_one(shared, false, "127.0.0.1", port, &request(port, path)).is_some()
+    }
+
+    #[test]
+    fn a_scan_does_not_request_what_is_excluded() {
+        let (port, asked) = server();
+        let shared = Shared::in_memory();
+        let exclude = |url: String| ScopeRule {
+            include: false,
+            ..ScopeRule::include(url, false)
+        };
+        *shared.scope.lock() = ScopeRules::new(vec![
+            exclude(format!("http://127.0.0.1:{port}/admin")),
+            exclude(format!("http://127.0.0.1:{port}/logout")),
+        ]);
+        crate::scan_config::run_config(&shared).lock().crawl.exclude = vec!["/private".into()];
+        let _run = crate::scan_config::enter_run(&shared);
+
+        assert!(answered(&shared, port, "/a?next=/admin"));
+        for path in [
+            "/admin/x",
+            "/a/../admin/x",
+            "/%61dmin",
+            "//admin",
+            "/private/1",
+        ] {
+            assert!(!answered(&shared, port, path), "{path}");
+        }
+        let left_out = |text: &str| {
+            let events = shared.events.lock();
+            events.iter().filter(|line| line.contains(text)).count()
+        };
+        assert_eq!(left_out("scan.scope.left_out"), 1, "said once");
+
+        // The user has an excluded page audited: its own rule does not count.
+        {
+            let _audit = net::audit_of(&request(port, "/admin/users"));
+            assert!(answered(&shared, port, "/admin/users?id=1'"));
+            assert!(!answered(&shared, port, "/logout"));
+        }
+        assert_eq!(
+            *asked.lock(),
+            ["/a?next=/admin", "/admin/users?id=1'"],
+            "nothing else reached the server"
+        );
+    }
+
+    #[test]
+    fn content_discovery_does_not_request_what_is_excluded() {
+        let (port, asked) = server();
+        let shared = Shared::in_memory();
+        crate::scan_config::run_config(&shared).lock().crawl.exclude = vec!["/admin".into()];
+        let _run = crate::scan_config::enter_run(&shared);
+        let config = crate::discovery::DiscoveryConfig {
+            file_words: vec!["login".into()],
+            dir_words: vec!["admin".into(), "static".into()],
+            extensions: Vec::new(),
+            test_variants: false,
+            max_depth: 1,
+            ..Default::default()
+        };
+        let origin = format!("http://127.0.0.1:{port}");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        crate::discovery::run_to_end(shared, &origin, config, &stop, |_| {}).unwrap();
+        let asked = asked.lock();
+        assert!(asked.iter().any(|path| path.starts_with("/static")));
+        assert!(!asked.iter().any(|path| path.starts_with("/admin")));
+    }
+}
