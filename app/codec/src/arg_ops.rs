@@ -12,9 +12,7 @@ use webprobe_support::jwt;
 use crate::decoder_ops::DecodeError;
 use crate::text_ops;
 
-/// The most bytes one operation may produce, and all the conversion tags of a
-/// request together.
-pub const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+pub use crate::decoder_ops::MAX_OUTPUT;
 
 /// A [`DecodeError`] worded like `format!`.
 macro_rules! refused {

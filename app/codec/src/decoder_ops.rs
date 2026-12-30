@@ -47,6 +47,10 @@ pub enum Op {
     SmartDecode,
 }
 
+/// The most bytes one operation with arguments may produce, and all the
+/// conversion tags of a request together.
+pub const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
 /// Run one operation.  `Err` carries a human-readable reason; nothing panics.
 pub fn apply(op: Op, input: &str) -> Result<String, String> {
     match op {

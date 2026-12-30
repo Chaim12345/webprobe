@@ -7,8 +7,7 @@ use std::io::Read;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use crate::arg_ops::MAX_OUTPUT;
-use crate::decoder_ops::DecodeError;
+use crate::decoder_ops::{DecodeError, MAX_OUTPUT};
 
 type Done = Result<Vec<u8>, DecodeError>;
 
