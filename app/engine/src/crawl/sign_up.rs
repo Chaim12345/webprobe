@@ -116,7 +116,8 @@ const SEND: &str = r#"if (!fits) return JSON.stringify(false);
   const buttons = Array.from(box.querySelectorAll('button, input[type=submit], input[type=button]')).filter(seen);
   const label = b => [b.textContent, b.value, b.id, b.getAttribute('aria-label')].join(' ');
   const b = buttons.find(b => want.test(label(b)) && !not.test(label(b)) && b.type !== 'reset')
-    || buttons.find(b => b.type === 'submit' && !not.test(label(b)));
+    // Not every engine reports `type` for a button that names none.
+    || buttons.find(b => (b.type === 'submit' || (b.tagName === 'BUTTON' && !b.hasAttribute('type'))) && !not.test(label(b)));
   if (!b) return JSON.stringify(false);
   b.click();
   return JSON.stringify(true);"#;
