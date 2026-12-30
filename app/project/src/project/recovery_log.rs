@@ -632,14 +632,15 @@ impl Writer {
 
     fn put_ws(&mut self, e: &WsEntry) {
         let shared = self.shared.upgrade();
-        let service = shared
-            .filter(|_| e.socket != 0)
-            .and_then(|s| s.ws.service_of(e.socket))
-            .map(|(tls, port)| ProjectWsService {
+        let service = shared.filter(|_| e.socket != 0).and_then(|s| {
+            let (tls, port) = s.ws.service_of(e.socket)?;
+            Some(ProjectWsService {
                 socket: e.socket,
                 tls,
                 port,
-            });
+                listener: s.ws.listener_of(e.socket).unwrap_or_default(),
+            })
+        });
         let row = ProjectWebsocket::from_entry(e);
         record(&mut self.buf, WEBSOCKET + PUT, |buf| {
             put_json(buf, &(row, service));
@@ -1078,9 +1079,13 @@ pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bo
     for row in &mut data.websockets {
         row.socket = number(row.socket);
     }
+    let listeners = (services.iter())
+        .map(|(socket, s)| (number(*socket), s.listener))
+        .collect();
     let services = services.into_iter();
     let services = services.map(|(socket, s)| (number(socket), (s.tls, s.port)));
-    data.websocket_services = super::ws_services_of(&services.collect(), &data.websockets);
+    data.websocket_services =
+        super::ws_services_of(&services.collect(), &listeners, &data.websockets);
     data.recovered = new_history + new_crawl + new_messages;
     (data, applied)
 }

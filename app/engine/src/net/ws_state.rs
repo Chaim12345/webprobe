@@ -21,6 +21,9 @@ pub struct WsState {
     /// menus and sends (#998). Bounded: the connection that closed longest
     /// ago goes first.
     pub closed: Mutex<ClosedServices>,
+    /// The port of the proxy listener each connection came in on, by
+    /// connection id (#2366). Bounded: the oldest connection goes first.
+    listeners: Mutex<std::collections::BTreeMap<u64, u16>>,
     /// WebSocket message interception per direction. Burp's
     /// proxy.intercept_web_sockets_messages defaults both to true; messages
     /// are only held while Intercept is on (ProjectDefaults.json).
@@ -50,6 +53,7 @@ impl Default for WsState {
             strip_extensions: AtomicBool::new(true),
             live: Mutex::new(HashMap::new()),
             closed: Mutex::new(ClosedServices::default()),
+            listeners: Mutex::new(std::collections::BTreeMap::new()),
             intercept_client: AtomicBool::new(true),
             intercept_server: AtomicBool::new(true),
             edited: Mutex::new(std::collections::HashSet::new()),
@@ -139,6 +143,25 @@ impl ClosedServices {
 }
 
 impl WsState {
+    /// Connection `socket` came in on the proxy listener on port `listener`.
+    pub fn came_in(&self, socket: u64, listener: u16) {
+        let mut listeners = self.listeners.lock();
+        listeners.insert(socket, listener);
+        while listeners.len() > CLOSED_KEPT * 2 {
+            listeners.pop_first();
+        }
+    }
+
+    /// The proxy listener's port a connection came in on, when it is known.
+    pub fn listener_of(&self, socket: u64) -> Option<u16> {
+        self.listeners.lock().get(&socket).copied()
+    }
+
+    /// [`Self::listener_of`] every connection known.
+    pub fn known_listeners(&self) -> std::collections::BTreeMap<u64, u16> {
+        self.listeners.lock().clone()
+    }
+
     /// A connection ended: keep what a history row of it needs later. The
     /// record is made while the connection is still in `live`, and only then
     /// is it removed, so a lookup that runs during teardown finds it in one
@@ -188,11 +211,12 @@ impl WsState {
     /// [`WsState::replace_history`] with the TLS flag and port of the saved
     /// connections, `(saved socket, tls, port)`, kept under their new ids so
     /// the rows of a reopened project keep their service (#650 item 6).
+    /// Returns the new id of each saved one.
     pub fn replace_history_with(
         &self,
         mut rows: Vec<webprobe_session::ws_history::WsEntry>,
         services: &[(u64, bool, u16)],
-    ) {
+    ) -> HashMap<u64, u64> {
         // Distinct saved ids, in order, renumbered densely: the block reserved
         // is as long as the number of connections, not the largest saved id,
         // so a file with a huge id cannot make the counter wrap.
@@ -228,6 +252,7 @@ impl WsState {
         self.annotations.lock().clear();
         self.edited.lock().clear();
         self.history.set_all(rows);
+        renamed
     }
 
     /// The notes and highlight of a message; empty ones when it has none.
