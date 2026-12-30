@@ -10,7 +10,8 @@ mod test_support;
 use test_support::shared;
 
 /// A site where /login leads to /step and that to /home, which shows the
-/// cookies it was sent; /out leads to another site.
+/// cookies it was sent; /out leads to another site. What is posted ends with
+/// the payload, and the answer shows the length it was sent with.
 fn site() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -18,7 +19,9 @@ fn site() -> u16 {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let mut request = Vec::new();
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            while !request.windows(4).any(|w| w == b"\r\n\r\n")
+                || (request.starts_with(b"POST") && !request.ends_with(b"one"))
+            {
                 let mut buf = [0; 2048];
                 match stream.read(&mut buf) {
                     Ok(0) | Err(_) => break,
@@ -29,7 +32,7 @@ fn site() -> u16 {
             let path = text.split(' ').nth(1).unwrap_or_default();
             let cookie = text
                 .lines()
-                .find(|l| l.starts_with("Cookie:"))
+                .find(|l| l.starts_with("Cookie:") || l.starts_with("Content-Length:"))
                 .unwrap_or("none");
             let answer = if path.starts_with("/login") {
                 "302 Found\r\nLocation: /step\r\nSet-Cookie: sid=abc; Path=/".to_string()
@@ -53,14 +56,18 @@ fn site() -> u16 {
 
 fn attack(port: u16, request: &str, settings: run::AttackSettings) -> Arc<run::RunState> {
     let text = format!("{request} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    let parsed = intruder::Template::parse(&text).unwrap();
+    attack_with(port, &text, settings)
+}
+
+fn attack_with(port: u16, text: &str, settings: run::AttackSettings) -> Arc<run::RunState> {
+    let parsed = intruder::Template::parse(text).unwrap();
     let kind = intruder::AttackType::Sniper;
     let list = intruder::PayloadSource::SimpleList {
         items: vec!["one".into()],
     };
     let specs = intruder::resolve_specs(&parsed, kind, &[list]).unwrap();
     let target = ("127.0.0.1".into(), port, false);
-    let state = run::start(shared(), &text, kind, specs, target, settings).unwrap();
+    let state = run::start(shared(), text, kind, specs, target, settings).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while state.is_running() {
         assert!(Instant::now() < deadline, "the attack did not finish");
@@ -84,6 +91,26 @@ fn cell(state: &run::RunState, row: &run::ResultRow, column: &str) -> String {
     let columns = run::result_columns(state.shape(), &state.settings);
     let at = columns.iter().position(|c| c == column);
     row.cells(state.shape(), &state.settings)[at.expect(column)].clone()
+}
+
+/// "Update Content-Length header": on, the length is that of the body the
+/// payload made; off, it is the one the template has.
+#[test]
+fn an_attack_sends_the_length_of_its_template_when_it_is_told_to() {
+    let port = site();
+    let text =
+        format!("POST /form HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 1\r\n\r\nq=§x§");
+    for (keep_content_length, length) in [(false, "5"), (true, "1")] {
+        let settings = run::AttackSettings {
+            keep_content_length,
+            ..settings(FollowMode::Never)
+        };
+        let state = attack_with(port, &text, settings);
+        let rows = state.snapshot_rows();
+        let response = String::from_utf8_lossy(rows[0].response.as_deref().unwrap()).into_owned();
+        let sent = format!("/form Content-Length: {length}");
+        assert!(response.ends_with(&sent), "{sent}: {response}");
+    }
 }
 
 #[test]

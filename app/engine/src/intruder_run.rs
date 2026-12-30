@@ -20,11 +20,13 @@
 //! - Grep - Payloads: burp.Zruj (off, case-insensitive, headers included,
 //!   match pre-URL-encoded on).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use std::time::{Duration, Instant};
 use webprobe_support::sync::Mutex;
+use webprobe_support::util::find_sub;
 
 use crate::net;
 use crate::redirect_follow::{self, FollowMode};
@@ -241,6 +243,9 @@ pub struct AttackSettings {
     pub redirects: Redirects,
     /// "Make unmodified baseline request".
     pub baseline: Baseline,
+    /// "Update Content-Length header" switched off: a request keeps the
+    /// length the template has, right or wrong.
+    pub keep_content_length: bool,
     /// Intruder > "Configure predefined payload lists": a directory of the
     /// user's own `*.pay` lists, offered in "Add from list" after the
     /// built-in ones (one with a built-in list's name takes its place).
@@ -599,10 +604,15 @@ pub fn send_with_retry(
 
 /// Offset of the response body (after the blank line), or the end.
 fn body_offset(text: &str) -> usize {
-    text.find("\r\n\r\n")
-        .map(|i| i + 4)
-        .or_else(|| text.find("\n\n").map(|i| i + 2))
-        .unwrap_or(text.len())
+    body_offset_in(text.as_bytes())
+}
+
+/// [`body_offset`] in the bytes of a response.
+fn body_offset_in(bytes: &[u8]) -> usize {
+    let after = |blank: &[u8]| find_sub(bytes, blank).map(|i| i + blank.len());
+    after(b"\r\n\r\n")
+        .or_else(|| after(b"\n\n"))
+        .unwrap_or(bytes.len())
 }
 
 /// burp.Zh5c.ZW: `\n`, `\r` and `\\` escapes in extract expressions.
@@ -737,7 +747,9 @@ fn grep_match_counts_with(
         .collect()
 }
 
-/// burp.Zx92: one extract item against one response.
+/// One extract item against one response. Offsets and lengths count the bytes
+/// of the response, and what is not text is kept as the bytes it is (see
+/// [`byte_text`]).
 pub fn extract_value(item: &ExtractItem, response: &[u8], max_len: usize) -> Option<String> {
     let compiled = item.regex.as_ref().and_then(|pattern| {
         let pattern = if item.case_sensitive {
@@ -756,25 +768,30 @@ fn extract_value_with(
     response: &[u8],
     max_len: usize,
 ) -> Option<String> {
-    let text = String::from_utf8_lossy(response);
+    let kept = |value: &str| -> String { value.chars().take(max_len.max(1)).collect() };
+    if item.regex.is_some() {
+        let text = byte_text::from_wire(response);
+        let from = if item.exclude_headers {
+            body_offset(&text)
+        } else {
+            0
+        };
+        let caps = compiled?.captures_at(&text, from)?;
+        return Some(kept(caps.get(1)?.as_str()));
+    }
     let from = if item.exclude_headers {
-        body_offset(&text)
+        body_offset_in(response)
     } else {
         0
     };
-    let len = text.len();
-    let (start, end) = if item.regex.is_some() {
-        let re = compiled?;
-        let caps = re.captures_at(&text, from)?;
-        let g = caps.get(1)?;
-        (g.start(), g.end())
-    } else {
+    let len = response.len();
+    let (start, end) = {
         // Literal search; case-insensitive compares ASCII-lowered copies so
         // byte offsets stay valid.
         let hay = if item.case_sensitive {
-            text.to_string()
+            Cow::Borrowed(response)
         } else {
-            text.to_ascii_lowercase()
+            Cow::Owned(response.to_ascii_lowercase())
         };
         let norm = |s: &str| {
             let s = unescape_expression(s);
@@ -790,7 +807,7 @@ fn extract_value_with(
                 if expr.is_empty() {
                     from
                 } else {
-                    hay.get(from..)?.find(&expr)? + from + expr.len()
+                    find_sub(hay.get(from..)?, expr.as_bytes())? + from + expr.len()
                 }
             }
             ExtractStart::Offset(o) => *o,
@@ -806,20 +823,19 @@ fn extract_value_with(
                 } else {
                     // Burp captures to the end when the delimiter is missing.
                     hay.get(start..)
-                        .and_then(|h| h.find(&delim))
+                        .and_then(|h| find_sub(h, delim.as_bytes()))
                         .map(|i| i + start)
                         .unwrap_or(len)
                 }
             }
-            ExtractEnd::Length(n) => (start + n).min(len),
+            ExtractEnd::Length(n) => start.saturating_add(*n).min(len),
         };
         if end <= start || end > len || (start == from && end == len) {
             return None;
         }
         (start, end)
     };
-    let value = text.get(start..end)?;
-    Some(value.chars().take(max_len.max(1)).collect())
+    Some(kept(&byte_text::from_wire(response.get(start..end)?)))
 }
 
 /// Grep - Extract: one value per item (`None` = no match).
@@ -1125,7 +1141,8 @@ impl ResultRow {
         }
         if cfg.grep_extract.enabled {
             for (i, _) in cfg.grep_extract.items.iter().enumerate() {
-                out.push(self.extracts.get(i).cloned().flatten().unwrap_or_default());
+                let value = self.extracts.get(i).and_then(Option::as_deref);
+                out.push(byte_text::shown(value.unwrap_or_default()).into_owned());
             }
         }
         if cfg.grep_payloads.enabled {
@@ -1883,7 +1900,11 @@ fn execute_probe(
             (restored, false, true)
         }
     };
-    let bytes = webprobe_support::util::update_content_length(&converted);
+    let bytes = if state.settings.keep_content_length {
+        converted
+    } else {
+        webprobe_support::util::update_content_length(&converted)
+    };
     let t0 = Instant::now();
     let send = |(host, port, https): &Target, bytes: &[u8], expanded: bool| {
         let ctx = net::SendContext::capture().with_expanded_tags(expanded);
@@ -2758,6 +2779,51 @@ mod tests {
         };
         assert_eq!(extract_all(&cfg, RESP), [Some("tok123".to_string()), None]);
         assert_eq!(unescape_expression(r"a\r\nb\\c\t"), "a\r\nb\\c\\t");
+    }
+
+    /// A response that is not UTF-8, or has characters of several bytes: a
+    /// place is that many bytes in, and the value the bytes that are there.
+    #[test]
+    fn grep_extract_counts_and_keeps_the_bytes_of_the_response() {
+        let head = b"HTTP/1.1 200 OK\r\n\r\n";
+        let at = |body: &[u8], item: &ExtractItem| {
+            extract_value(item, &[&head[..], body].concat(), 100)
+                .map(|value| byte_text::to_bytes(&value).into_owned())
+        };
+        let fixed = |offset, length| ExtractItem {
+            start: ExtractStart::Offset(head.len() + offset),
+            end: ExtractEnd::Length(length),
+            ..Default::default()
+        };
+        // Two bytes that are no text stand before the value.
+        assert_eq!(
+            at(b"\xff\xfeid=42;", &fixed(5, 2)).as_deref(),
+            Some(&b"42"[..])
+        );
+        // In the middle of a character.
+        assert_eq!(
+            at("\u{e9}t".as_bytes(), &fixed(1, 2)).as_deref(),
+            Some(&b"\xa9t"[..])
+        );
+        assert_eq!(at(b"ab", &fixed(1, usize::MAX)).as_deref(), Some(&b"b"[..]));
+        // The value itself, by its delimiters and by a regex.
+        let between = ExtractItem {
+            start: ExtractStart::After("KEY=".into()),
+            end: ExtractEnd::Delimiter(";".into()),
+            exclude_headers: true,
+            ..Default::default()
+        };
+        let group = ExtractItem {
+            regex: Some("key=([^;]+);".into()),
+            exclude_headers: true,
+            ..Default::default()
+        };
+        for item in [between, group] {
+            assert_eq!(
+                at(b"\xe9 key=a\xe9b;", &item).as_deref(),
+                Some(&b"a\xe9b"[..])
+            );
+        }
     }
 
     #[test]

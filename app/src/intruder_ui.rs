@@ -1460,6 +1460,13 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
             ui.radio_value(&mut x.settings.baseline, when, when.label());
         }
         ui.add_space(10.0);
+        // ---------------- Request headers ----------------
+        heading(ui, "Request headers");
+        note(ui, "This setting makes the Content-Length header of each request fit the body its payloads make. Switch it off to send the length the template has.");
+        let mut update = !x.settings.keep_content_length;
+        ui.checkbox(&mut update, "Update Content-Length header");
+        x.settings.keep_content_length = !update;
+        ui.add_space(10.0);
         heading(ui, "Redirections");
         note(ui, "These settings control how redirections are handled when performing attacks. The results are those of the last response.");
         let r = &mut x.settings.redirects;

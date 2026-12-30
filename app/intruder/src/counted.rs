@@ -119,7 +119,8 @@ pub struct PayloadFileError {
 }
 
 /// A payload file in memory as it is on disk, and where its lines start.
-/// Empty lines are left out. A line does not have to be UTF-8 (many password
+/// An empty line is an empty payload, such as a blank password; the end of the
+/// last line starts no other. A line does not have to be UTF-8 (many password
 /// lists are not): what is not is sent as the bytes the file has.
 #[derive(PartialEq, Eq)]
 pub struct Lines {
@@ -138,9 +139,7 @@ impl Lines {
         let mut starts = Vec::new();
         let mut at = 0;
         for line in bytes.split_inclusive(|b| *b == b'\n') {
-            if !text_of(line).is_empty()
-                && let Ok(start) = u32::try_from(at)
-            {
+            if let Ok(start) = u32::try_from(at) {
                 starts.push(start);
             }
             at += line.len();
@@ -184,11 +183,9 @@ impl Lines {
 }
 
 /// A line without its ending.
-fn text_of(mut line: &[u8]) -> &[u8] {
-    while let [rest @ .., b'\r' | b'\n'] = line {
-        line = rest;
-    }
-    line
+fn text_of(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 #[cfg(test)]
@@ -199,7 +196,7 @@ mod tests {
     fn a_word_list_is_read_line_by_line_with_its_own_bytes() {
         let lines = Lines::new(b"one\r\n\n two \n\r\ncaf\xe9\nd\xc3\xa9j\xe0\nlast".to_vec());
         let all = Counted::Lines(Arc::new(lines));
-        assert_eq!(all.size(), Size::Of(5));
+        assert_eq!(all.size(), Size::Of(7));
         let wire: Vec<Vec<u8>> = all
             .iter()
             .map(|p| byte_text::to_bytes(&p).into_owned())
@@ -208,7 +205,9 @@ mod tests {
             wire,
             [
                 &b"one"[..],
+                b"",
                 b" two ",
+                b"",
                 b"caf\xe9",
                 b"d\xc3\xa9j\xe0",
                 b"last"
