@@ -2000,6 +2000,8 @@ fn history_filter_to_project(
         show_status: f.show_status,
         hide_specific: f.hide_specific,
         hide_items: f.hide_items.clone(),
+        show_specific: f.show_specific,
+        show_items: f.show_items.clone(),
         hide_without_response: f.hide_without_response,
         only_parameterized: f.only_parameterized,
         hidden_sources: net::HistSource::ALL
@@ -2036,6 +2038,8 @@ fn apply_history_filter(
     f.show_status = p.show_status;
     f.hide_specific = p.hide_specific;
     f.hide_items = p.hide_items.clone();
+    f.show_specific = p.show_specific;
+    f.show_items = p.show_items.clone();
     f.hide_without_response = p.hide_without_response;
     f.only_parameterized = p.only_parameterized;
     f.by_method = p.by_method;

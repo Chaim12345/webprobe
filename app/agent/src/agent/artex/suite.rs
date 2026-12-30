@@ -189,9 +189,12 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "sequencer_analyze",
-            "Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics.",
+            "Sequencer's analysis of a list of tokens. From 100 tokens on: effective entropy in bits at each significance level, a verdict on the randomness, its reliability, and the result of each character and bit test. For any number: unique tokens and statistics of the pooled characters, which describe the alphabet and not how hard a token is to guess.",
             schema(
-                json!({"tokens": {"type": "array", "items": {"type": "string"}, "description": "the tokens"}}),
+                json!({
+                    "tokens": {"type": "array", "items": {"type": "string"}, "description": "the tokens, in the order they were issued; at most 20000 are analysed"},
+                    "base64_decode": {"type": "boolean", "description": "Base64-decode the tokens first; default false"},
+                }),
                 &["tokens"],
             ),
         ).reads(),
@@ -1099,6 +1102,70 @@ fn websocket_read(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolReply {
     .to_string())
 }
 
+/// The desktop Sequencer's tests on `tokens`, or why there are none.
+fn randomness(tokens: &[String], base64_decode: bool) -> Value {
+    use webprobe_support::seq_bits as sb;
+    const MOST: usize = 20_000;
+    let samples: Vec<Vec<u8>> = (tokens.iter().filter(|t| !t.is_empty()).take(MOST))
+        .map(|t| t.clone().into_bytes())
+        .collect();
+    let settings = sb::Settings {
+        base64_decode,
+        ..sb::Settings::default()
+    };
+    let report = match sb::analyze(&samples, &settings) {
+        Ok(report) => report,
+        Err(why) => return json!({"not_analysed": why.to_string()}),
+    };
+    let mut tests = serde_json::Map::new();
+    let mut add = |name: &str, significance: &[f64], anomalies: &sb::Anomalies| {
+        let random = significance.iter().filter(|p| **p >= 0.01).count();
+        tests.insert(
+            name.into(),
+            json!({
+                "positions": significance.len(),
+                "random_at_1_percent": random,
+                "anomalies": anomalies.total,
+                "first_anomalies": anomalies.items.iter().take(3).collect::<Vec<_>>(),
+            }),
+        );
+    };
+    for (name, test) in [
+        ("character count", &report.count),
+        ("character transitions", &report.transitions),
+    ] {
+        if let Some(t) = test {
+            add(name, &t.significance, &t.anomalies);
+        }
+    }
+    for (name, test) in [
+        ("FIPS monobit", &report.monobit),
+        ("FIPS poker", &report.poker),
+        ("FIPS runs", &report.runs),
+        ("FIPS long runs", &report.long_run),
+        ("spectral", &report.spectral),
+        ("bit correlation", &report.correlation),
+    ] {
+        if let Some(t) = test {
+            add(name, &t.significance, &t.anomalies);
+        }
+    }
+    let levels = sb::LEVEL_LABELS.iter().zip(report.overall);
+    json!({
+        "tokens_analysed": report.samples,
+        "token_length": [report.min_length, report.max_length],
+        "bits_analysed_per_token": report.total_bits,
+        "effective_entropy_bits": report.effective_entropy(),
+        "effective_entropy_bits_by_significance": levels
+            .map(|(level, bits)| json!([level, bits]))
+            .collect::<Vec<_>>(),
+        "verdict": report.rating(),
+        "reliability": report.reliability(),
+        "notes": sb::notes(&report),
+        "tests": tests,
+    })
+}
+
 fn sequencer_analyze(args: &Value) -> ToolReply {
     let tokens: Vec<String> = args
         .get("tokens")
@@ -1114,7 +1181,9 @@ fn sequencer_analyze(args: &Value) -> ToolReply {
         return Err("sequencer_analyze needs tokens".into());
     }
     let report = webprobe_analysis::analysis::analyze_sequence(&tokens);
+    let base64_decode = args.get("base64_decode").and_then(Value::as_bool);
     Ok(json!({
+        "randomness": randomness(&tokens, base64_decode.unwrap_or_default()),
         "token_count": report.token_count,
         "unique_tokens": report.unique_tokens,
         "total_characters": report.total_characters,

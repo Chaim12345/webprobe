@@ -2566,6 +2566,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             ui.add_space(8.0);
             ui.label(RichText::new("The site map displays information about the contents of your target applications, along with any issues that have been discovered. The URL view shows your targets as a tree of URLs, organized hierarchically by domain and directory. To populate the URL view, run a scan or browse using WebProbe's browser.").size(12.5).color(theme::ink_dim()));
             ui.add_space(12.0);
+            for reason in crate::site_map::why_empty(&app.shared) {
+                ui.label(RichText::new(reason).size(12.5).strong().color(theme::ink()));
+                ui.add_space(6.0);
+            }
             ui.horizontal(|ui| {
                 ui.add_space(ui.available_width() / 2.0 - 110.0);
                 if ui.button("Learn more").clicked() {
