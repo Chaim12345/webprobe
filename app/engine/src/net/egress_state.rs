@@ -488,6 +488,7 @@ mod idle_conns_tests {
                                 username: username.into(),
                                 password: password.into(),
                                 bypass: Vec::new(),
+                                login: Default::default(),
                             });
                         }
                     }
@@ -497,6 +498,12 @@ mod idle_conns_tests {
         for bypass in [vec![""], vec!["a"], vec!["a", "b"], vec!["a\", \"b"]] {
             all.push(UpstreamConfig {
                 bypass: bypass.into_iter().map(String::from).collect(),
+                ..route(true)
+            });
+        }
+        for login in webprobe_upstream::upstream::ProxyLogin::ALL {
+            all.push(UpstreamConfig {
+                login,
                 ..route(true)
             });
         }
