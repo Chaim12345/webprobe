@@ -538,10 +538,19 @@ fn a_held_h2_request_is_released_when_its_stream_is_reset() {
         wait_for(0),
         "a held HTTP/2 request outlived the reset of its stream"
     );
-    assert!(
-        shared.history.snapshot().is_empty(),
-        "the reset request was forwarded"
-    );
+    // Its row says that it was not sent.
+    let mut rows = shared.history.snapshot();
+    for _ in 0..500 {
+        if !rows.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        rows = shared.history.snapshot();
+    }
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].resp_raw.is_none());
+    let note = rows[0].note.clone().unwrap_or_default();
+    assert!(note.starts_with("Request held in interception"), "{note}");
 }
 
 #[test]

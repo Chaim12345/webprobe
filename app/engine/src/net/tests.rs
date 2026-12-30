@@ -222,10 +222,12 @@ fn held_https_request_is_released_when_the_client_closes_tls_cleanly() {
     proxy_thread.join().unwrap();
     stop_upstream.store(true, Ordering::SeqCst);
     upstream_thread.join().unwrap();
-    assert!(
-        shared.history.snapshot().is_empty(),
-        "nothing was forwarded"
-    );
+    // Its row says that it was not sent.
+    let rows = shared.history.snapshot();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].resp_raw.is_none());
+    let note = rows[0].note.clone().unwrap_or_default();
+    assert!(note.starts_with("Request held in interception"), "{note}");
 }
 
 /// F9 (#241): the same clean TLS close while a *response* is held. The

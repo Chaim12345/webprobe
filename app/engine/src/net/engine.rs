@@ -1827,7 +1827,7 @@ fn receive_request<S: ProxyIo>(
     let decided = said.and_then(|ann| ann.intercept);
     let to = said.and_then(|ann| ann.service.clone()).unwrap_or(service);
     let alive = || !client_gone(stream);
-    let (req, state, target) = super::hold_request(
+    let (held, state, target) = super::hold_request(
         shared,
         req,
         &to,
@@ -1844,7 +1844,60 @@ fn receive_request<S: ProxyIo>(
         }
         received.own = (host, port);
     }
+    let req = match held {
+        Ok(req) => Some(req),
+        Err(dropped) => {
+            keep_dropped(shared, stream, &dropped, origin, &received);
+            None
+        }
+    };
     (req, state, received)
+}
+
+/// History's note for a `what` that interception held and did not pass on.
+fn held_back<S: ProxyIo>(what: &str, client: &S) -> String {
+    if client_gone(client) {
+        format!("{what} held in interception when the client closed the connection")
+    } else {
+        format!("{what} dropped in interception")
+    }
+}
+
+/// The history row of a request that was held and dropped, as Burp keeps
+/// one: it was not sent.
+fn keep_dropped<S: ProxyIo>(
+    shared: &Shared,
+    stream: &S,
+    dropped: &[u8],
+    origin: Origin<'_>,
+    received: &Received,
+) {
+    let (host, port) = &received.own;
+    if is_own_page(shared, stream, host, *port) {
+        return;
+    }
+    let listener = listener_port(stream, shared);
+    let mut ann = received.ann.clone().unwrap_or_else(|| {
+        let (up_host, _) = upstream_target(shared, listener, host, *port);
+        proxy_annotations(shared, stream, &up_host)
+    });
+    ann.origin = Some(received.own.clone());
+    let before = received.before.as_deref();
+    record(
+        shared,
+        dropped,
+        None,
+        Some(held_back("Request", stream)),
+        origin.port,
+        origin.https,
+        listener,
+        false,
+        &ann,
+        Originals {
+            req: before.and_then(|before| original_request(before, dropped)),
+            ..Default::default()
+        },
+    );
 }
 
 /// Whether the proxy answers a request for this host itself.
@@ -2018,6 +2071,30 @@ pub(super) fn deliver<S: ProxyIo>(
     // one whose body is still on its way. Session rules come after it, and
     // neither sees a request an extension dropped on arrival.
     let ruled = ruled && repeated.is_none();
+    let came_in_on = listener_port(&*stream, shared);
+    let (up_host, up_port) = upstream_target(shared, came_in_on, &host, port);
+    let mut ann = received_ann.unwrap_or_else(|| proxy_annotations(shared, stream, &up_host));
+    ann.origin = Some((host.clone(), port));
+    // A request that a rule stopped never went upstream. History says so, and
+    // the connection is closed: it may be out of step with what follows.
+    let stopped = |request: &[u8], why: String, ann: &webprobe_support::ext::Annotations| {
+        shared.log(&why);
+        record(
+            shared,
+            request,
+            None,
+            Some(why),
+            default_port,
+            use_tls,
+            came_in_on,
+            was_edited,
+            ann,
+            Originals {
+                req: original_request(arrived, request),
+                ..Default::default()
+            },
+        );
+    };
     let session = if dropped {
         Ok(req_in.to_vec())
     } else {
@@ -2026,9 +2103,7 @@ pub(super) fn deliver<S: ProxyIo>(
     let req_session = match session {
         Ok(request) => request,
         Err(error) => {
-            shared.log(&error.0);
-            // The request never went upstream; close rather than keep a
-            // possibly desynced connection alive for pipelined follow-ups.
+            stopped(req_in, error.0, &ann);
             return true;
         }
     };
@@ -2047,8 +2122,8 @@ pub(super) fn deliver<S: ProxyIo>(
             Ok(Some(signed)) => req_out = signed,
             Ok(None) => {}
             Err(error) => {
-                // Not sent unsigned; closed like a failed session rule.
-                shared.log(&error.0);
+                // Not sent unsigned.
+                stopped(&req_out, error.0, &ann);
                 return true;
             }
         }
@@ -2057,9 +2132,6 @@ pub(super) fn deliver<S: ProxyIo>(
     // M&R); the "received" ones ran before interception.
     // Burp returns a local HTML error page when an extension drops a request;
     // this is not an origin success, and must not initiate an upstream request.
-    let (up_host, up_port) = upstream_target(shared, listener_port(&*stream, shared), &host, port);
-    let mut ann = received_ann.unwrap_or_else(|| proxy_annotations(shared, stream, &up_host));
-    ann.origin = Some((host.clone(), port));
     let own_service = webprobe_support::ext::HttpService::new(&host, port, use_tls);
     let service = ann.service.clone().unwrap_or_else(|| own_service.clone());
     if service != own_service {
@@ -2101,7 +2173,6 @@ pub(super) fn deliver<S: ProxyIo>(
     // upstream, the client gets the "No response received from remote
     // server." page and Proxy history keeps the request without a
     // response. A proxy handler's own answer does not reach the client.
-    let came_in_on = listener_port(&*stream, shared);
     if let Some(why) = super::out_of_scope::proxied_drop(
         shared,
         came_in_on,
@@ -2459,6 +2530,29 @@ pub(super) fn deliver<S: ProxyIo>(
             let Some(resp) = intercept_response(shared, resp, &asked, ann.intercept, &|| {
                 !client_gone(&*stream)
             }) else {
+                // The server has answered: history keeps what it sent, as
+                // for a response an extension dropped.
+                let mut note = held_back("Response", &*stream);
+                if let Some(incomplete) = incomplete_note {
+                    note = format!("{incomplete}; {note}");
+                }
+                let id = record(
+                    shared,
+                    req_hist,
+                    Some(received.unwrap_or(upstream)),
+                    Some(note),
+                    default_port,
+                    use_tls,
+                    came_in_on,
+                    was_edited,
+                    &ann,
+                    Originals {
+                        req: original_request(arrived, req_hist),
+                        resp: None,
+                        timing: up_timing,
+                    },
+                );
+                super::interim::keep(shared, id, &interim);
                 return true;
             };
             let status = util::parse_http(&resp)
