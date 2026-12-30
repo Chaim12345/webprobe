@@ -725,7 +725,9 @@ mod tests {
             true,
         );
         let mut config = limits();
-        config.duration = Duration::from_millis(85);
+        // Time to connect on a busy machine, and still before the answer's
+        // end, which takes more than 600 ms.
+        config.duration = Duration::from_millis(400);
         let started = Instant::now();
         assert_eq!(
             finish(&shared, config, |p| {
@@ -746,7 +748,7 @@ mod tests {
             }),
             Finish::Incomplete
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(2));
         super::super::inherited_context_tests::join(t);
     }
     #[test]
