@@ -36,32 +36,6 @@ pub fn annotations_seen(
     })
 }
 
-#[cfg(test)]
-mod annotation_tests {
-    use super::annotations_seen;
-
-    #[test]
-    fn a_note_makes_a_view_of_annotated_items_anew() {
-        let shared = crate::net::Shared::in_memory();
-        shared.history.push(crate::net::HistEntry {
-            id: 1,
-            ..Default::default()
-        });
-        let mut filter = crate::history_filter::HistoryFilter::default();
-        let seen = |f: &crate::history_filter::HistoryFilter| {
-            annotations_seen(f, &shared.history).map(|(edits, _)| edits)
-        };
-        assert_eq!(seen(&filter), None, "no other view is made again");
-        filter.only_commented = true;
-        let before = seen(&filter);
-        assert!(before.is_some());
-        (shared.history).update(1, |e| e.note = Some("look".into()));
-        assert_ne!(seen(&filter), before);
-        filter.enabled = false;
-        assert_eq!(seen(&filter), None);
-    }
-}
-
 pub struct HistView {
     /// History context-menu dialogs: the browser URL (title, url) and the CSRF PoC page.
     pub browser_url: Option<(String, String)>,
@@ -157,5 +131,31 @@ impl Default for HistView {
                 // another sub-tab restores it in project_io.
                 .unwrap_or(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod annotation_tests {
+    use super::annotations_seen;
+
+    #[test]
+    fn a_note_makes_a_view_of_annotated_items_anew() {
+        let shared = crate::net::Shared::in_memory();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            ..Default::default()
+        });
+        let mut filter = crate::history_filter::HistoryFilter::default();
+        let seen = |f: &crate::history_filter::HistoryFilter| {
+            annotations_seen(f, &shared.history).map(|(edits, _)| edits)
+        };
+        assert_eq!(seen(&filter), None, "no other view is made again");
+        filter.only_commented = true;
+        let before = seen(&filter);
+        assert!(before.is_some());
+        (shared.history).update(1, |e| e.note = Some("look".into()));
+        assert_ne!(seen(&filter), before);
+        filter.enabled = false;
+        assert_eq!(seen(&filter), None);
     }
 }
