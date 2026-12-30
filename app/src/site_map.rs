@@ -1,6 +1,7 @@
 //! Target > Site map without its drawing: the filter, the contents and
 //! their tree, and the issue markers.
 
+use crate::background_view::Stop;
 use crate::net::{HistRow, Listed, Shared};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use webprobe_core::history::{Cursor, Row, Shot, index_of};
@@ -55,22 +56,26 @@ impl SiteFilter {
     pub fn to_burp_options(&self) -> serde_json::Value {
         use serde_json::json;
         let r = &self.rules;
-        let hide: Vec<String> = r
-            .hide_items
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let list = |items: &str| -> Vec<String> {
+            let items = items.split(',').map(|s| s.trim().to_string());
+            items.filter(|s| !s.is_empty()).collect()
+        };
+        // Burp has one search, which finds an address in the requests too.
+        let term = if r.search.is_on() {
+            &r.search.term
+        } else {
+            &self.text
+        };
         json!({
             "by_annotation": {
                 "show_only_commented_items": r.only_commented,
                 "show_only_highlighted_items": r.only_highlighted
             },
             "by_file_extension": {
-                "hide_items": hide,
+                "hide_items": list(&r.hide_items),
                 "hide_specific": r.hide_specific,
-                "show_items": ["asp", "aspx", "jsp", "php"],
-                "show_only_specific": false
+                "show_items": list(&r.show_items),
+                "show_only_specific": r.show_specific
             },
             "by_folders": { "hide_empty_folders": r.hide_empty_folders },
             "by_method": r.by_method.to_burp_options(),
@@ -91,10 +96,10 @@ impl SiteFilter {
                 "show_only_requested_items": self.hide_unrequested
             },
             "by_search": {
-                "case_sensitive": false,
-                "negative_search": false,
-                "regex": false,
-                "term": self.text
+                "case_sensitive": r.search.case_sensitive,
+                "negative_search": r.search.negative,
+                "regex": r.search.regex,
+                "term": term
             },
             "by_status_code": {
                 "show_2xx": r.show_status[0],
@@ -126,15 +131,19 @@ impl SiteFilter {
             "/by_annotation/show_only_highlighted_items",
         );
         set(&mut r.hide_specific, "/by_file_extension/hide_specific");
-        if let Some(items) = v
-            .pointer("/by_file_extension/hide_items")
-            .and_then(serde_json::Value::as_array)
-        {
-            r.hide_items = items
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect::<Vec<_>>()
-                .join(",");
+        set(
+            &mut r.show_specific,
+            "/by_file_extension/show_only_specific",
+        );
+        for (slot, name) in [
+            (&mut r.hide_items, "hide_items"),
+            (&mut r.show_items, "show_items"),
+        ] {
+            let items = v.pointer(&format!("/by_file_extension/{name}"));
+            if let Some(items) = items.and_then(serde_json::Value::as_array) {
+                let items: Vec<_> = items.iter().filter_map(serde_json::Value::as_str).collect();
+                *slot = items.join(",");
+            }
         }
         set(&mut r.hide_empty_folders, "/by_folders/hide_empty_folders");
         r.by_method.apply_burp_options(v);
@@ -168,29 +177,16 @@ impl SiteFilter {
             &mut self.hide_unrequested,
             "/by_request_type/show_only_requested_items",
         );
-        if let Some(t) = v
-            .pointer("/by_search/term")
-            .and_then(serde_json::Value::as_str)
-        {
-            self.text = t.to_string();
+        let search = &mut self.rules.search;
+        set(&mut search.regex, "/by_search/regex");
+        set(&mut search.case_sensitive, "/by_search/case_sensitive");
+        set(&mut search.negative, "/by_search/negative_search");
+        let term = v.pointer("/by_search/term");
+        if let Some(term) = term.and_then(serde_json::Value::as_str) {
+            search.term = term.to_string();
+            self.text.clear();
         }
-        // WebProbe's search box is a case-insensitive substring match on
-        // the host and path.
-        let unsupported = [
-            "/by_file_extension/show_only_specific",
-            "/by_search/case_sensitive",
-            "/by_search/negative_search",
-            "/by_search/regex",
-        ];
-        for path in unsupported {
-            if flag(path) == Some(true) {
-                notes.push(format!(
-                    "target.filter{} is not supported; ignored",
-                    path.replace('/', ".")
-                ));
-            }
-        }
-        crate::history_filter::note_extensions("target.filter", v, notes);
+        crate::history_filter::note_extensions("target.filter", v, true, notes);
         if v.pointer("/filter_mode")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|m| m != "SETTINGS")
@@ -354,6 +350,33 @@ pub struct SiteContents {
     marked: String,
 }
 
+/// The filter's search through the messages, ready to use.
+struct Search {
+    /// `None` when there is none, or its expression is not valid.
+    term: Option<regex::bytes::Regex>,
+    negative: bool,
+    pass: crate::message_search::Pass,
+}
+
+impl Search {
+    fn of(filter: &SiteFilter, stop: &Stop) -> Self {
+        let s = &filter.rules.search;
+        let term = (s.is_on())
+            .then(|| crate::message_search::term(s.term.trim(), s.regex, s.case_sensitive))
+            .flatten();
+        Search {
+            term,
+            negative: s.negative,
+            pass: crate::message_search::Pass::until(stop),
+        }
+    }
+
+    fn keeps(&self, item: &Row) -> bool {
+        let found = self.term.as_ref().map(|term| self.pass.finds(term, item));
+        found.is_none_or(|found| found != self.negative)
+    }
+}
+
 impl SiteContents {
     /// Take in what was recorded since the last call. `keeps_row` is the
     /// Bambda filter's verdict on a row id (`SITE_MAP_CRAWL_ID` marks the
@@ -365,6 +388,20 @@ impl SiteContents {
         filter: &SiteFilter,
         keeps_row: &dyn Fn(u64) -> bool,
     ) {
+        self.follow_until(shared, filter, keeps_row, &Stop::default());
+    }
+
+    /// [`Self::follow`], where a search of a whole project file ends when
+    /// `stop` is set.
+    pub fn follow_until(
+        &mut self,
+        shared: &Shared,
+        filter: &SiteFilter,
+        keeps_row: &dyn Fn(u64) -> bool,
+        stop: &Stop,
+    ) {
+        let search = Search::of(filter, stop);
+        let keeps_row = |row: u64, e: &Row| keeps_row(row) && search.keeps(e);
         let links_len = shared.crawl.links.lock().len();
         // Links are only ever added, but for a deleted branch.
         let deleted = self.links_from.is_some_and(|(n, _)| links_len < n);
@@ -378,13 +415,13 @@ impl SiteContents {
         }
         let before = (self.history.len(), self.crawl.len());
         for e in new.unwrap_or_default() {
-            if self.take_in(shared, filter, keeps_row, &e, false) {
+            if self.take_in(shared, filter, &keeps_row, &e, false) {
                 self.history.push(e.id);
                 self.stand_for_older(&e, false);
             }
         }
         for e in crawled.unwrap_or_default() {
-            if self.take_in(shared, filter, keeps_row, &e, true) {
+            if self.take_in(shared, filter, &keeps_row, &e, true) {
                 self.crawl.push(e.id);
                 self.stand_for_older(&e, true);
             }
@@ -408,6 +445,13 @@ impl SiteContents {
         }
         let history = shared.history.unread(&self.history_at)?;
         Some(history + shared.crawl.items.unread(&self.crawl_at)?)
+    }
+
+    /// Whether the messages of the items not taken in yet are too much to
+    /// search within a frame.
+    pub fn is_long_to_search(&self, shared: &Shared) -> bool {
+        crate::message_search::is_long(&shared.history, &self.history_at)
+            || crate::message_search::is_long(&shared.crawl.items, &self.crawl_at)
     }
 
     /// Empty contents to follow the history anew, in place of `old`.
@@ -475,7 +519,7 @@ impl SiteContents {
         &mut self,
         shared: &Shared,
         filter: &SiteFilter,
-        keeps_row: &dyn Fn(u64) -> bool,
+        keeps_row: &dyn Fn(u64, &Row) -> bool,
         e: &Row,
         crawled: bool,
     ) -> bool {
@@ -490,7 +534,7 @@ impl SiteContents {
         } else {
             e.id
         };
-        if filter.keeps_entry(e) && keeps_row(row) {
+        if filter.keeps_entry(e) && keeps_row(row, e) {
             self.tree.entry(origin).or_default().insert(e.path(), true);
             return true;
         }
@@ -504,7 +548,8 @@ impl SiteContents {
 
     fn collect_links(&mut self, shared: &Shared, filter: &SiteFilter) {
         self.links.clear();
-        if !filter.hide_unrequested {
+        // What nobody requested has no messages to search.
+        if !filter.hide_unrequested && !filter.rules.search.is_on() {
             // Copied first: the scope is not asked under the links' lock.
             let all: Vec<_> = shared.crawl.links.lock().iter().cloned().collect();
             self.links.extend(all.into_iter().filter(|(o, p)| {
@@ -733,13 +778,16 @@ mod tests {
         assert!(!f.rules.hide_empty_folders);
         assert_eq!(f.rules.hide_items, "map");
         assert!(f.in_scope_only && f.hide_unrequested);
-        assert_eq!(f.text, "shop");
+        assert!(f.rules.search.term == "shop" && f.rules.search.regex);
+        assert!(f.rules.show_specific && f.text.is_empty());
         // An absent key keeps its value.
         assert!(!f.rules.show_css);
-        assert_eq!(notes.len(), 3, "{notes:?}");
-        assert!(notes[0].contains("by_file_extension.show_only_specific"));
-        assert!(notes[1].contains("by_search.regex"));
-        assert!(notes[2].contains("filter_mode"));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("filter_mode"));
+        // The text for the address is written where Burp has its only search.
+        f.rules.search = Default::default();
+        f.text = "/cart".into();
+        assert_eq!(f.to_burp_options()["by_search"]["term"], "/cart");
     }
 
     #[test]
@@ -878,6 +926,87 @@ mod tests {
             status: status.into(),
             ..Default::default()
         }
+    }
+
+    /// #2422: the search looks inside the messages, also in a compressed page,
+    /// and an item that nobody requested has none.
+    #[test]
+    fn the_search_looks_inside_the_messages() {
+        use std::io::Write as _;
+        let shared = Shared::in_memory();
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gzip.write_all(b"the Secret is packed").unwrap();
+        let packed = [
+            &b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n"[..],
+            &gzip.finish().unwrap(),
+        ]
+        .concat();
+        let plain = |body: &str| format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes();
+        for (id, path, request, response) in [
+            (1, "/packed", "", packed),
+            (2, "/sent", "x=secret", plain("no")),
+            (3, "/none", "", plain("nothing here")),
+        ] {
+            shared.history.push(HistEntry {
+                id,
+                host: "a.test".into(),
+                port: 80,
+                method: "POST".into(),
+                path: path.into(),
+                status: "200".into(),
+                req_raw: format!("POST {path} HTTP/1.1\r\nHost: a.test\r\n\r\n{request}")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(response.into()),
+                ..Default::default()
+            });
+        }
+        let link = ("http://a.test".to_string(), "/secret".to_string());
+        shared.crawl.links.lock().insert(link);
+        let shown = |search: webprobe_core::project::MessageSearch| {
+            let mut filter = SiteFilter::default();
+            filter.rules.search = search;
+            let c = anew(&shared, &filter, &|_| true);
+            let ids: Vec<u64> = c.items().map(|key| key.1).collect();
+            (ids, c.found)
+        };
+        let search = webprobe_core::project::MessageSearch {
+            term: "secret".into(),
+            ..Default::default()
+        };
+        assert_eq!(shown(search.clone()), (vec![1, 2], 0));
+        let cased = webprobe_core::project::MessageSearch {
+            case_sensitive: true,
+            ..search.clone()
+        };
+        assert_eq!(shown(cased), (vec![2], 0));
+        let without = webprobe_core::project::MessageSearch {
+            negative: true,
+            ..search.clone()
+        };
+        assert_eq!(shown(without), (vec![3], 0));
+        let expression = |term: &str| webprobe_core::project::MessageSearch {
+            term: term.into(),
+            regex: true,
+            ..Default::default()
+        };
+        assert_eq!(shown(expression("x=s.+t$")).0, [2]);
+        // An expression that is not finished hides nothing.
+        assert_eq!(shown(expression("(")).0, [1, 2, 3]);
+        assert_eq!(shown(Default::default()), (vec![1, 2, 3], 1));
+    }
+
+    #[test]
+    fn only_the_extensions_that_are_asked_for_are_shown() {
+        let mut r = webprobe_core::project::SiteFilterRules::show_all();
+        let shown = |r: &webprobe_core::project::SiteFilterRules| {
+            ["php", ".ASP", "js", ""].map(|e| r.keeps("", "200", e, false))
+        };
+        assert_eq!(shown(&r), [true; 4]);
+        r.show_specific = true;
+        assert_eq!(shown(&r), [true, true, false, false]);
+        (r.hide_specific, r.hide_items) = (true, "php".into());
+        assert_eq!(shown(&r), [false, true, false, false]);
     }
 
     const PATHS: [&str; 9] = [

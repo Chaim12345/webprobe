@@ -2614,7 +2614,7 @@ mod tests {
         sync_display_filters(&mut app);
         assert_eq!(app.hist.filter.text, "one");
         assert_eq!(app.rops.ws_filter.term, "two");
-        assert_eq!(app.target.site_filter.text, "three");
+        assert_eq!(app.target.site_filter.rules.search.term, "three");
         assert!(app.target.site_filter.rules.by_method.is_all());
         for methods in [&app.log.filter.methods, &app.org.by_method] {
             assert!(!methods.show_options && methods.show_get && methods.show_other);
