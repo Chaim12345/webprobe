@@ -437,6 +437,8 @@ pub fn scanner_send_admission(shared: &Shared) -> Result<(), scanner_io::BudgetE
 #[cfg(test)]
 mod inherited_context_tests;
 #[cfg(test)]
+mod proxy_exits_tests;
+#[cfg(test)]
 mod received_tests;
 
 #[cfg(test)]

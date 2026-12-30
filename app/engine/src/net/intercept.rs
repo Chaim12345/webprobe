@@ -99,8 +99,9 @@ pub(super) fn holds_large_request(
 /// it. With interception off nothing is held. `alive` is the client
 /// connection's liveness: when it turns false the held item leaves the queue
 /// and the request is dropped (nothing is sent upstream for a client that is
-/// no longer there). The last of what it returns is the target the user gave
-/// the request instead of `service`, if any.
+/// no longer there). A dropped request comes back as the error, for its row
+/// in history. The last of what it returns is the target the user gave the
+/// request instead of `service`, if any.
 pub fn hold_request(
     shared: &Shared,
     req: Vec<u8>,
@@ -108,11 +109,11 @@ pub fn hold_request(
     listener: u16,
     decided: Option<bool>,
     alive: &dyn Fn() -> bool,
-) -> (Option<Vec<u8>>, ReqState, Option<(String, u16)>) {
+) -> (Result<Vec<u8>, Vec<u8>>, ReqState, Option<(String, u16)>) {
     if !shared.intercept.on.load(Ordering::SeqCst)
         || !decided.unwrap_or_else(|| rules_select(shared, &req, service, listener, false))
     {
-        return (Some(req), ReqState::default(), None);
+        return (Ok(req), ReqState::default(), None);
     }
     let (host, port, https) = (&service.host, service.port, service.secure);
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
@@ -139,7 +140,7 @@ pub fn hold_request(
                 bytes
             };
             (
-                Some(bytes),
+                Ok(bytes),
                 ReqState {
                     edited: changed,
                     held: true,
@@ -151,7 +152,7 @@ pub fn hold_request(
         None => {
             shared.log("Intercepted request dropped");
             (
-                None,
+                Err(req),
                 ReqState {
                     held: true,
                     ..Default::default()
