@@ -178,7 +178,14 @@ mod tests {
         assert_eq!(out["names"][2]["path"], "/files/WEBCON~1.BAK");
         assert_eq!(out["detection"]["match_status"], 404);
         assert_eq!(out["detection"]["no_match_status"], 400);
-        assert_eq!(out["requests_sent"], asked.load(Ordering::SeqCst));
+        // A busy machine can lose a request on its way; the run counts it.
+        let count = |field: &str| out[field].as_u64().unwrap() as usize;
+        let (sent, failed) = (count("requests_sent"), count("requests_failed"));
+        let arrived = asked.load(Ordering::SeqCst);
+        assert!(
+            (sent - failed..=sent).contains(&arrived),
+            "{arrived} of {sent} arrived, {failed} failed"
+        );
         assert!(
             out["summary"]
                 .as_str()

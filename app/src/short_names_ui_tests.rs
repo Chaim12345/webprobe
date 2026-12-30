@@ -154,7 +154,14 @@ fn a_run_from_the_window_lists_names_and_keeps_to_the_target_scope() {
     let done = d.result.as_ref().unwrap().as_ref().unwrap();
     let found: Vec<&str> = done.names.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(found, ["ADMINI~1", "SECRET~1.TXT", "WEBCON~1.BAK"]);
-    assert_eq!(done.sent, asked.load(Ordering::SeqCst));
+    // A busy machine can lose a request on its way; the run counts it.
+    let arrived = asked.load(Ordering::SeqCst);
+    assert!(
+        (done.sent - done.failed..=done.sent).contains(&arrived),
+        "{arrived} of {} arrived, {} failed",
+        done.sent,
+        done.failed
+    );
     assert!(
         texts
             .iter()

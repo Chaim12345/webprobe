@@ -1299,6 +1299,12 @@ impl ScanPermits {
         self.places().in_flight
     }
 
+    /// Requests waiting for a place now.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.places().waiting.len()
+    }
+
     fn places(&self) -> std::sync::MutexGuard<'_, Places> {
         self.places.lock().unwrap_or_else(|e| e.into_inner())
     }
