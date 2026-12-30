@@ -31,6 +31,8 @@ FLAWS = [
     ("J26", "JavaScript library with known flaws", r"(?i)vulnerable.*(javascript|librar|dependenc)", r""),
 ]
 REQUIRED = ("J1", "J2")
+# How many places of one issue the summary names.
+PLACES = 30
 
 
 def read(path):
@@ -100,6 +102,16 @@ def judge(directory):
         f"| {severity} | {name} | {count} |"
         for (severity, name), count in sorted(counts.items(), key=lambda kv: (order.get(kv[0][0], 3), kv[0][1]))
     ]
+    # Where, so that a false alarm shows without the report file.
+    places = collections.defaultdict(list)
+    for severity, name, where in found:
+        if severity in order:
+            path, _, location = where.partition(" ")
+            places[severity, name].append((location or path).replace("|", "\\|"))
+    lines += ["", "### Where, High to Low", "", "| Issue | Places |", "|---|---|"]
+    for (severity, name), at in sorted(places.items(), key=lambda kv: (order[kv[0][0]], kv[0][1])):
+        more = f" and {len(at) - PLACES} more" if len(at) > PLACES else ""
+        lines.append(f"| {severity}: {name} | {'<br>'.join(at[:PLACES])}{more} |")
     return code, "\n".join(lines)
 
 

@@ -8,8 +8,11 @@
 //!   without them. The same successful answer means the operation does not
 //!   need them. A made-up credential is also tried. When it is refused
 //!   while no credential at all is accepted, the server checks credentials
-//!   only when they are given (Firm); otherwise the operation may simply
-//!   be public (Tentative).
+//!   only when they are given (Medium, Firm). When any value and none get
+//!   the same data, nothing looks at the credentials, and the operation may
+//!   simply be public (Information, Tentative). A page or a file is then
+//!   not named: a client, or a session rule, adds its credentials to every
+//!   request, so they say nothing about it.
 //! - **Older API version still served** (API9, improper inventory): for a
 //!   path with a version segment (`/v3/`), the lower versions are tried.
 //!   One that answers with a success, while a made-up version (`/v987/`)
@@ -47,6 +50,16 @@ fn json_keys(b: &[u8]) -> Option<Vec<String>> {
         serde_json::Value::Object(m) => Some(m.keys().cloned().collect()),
         _ => None,
     }
+}
+
+/// Whether an answer is what an API gives, and not a page or a file.
+fn is_api_data(resp: &[u8]) -> bool {
+    let ct = util::get_header(&util::parse_http(resp).headers, "Content-Type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    json_keys(&body(resp)).is_some()
+        || ct.contains("json")
+        || (ct.contains("xml") && !ct.contains("html") && !ct.contains("svg"))
 }
 
 /// Whether two successful answers are the same page: the same status, and
@@ -136,9 +149,13 @@ impl RequestCheck for ApiAuthNotEnforced {
         let refused = rec
             .send(cx, "forged", &forged)
             .is_some_and(|r| matches!(status(&r), 401 | 403));
+        if !refused && !is_api_data(base) {
+            return;
+        }
         let names = creds.join(", ");
-        let (confidence, why) = if refused {
+        let (severity, confidence, why) = if refused {
             (
+                "medium",
                 "Firm",
                 format!(
                     " A made-up value of the same header{} was refused ({}), so the server checks credentials only when they are given.",
@@ -150,8 +167,9 @@ impl RequestCheck for ApiAuthNotEnforced {
             )
         } else {
             (
+                "info",
                 "Tentative",
-                " The operation may be meant to be public; check whether it returns data that should need a login.".to_string(),
+                " A made-up value was accepted too, so nothing looks at the credentials. The operation may be meant to be public; check whether it returns data that should need a login.".to_string(),
             )
         };
         let desc = format!(
@@ -161,7 +179,7 @@ impl RequestCheck for ApiAuthNotEnforced {
             status(&none),
             if creds.len() > 1 { "them" } else { "it" },
         );
-        let mut i = mk("medium", self.issue(), &cx.entry, desc)
+        let mut i = mk(severity, self.issue(), &cx.entry, desc)
             .with_evidence(evidence([rec.last("none"), rec.last("forged")]));
         i.confidence = confidence.into();
         cx.report(vec![i]);

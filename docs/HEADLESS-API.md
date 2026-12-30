@@ -1504,7 +1504,7 @@ With extra checks on, three API checks in the manner of Akto's OWASP API
 Top 10 tests run on every audited request (one of them passively).
 
 - **API authentication not enforced** (`active.api-auth-not-enforced`,
-  Medium):
+  Medium or Information):
   - It applies to a request that carries credentials in a header and no
     cookie. The headers are `Authorization`, or an API-key header such as
     `X-Api-Key`, `X-Auth-Token` or `X-Access-Token`.
@@ -1513,8 +1513,9 @@ Top 10 tests run on every audited request (one of them passively).
     within a tenth) is reported.
   - A made-up credential is also tried. When it is refused (401 or 403),
     the server checks credentials only when they are given, and the issue
-    is Firm. Otherwise the operation may be meant to be public, and the
-    issue is Tentative.
+    is Medium and Firm. When a made-up one is accepted too, the operation
+    may be meant to be public, and the issue is Information and Tentative.
+    Only JSON and XML answers are named then, not pages and files.
 - **Sensitive fields in API response** (`passive.api-sensitive-fields`,
   Low, Firm, passive): a successful JSON response that fills in fields
   that should not leave the server, at any depth. Examples are
