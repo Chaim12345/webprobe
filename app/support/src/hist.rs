@@ -15,9 +15,21 @@ pub struct Timing {
     pub sent_ms: u64,
     pub start_nanos: Option<u64>,
     pub end_nanos: Option<u64>,
+    /// The connection the exchange went over ([`crate::connections`]); 0 when
+    /// it is not known. Holds for this session: it is not saved.
+    pub connection: u32,
 }
 
 impl Timing {
+    /// Of an exchange that was not timed, over the connection `connection`.
+    pub fn not_measured(connection: u32) -> Self {
+        Timing {
+            sent_ms: crate::util::now_millis(),
+            connection,
+            ..Timing::default()
+        }
+    }
+
     /// Milliseconds until the response began ("Start response timer").
     pub fn start_ms(&self) -> Option<u64> {
         Some(self.start_nanos? / 1_000_000)

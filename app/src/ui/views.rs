@@ -954,6 +954,7 @@ enum LoggerColumn {
     Host,
     Port,
     Url,
+    Ip,
     Path,
     Query,
     Params,
@@ -963,12 +964,13 @@ enum LoggerColumn {
     Extension,
     Start,
     End,
+    Connection,
     Notes,
 }
 
 /// Each with its name, its width, and whether it shows at first. The user's
 /// regex columns and the Bambda column come after them.
-const LOGGER: [(LoggerColumn, &str, f32, bool); 18] = [
+const LOGGER: [(LoggerColumn, &str, f32, bool); 20] = [
     (LoggerColumn::Id, "#", 50.0, true),
     (LoggerColumn::Time, "Time", 150.0, true),
     (LoggerColumn::Tool, "Tool", 70.0, true),
@@ -977,6 +979,7 @@ const LOGGER: [(LoggerColumn, &str, f32, bool); 18] = [
     (LoggerColumn::Host, "Host", 170.0, true),
     (LoggerColumn::Port, "Port", 50.0, false),
     (LoggerColumn::Url, "URL", 260.0, false),
+    (LoggerColumn::Ip, "IP", 110.0, false),
     (LoggerColumn::Path, "Path", 200.0, true),
     (LoggerColumn::Query, "Query", 120.0, true),
     (LoggerColumn::Params, "Param count", 80.0, true),
@@ -986,6 +989,7 @@ const LOGGER: [(LoggerColumn, &str, f32, bool); 18] = [
     (LoggerColumn::Extension, "Extension", 66.0, false),
     (LoggerColumn::Start, "Start response timer", 130.0, true),
     (LoggerColumn::End, "End response timer", 130.0, false),
+    (LoggerColumn::Connection, "Connection ID", 90.0, false),
     // Last: `logger_view` writes a team's note into the last of these.
     (LoggerColumn::Notes, "Notes", 160.0, true),
 ];
@@ -1018,6 +1022,7 @@ fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
         LoggerColumn::Host => e.host.clone(),
         LoggerColumn::Port => e.port.to_string(),
         LoggerColumn::Url => crate::render_tab::url_of(e.https, &e.host, e.port, &e.path),
+        LoggerColumn::Ip => e.address(),
         LoggerColumn::Path => path.to_string(),
         LoggerColumn::Query => query.to_string(),
         LoggerColumn::Params => e.param_count.map_or_else(String::new, |n| n.to_string()),
@@ -1027,6 +1032,7 @@ fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
         LoggerColumn::Extension => webprobe_core::intercept_rules::extension_of(&e.path),
         LoggerColumn::Start => logger_start_ms(e).map_or_else(String::new, |ms| ms.to_string()),
         LoggerColumn::End => logger_end_ms(e).map_or_else(String::new, |ms| ms.to_string()),
+        LoggerColumn::Connection => e.connection().map_or_else(String::new, |n| n.to_string()),
         LoggerColumn::Notes => e.note.clone(),
     }
 }
@@ -1043,6 +1049,7 @@ fn logger_sort_text(e: &crate::logger::LogEntry, col: usize) -> String {
         LoggerColumn::Params => number(e.param_count.map(u64::from)),
         LoggerColumn::Start => number(logger_start_ms(e)),
         LoggerColumn::End => number(logger_end_ms(e)),
+        LoggerColumn::Connection => number(e.connection().map(u64::from)),
         _ => logger_cell(e, col),
     }
 }

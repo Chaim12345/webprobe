@@ -327,6 +327,9 @@ impl ResponseRead for SendConn<'_> {
     fn quick_ack(&self) {
         self.conn.quick_ack()
     }
+    fn connection(&self) -> u32 {
+        self.conn.connection()
+    }
 }
 
 /// Put the pool's normal read timeout back before a connection that served a
@@ -1095,6 +1098,9 @@ pub fn send_tls_inner(
             }
         };
         own_timeout(&mut stream);
+        let over =
+            |connection: u32, timing: Option<Timing>| timing.map(|t| Timing { connection, ..t });
+        let connection = stream.connection();
         let mut conn = webprobe_h2::h2::Conn::new(stream).on_stream_idle(stream_idle);
         #[cfg(test)]
         scanner_send_admission(shared)?;
@@ -1102,7 +1108,7 @@ pub fn send_tls_inner(
             Ok(resp) => {
                 // A connection of the sender's own: closed after its request.
                 report_odd_headers(shared, host, &mut conn);
-                let timing = conn.last_timing();
+                let timing = over(connection, conn.last_timing());
                 return Ok((resp, protocol, timing, true, Vec::new()));
             }
             Err(e) if e.retryable() => {
@@ -1114,6 +1120,7 @@ pub fn send_tls_inner(
                 let mut fresh = new_tls_conn(&policy, &config, ctx, host, port)?;
                 own_timeout(&mut fresh);
                 let _in_flight = super::send_abort::register(shared, ctx, &fresh);
+                let connection = fresh.connection();
                 let retried = match fresh {
                     UpstreamConn::Tls(mut tls) => {
                         let _ = tls.conn.complete_io(&mut tls.sock);
@@ -1124,7 +1131,7 @@ pub fn send_tls_inner(
                             scanner_send_admission(shared)?;
                             let r = retry_conn
                                 .exchange(&h2req, sink.as_deref_mut())
-                                .map(|resp| (resp, retry_conn.last_timing()));
+                                .map(|resp| (resp, over(connection, retry_conn.last_timing())));
                             report_odd_headers(shared, host, &mut retry_conn);
                             r.map_err(|e2| format!("{}; retry: {}", e.message(), e2.message()))
                         } else {
@@ -1310,6 +1317,7 @@ pub(super) fn exchange_noting<S: Read + Write + ResponseRead>(
     // Burp's TimingData starts when the request has been sent.
     let sent_ms = webprobe_support::util::now_millis();
     let sent = std::time::Instant::now();
+    let connection = stream.connection();
     // A reused connection otherwise delays its ACKs (see `quick_ack`).
     stream.quick_ack();
     let method = req
@@ -1348,6 +1356,7 @@ pub(super) fn exchange_noting<S: Read + Write + ResponseRead>(
             .or(timed.first)
             .map(|t| nanos(t.duration_since(sent))),
         end_nanos: Some(nanos(end)),
+        connection,
     };
     Ok(Exchanged {
         resp,
@@ -1464,6 +1473,7 @@ fn send_h3(
                     .saturating_sub(u64::try_from(t.to_end.as_millis()).unwrap_or(u64::MAX)),
                 start_nanos: Some(nanos(t.to_first_byte)),
                 end_nanos: Some(nanos(t.to_end)),
+                connection: 0,
             }),
         ),
         Err(e) => {
@@ -1514,6 +1524,9 @@ impl<S: ResponseRead> ResponseRead for FirstByte<'_, S> {
     }
     fn quick_ack(&self) {
         self.inner.quick_ack()
+    }
+    fn connection(&self) -> u32 {
+        self.inner.connection()
     }
 }
 

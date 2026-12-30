@@ -19,6 +19,7 @@ fn fill_from(item: &Row, row: &mut LogEntry) {
     row.port = item.port;
     row.https = item.https;
     row.path = item.path().to_string();
+    row.ip = webprobe_support::hist::Listed::ip(item).to_string();
     row.status = item.status().to_string();
     row.resp_len = item.resp_len();
     let content_type = webprobe_support::hist::Listed::content_type(item);
@@ -557,6 +558,7 @@ mod tests {
                 sent_ms: id,
                 start_nanos: Some(id * 1_000_000),
                 end_nanos: None,
+                connection: 0,
             });
             shared.push_history(e);
         }
@@ -800,6 +802,7 @@ mod tests {
             sent_ms: 5,
             start_nanos: Some(7_000_000),
             end_nanos: None,
+            connection: 0,
         };
         let request = b"POST /a?x=1&y=2 HTTP/1.1\r\nCookie: s=1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nb=2";
         let mut proxied = item(1, "/a?x=1&y=2");

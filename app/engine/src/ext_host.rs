@@ -6405,6 +6405,7 @@ mod tests {
                 sent_ms: 1_796_000_000_123,
                 start_nanos: Some(61_400_000),
                 end_nanos: Some(212_900_000),
+                connection: 0,
             }),
             ..entry(1, "/timed")
         });
@@ -6413,6 +6414,7 @@ mod tests {
                 sent_ms: 1_796_000_000_500,
                 start_nanos: None,
                 end_nanos: Some(5_000_000),
+                connection: 0,
             }),
             ..entry(2, "/half")
         });

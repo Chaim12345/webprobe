@@ -1078,6 +1078,7 @@ impl<S: Read + Write> Conn<S> {
             sent_ms,
             start_nanos: srx.first_at.map(|t| nanos(t.duration_since(sent))),
             end_nanos: Some(nanos(sent.elapsed())),
+            connection: 0,
         });
         if let Err(e) = outcome {
             // Any pump failure leaves the connection in an unknown framing

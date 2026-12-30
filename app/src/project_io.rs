@@ -1963,6 +1963,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                     sent_ms,
                     start_nanos,
                     end_nanos,
+                    connection: 0,
                 }
             }),
             ..Default::default()

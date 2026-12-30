@@ -608,6 +608,7 @@ fn history_rows_carry_annotations_timing_and_the_original_response() {
         sent_ms: 1_796_000_000_123,
         start_nanos: Some(61_400_000),
         end_nanos: Some(212_900_000),
+        connection: 0,
     });
     let rows = vec![
         webprobe_core::bambda_rows::history_row(&timed).unwrap(),

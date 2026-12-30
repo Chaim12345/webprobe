@@ -63,6 +63,9 @@ impl ResponseRead for UpstreamConn {
             UpstreamConn::Legacy(s) => webprobe_support::io_traits::quick_ack(s.get_ref()),
         }
     }
+    fn connection(&self) -> u32 {
+        self.tcp().connection()
+    }
 }
 
 impl webprobe_support::io_traits::ProxyIo for UpstreamConn {

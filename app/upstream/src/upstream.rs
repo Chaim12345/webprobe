@@ -161,6 +161,7 @@ fn connect_socket(host: &str, port: u16, task: TaskOverrides) -> Result<TcpStrea
         }
     }
     let stream = connected.ok_or_else(|| UpstreamError::Connect(errors.join("; ")))?;
+    webprobe_support::connections::opened(&stream);
     // No Nagle delay: a request written in more than one piece (head, then
     // body; TLS records) otherwise waits for the peer's delayed ACK, about
     // 40 ms a time, which a reused connection pays on every request.

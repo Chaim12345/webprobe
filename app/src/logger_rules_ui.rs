@@ -583,7 +583,7 @@ mod tests {
     /// change of a row makes it anew.
     #[test]
     fn new_rows_join_the_table_and_gone_ones_leave_it() {
-        for (col, ascending) in [(usize::MAX, false), (8, true), (8, false), (13, true)] {
+        for (col, ascending) in [(usize::MAX, false), (9, true), (9, false), (14, true)] {
             let mut app = App::new(net::Shared::in_memory());
             let rules = LoggerRules {
                 expression: "status == 200".into(),

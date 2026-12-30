@@ -99,12 +99,31 @@ pub struct LogEntry {
     /// `timingData()` on a Logger item). Tool rows carry their own; rows
     /// mirrored from Proxy history read the history item's.
     pub timing: Option<crate::hist::Timing>,
+    /// The server's address, of a proxied row; a tool's row has that of its
+    /// connection (see [`LogEntry::address`]).
+    pub ip: String,
     /// How many parameters the request has (Burp's "Param count"). `None`
     /// when it was not counted: it was not at hand, or is very long.
     pub param_count: Option<u32>,
     /// The scan task whose Scanner sent this row, 0 for none: a task's
     /// own Logger on the Dashboard shows only its rows, as Burp's does.
     pub task: u64,
+}
+
+impl LogEntry {
+    /// The connection the request went over; `None` when it is not known.
+    pub fn connection(&self) -> Option<u32> {
+        self.timing.map(|t| t.connection).filter(|n| *n != 0)
+    }
+
+    /// The address the request went to; empty when it is not known.
+    pub fn address(&self) -> String {
+        let peer = || crate::connections::peer(self.connection()?);
+        match peer() {
+            Some(ip) => ip.to_string(),
+            None => self.ip.clone(),
+        }
+    }
 }
 
 fn yes() -> bool {

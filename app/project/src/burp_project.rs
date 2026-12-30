@@ -1653,6 +1653,7 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
                 .response_start_ms
                 .map(|ms| ms.saturating_mul(1_000_000)),
             end_nanos: item.response_end_ms.map(|ms| ms.saturating_mul(1_000_000)),
+            connection: 0,
         });
         rows.add(e);
         let mark = BurpMark {
