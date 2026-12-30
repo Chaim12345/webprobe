@@ -596,6 +596,9 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         .map(|g| g.name.clone())
         .unwrap_or_default();
     let tabs: Vec<u64> = items.iter().map(|i| i.tab).collect();
+    let unpack: Vec<bool> = (tabs.iter())
+        .map(|&tab| crate::repeater_tab_options::of_tab(app, tab).unpack_gzip_deflate)
+        .collect();
     let cancel = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
     app.repeater.groups.send = Some(GroupSend {
@@ -613,7 +616,8 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         let _tool = net::tool_scope("Repeater");
         let sh_report = sh.clone();
         let report = move |n: usize, r: send_group::GroupResult| {
-            let shown: Option<net::TabResponse> = r.response.clone().map(Into::into);
+            let shown: Option<net::TabResponse> =
+                (r.response.clone()).map(|r| net::shown_response(r, unpack[n]).into());
             {
                 let mut reps = sh_report.repeaters.lock();
                 if let Some(t) = reps.iter_mut().find(|t| Some(t.id) == tabs.get(n).copied()) {

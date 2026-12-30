@@ -156,6 +156,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "In-scope only",
             "On-site only",
             "Update Content-Length",
+            "Unpack compressed responses",
             "HTTP/1 connection reuse",
             "HTTP/2 connection reuse",
             "Process cookies in redirects",

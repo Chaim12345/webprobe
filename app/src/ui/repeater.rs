@@ -1070,7 +1070,8 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
         // check and the tab write happen under one lock (finish_with), so a
         // Cancel cannot slip in between.
         let mut line = String::new();
-        let shown: Option<net::TabResponse> = up.resp.clone().map(Into::into);
+        let shown: Option<net::TabResponse> =
+            (up.resp.clone()).map(|r| net::shown_response(r, options.unpack_gzip_deflate).into());
         let finished = sh.rep.finish_with(r#gen, || {
             let mut reps = sh.repeaters.lock();
             let target = reps.iter_mut().find(|r| r.id == tab_id);

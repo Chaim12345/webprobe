@@ -3236,19 +3236,20 @@ mod save_restore_tests {
         app.rops.h2_alpn_override = true;
         app.rops.normalize_line_endings = false;
         app.rops.enforce_protocol_in_redirections = true;
+        app.rops.unpack_responses = false;
         let saved = project_snapshot(&mut app);
 
         let mut fresh = crate::App::new(net::Shared::in_memory());
         apply_project(&mut fresh, &saved, false);
         assert!(fresh.rops.h2_alpn_override);
-        assert!(!fresh.rops.normalize_line_endings);
+        assert!(!fresh.rops.normalize_line_endings && !fresh.rops.unpack_responses);
         assert!(fresh.rops.enforce_protocol_in_redirections);
 
         let mut legacy = saved.clone();
         legacy.repeater_options = None;
         apply_project(&mut fresh, &legacy, false);
         assert!(!fresh.rops.h2_alpn_override);
-        assert!(fresh.rops.normalize_line_endings);
+        assert!(fresh.rops.normalize_line_endings && fresh.rops.unpack_responses);
         assert!(!fresh.rops.enforce_protocol_in_redirections);
     }
 
