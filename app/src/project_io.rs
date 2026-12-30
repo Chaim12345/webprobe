@@ -1050,7 +1050,7 @@ pub(crate) fn clear_session_tools(app: &mut App) {
     seq.bits = None;
     seq.status.clear();
     seq.field.clear();
-    seq.custom.clear();
+    seq.custom = crate::extract_form::ExtractForm::of_regex("");
     // The assistant: the conversation and a prompt built from a message.
     app.ai.messages.lock().clear();
     app.ai.input.clear();
