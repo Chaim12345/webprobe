@@ -94,7 +94,7 @@ impl TokenAt {
                 .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
                 .filter_map(|(_, set)| set.split(';').next()?.split_once('='))
                 .filter(|(name, value)| name.trim() == cookie && !value.trim().is_empty())
-                .last()
+                .next_back()
                 .map(|(_, value)| value.trim().as_bytes().to_vec()),
             Self::Custom(item) => {
                 let found = webprobe_core::intruder_run::extract_value(item, response, usize::MAX)?;
