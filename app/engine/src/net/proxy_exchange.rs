@@ -116,18 +116,31 @@ impl<'a> Exchange<'a> {
         )
     }
 
-    /// A rule stopped the request: it never went upstream, and history says
-    /// so. True: the client's connection is closed, since it may be out of
-    /// step with what follows.
-    pub(super) fn stopped(&self, request: &[u8], why: String) -> bool {
-        self.shared.log(&why);
-        self.keep(
-            request,
-            Ended {
-                note: Some(why),
-                ..Default::default()
-            },
-        );
+    /// Refuse the request with one of Burp's error pages. A HEAD request gets
+    /// the headers only.
+    pub(super) fn page(&self, page: &str, say: String) -> Refused {
+        let with_body = !self.method.eq_ignore_ascii_case("HEAD");
+        Refused {
+            answer: Some(super::error_page::error_response(page, with_body)),
+            ended: Ended::default(),
+            say,
+        }
+    }
+
+    /// Answer the client, write the row and the event log. True: the client's
+    /// connection is closed.
+    pub(super) fn refuse<S: ProxyIo>(
+        &self,
+        stream: &mut S,
+        request: &[u8],
+        refused: Refused,
+    ) -> bool {
+        let answer = refused.answer.as_deref();
+        if let Some(answer) = answer.or(refused.ended.response.as_deref()) {
+            give(stream, answer);
+        }
+        self.keep(request, refused.ended);
+        self.shared.log(&refused.say);
         true
     }
 
@@ -137,4 +150,120 @@ impl<'a> Exchange<'a> {
         (self.arrived != sent)
             .then(|| webprobe_codec::codec::normalize_request(self.arrived).into())
     }
+}
+
+/// Why a request does not go to its server, and what the client gets.
+pub(super) struct Refused {
+    /// None: the response of its row, and without one nothing.
+    pub(super) answer: Option<Vec<u8>>,
+    ended: Ended,
+    /// For the event log.
+    say: String,
+}
+
+impl Refused {
+    /// A rule failed. The connection closes without an answer: it may be out
+    /// of step with what follows.
+    pub(super) fn stopped(why: String) -> Self {
+        Refused {
+            answer: None,
+            ended: Ended {
+                note: Some(why.clone()),
+                ..Default::default()
+            },
+            say: why,
+        }
+    }
+
+    /// An extension answered in the server's place, and history shows it.
+    pub(super) fn answered(response: Vec<u8>, say: String) -> Self {
+        Refused {
+            answer: None,
+            ended: Ended {
+                response: Some(response),
+                ..Default::default()
+            },
+            say,
+        }
+    }
+}
+
+/// Write a response to the client. One taken from an HTTP/2 exchange says so
+/// in its status line, which an HTTP/1.1 client does not take.
+fn give<S: ProxyIo>(stream: &mut S, response: &[u8]) {
+    let _ = stream.write_all(&super::tool_log::response_as_http1(response));
+    let _ = stream.flush();
+}
+
+/// An answer of the proxy itself, which is not part of the test: no row.
+pub(super) struct OwnPage {
+    answer: Vec<u8>,
+    say: String,
+}
+
+impl OwnPage {
+    /// True: the client's connection is closed.
+    pub(super) fn give<S: ProxyIo>(self, shared: &Shared, stream: &mut S) -> bool {
+        give(stream, &self.answer);
+        shared.log(&self.say);
+        true
+    }
+}
+
+/// The proxy's own answer to a request for `host` and `port`, if it has one.
+pub(super) fn own_page<S: ProxyIo>(
+    shared: &Shared,
+    stream: &S,
+    host: &str,
+    port: u16,
+    parts: &util::HttpParts,
+) -> Option<OwnPage> {
+    let web_interface = !incoming_request_edits(shared).disable_web_interface;
+    let own_name = |name: &str| host.eq_ignore_ascii_case(name);
+    if !web_interface && (own_name("webprobe") || own_name("burpsuite")) {
+        // Said once a run: a browser asks for the page, its icon and more.
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::SeqCst) {
+            shared.log(&format!(
+                "The web interface is disabled (Proxy settings): {host} is not answered here"
+            ));
+        }
+    }
+    let path = path_of(parts);
+    // Burp's "Show response in browser" / "Request in browser" URLs, under
+    // http://webprobe and with a random name.
+    if web_interface
+        && own_name("webprobe")
+        && let Some(answer) = browser_link_response(shared, &path)
+    {
+        let say = "Served a stored message for the browser".into();
+        return Some(OwnPage { answer, say });
+    }
+    // The proxy's own address is answered as its name is.
+    let own_address = super::engine::leads_here(shared, stream, host, port);
+    if !web_interface {
+        return own_address.then(|| OwnPage {
+            answer: super::error_page::error_response(
+                super::error_page::NO_RESPONSE,
+                !parts.method.eq_ignore_ascii_case("HEAD"),
+            ),
+            say: format!("{host}:{port} is this proxy's own address: the request was not sent"),
+        });
+    }
+    // Burp answers `http://burpsuite` itself: the browser must already be
+    // proxying through the listener, and the page it returns is where the CA
+    // certificate is downloaded. WebProbe does the same at http://webprobe.
+    let answer = webprobe_setup_page::setup_page::local_response(
+        if own_address { "webprobe" } else { host },
+        &path,
+        shared.listen.proxy_port.load(Ordering::SeqCst),
+        shared.mitm.ca_pem(),
+        &shared.mitm.ca_der(),
+    )?;
+    let status = (String::from_utf8_lossy(&answer).lines().next())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let say = format!("Served the local setup page for {host} -> {status}");
+    Some(OwnPage { answer, say })
 }

@@ -90,25 +90,27 @@ impl Exchange<'_> {
 **Interfaces:** consumes `Exchange`. Produces
 
 ```rust
-/// Why a request does not go to its server.
-enum Refused {
-    /// A page or a stored message of WebProbe's own; no row.
-    OwnPage { answer: Vec<u8>, say: String },
+/// Why a request does not go to its server, and what the client gets.
+struct Refused { answer: Option<Vec<u8>>, ended: Ended, say: String }
+
+impl Refused {
     /// A rule failed: the connection closes without an answer.
-    Stopped { request: Vec<u8>, why: String },
-    /// Out of scope, dropped by an extension, or sent back to this proxy.
-    Page { request: Vec<u8>, page: &'static str, say: String },
-    /// An extension's own answer.
-    Answered { request: Vec<u8>, answer: Vec<u8>, say: String },
+    fn stopped(why: String) -> Self;
+    /// An extension answered in the server's place.
+    fn answered(response: Vec<u8>, say: String) -> Self;
 }
 
-/// Answer, row, log. True: the client's connection is closed.
-fn refuse<S: ProxyIo>(stream: &mut S, exchange: &Exchange<'_>, refused: Refused) -> bool;
+impl Exchange<'_> {
+    /// One of Burp's error pages; the headers only for HEAD.
+    fn page(&self, page: &str, say: String) -> Refused;
+    /// Answer, row, log. True: the client's connection is closed.
+    fn refuse<S: ProxyIo>(&self, stream: &mut S, request: &[u8], refused: Refused) -> bool;
+}
 ```
 
-- [ ] **Step 1:** Add `a_head_request_gets_no_body_from_the_proxy_itself` over all the pages, and `a_request_moved_out_of_scope_is_dropped_under_its_own_host`.
-- [ ] **Step 2:** The own pages become `fn own_page(shared, stream, host, port, parts) -> Option<Refused>`.
-- [ ] **Step 3:** The other early ways out return a `Refused`.
+- [x] **Step 1:** Add `a_head_request_gets_no_body_from_the_proxy_itself` over all the pages, and `a_request_moved_out_of_scope_is_dropped_under_its_own_host`.
+- [x] **Step 2:** The own pages become `fn own_page(shared, stream, host, port, parts) -> Option<OwnPage>`. They have no row, so they are a type of their own.
+- [x] **Step 3:** The other early ways out return a `Refused`.
 
 **One decision:** a request that an extension sends back to this proxy has no row today. It gets one, as every other page of this kind has. Release note.
 

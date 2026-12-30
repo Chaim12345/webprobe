@@ -1,7 +1,7 @@
 // Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
-use super::proxy_exchange::{Ended, Exchange};
+use super::proxy_exchange::{Ended, Exchange, Refused, own_page};
 use super::*;
 
 tool_slot!(
@@ -610,7 +610,7 @@ pub(super) fn redirect_forces_tls(shared: &Shared, listener: u16) -> bool {
 /// Whether a request for `host:port` that came in on `stream` would be sent
 /// to the very listener it came from, and so go round until the connections
 /// run out.
-fn leads_here<S: ProxyIo>(shared: &Shared, stream: &S, host: &str, port: u16) -> bool {
+pub(super) fn leads_here<S: ProxyIo>(shared: &Shared, stream: &S, host: &str, port: u16) -> bool {
     let (host, port) = upstream_target(shared, listener_port(stream, shared), host, port);
     is_own_listener(shared, stream, &host, port)
 }
@@ -1985,69 +1985,10 @@ pub(super) fn deliver<S: ProxyIo>(
     let parts = util::parse_http(&req);
     let (host, port) = own.unwrap_or_else(|| request_target(&parts, default_port));
 
-    // Burp's "Show response in browser" / "Request in browser" URLs, under
-    // http://webprobe and with a random name.
-    let web_interface = !incoming_request_edits(shared).disable_web_interface;
-    if !web_interface
-        && (host.eq_ignore_ascii_case("webprobe") || host.eq_ignore_ascii_case("burpsuite"))
-    {
-        // Said once a run: a browser asks for the page, its icon and more.
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, Ordering::SeqCst) {
-            shared.log(&format!(
-                "The web interface is disabled (Proxy settings): {host} is not answered here"
-            ));
-        }
-    }
-    if web_interface
-        && host.eq_ignore_ascii_case("webprobe")
-        && let Some(resp) = browser_link_response(shared, &path_of(&parts))
-    {
-        let _ = stream.write_all(&super::tool_log::response_as_http1(&resp));
-        let _ = stream.flush();
-        shared.log("Served a stored message for the browser");
-        return true;
-    }
-    // The proxy's own address is answered as its name is.
-    let own_address = leads_here(shared, stream, &host, port);
-    if own_address && !web_interface {
-        let page = super::error_page::error_response(
-            super::error_page::NO_RESPONSE,
-            !parts.method.eq_ignore_ascii_case("HEAD"),
-        );
-        let _ = stream.write_all(&page);
-        let _ = stream.flush();
-        shared.log(&format!(
-            "{host}:{port} is this proxy's own address: the request was not sent"
-        ));
-        return true;
-    }
-    // Burp answers `http://burpsuite` itself: the browser must already be
-    // proxying through the listener, and the page it returns is where the CA
-    // certificate is downloaded. WebProbe does the same at http://webprobe.
-    if web_interface
-        && let Some(resp) = webprobe_setup_page::setup_page::local_response(
-            if own_address { "webprobe" } else { &host },
-            &path_of(&parts),
-            shared.listen.proxy_port.load(Ordering::SeqCst),
-            shared.mitm.ca_pem(),
-            &shared.mitm.ca_der(),
-        )
-    {
-        let _ = stream.write_all(&resp);
-        let _ = stream.flush();
-        let status = String::from_utf8_lossy(&resp)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        // Not recorded: Burp keeps http://burpsuite out of Proxy history and
-        // the scanner (live 52685: history stays empty, live audit 0 issues).
-        shared.log(&format!(
-            "Served the local setup page for {host} -> {status}"
-        ));
-        return true;
+    // Not recorded: Burp keeps http://burpsuite out of Proxy history and the
+    // scanner (live 52685: history stays empty, live audit 0 issues).
+    if let Some(own) = own_page(shared, stream, &host, port, &parts) {
+        return own.give(shared, stream);
     }
     // "Request in browser": the stored request goes out in place of the
     // browser's, or the browser's with the stored cookies.
@@ -2080,7 +2021,7 @@ pub(super) fn deliver<S: ProxyIo>(
     let req_session = match session {
         Ok(request) => request,
         Err(error) => {
-            return exchange.stopped(req_in, error.0);
+            return exchange.refuse(stream, req_in, Refused::stopped(error.0));
         }
     };
     // #939: with "Only apply to in-scope items", out-of-scope traffic
@@ -2099,7 +2040,7 @@ pub(super) fn deliver<S: ProxyIo>(
             Ok(None) => {}
             Err(error) => {
                 // Not sent unsigned.
-                return exchange.stopped(&req_out, error.0);
+                return exchange.refuse(stream, &req_out, Refused::stopped(error.0));
             }
         }
     }
@@ -2139,16 +2080,11 @@ pub(super) fn deliver<S: ProxyIo>(
         (up_host, up_port)
     };
     if moved && is_own_listener(shared, stream, &up_host, up_port) {
-        let page = super::error_page::error_response(
-            super::error_page::NO_RESPONSE,
-            !exchange.method.eq_ignore_ascii_case("HEAD"),
-        );
-        let _ = stream.write_all(&page);
-        let _ = stream.flush();
-        shared.log(&format!(
+        let why = format!(
             "An extension sent {host}:{port} to this proxy's own address: the request was not sent"
-        ));
-        return true;
+        );
+        let refused = exchange.page(super::error_page::NO_RESPONSE, why);
+        return exchange.refuse(stream, &req_out, refused);
     }
     // #831, #1383: "Drop all out-of-scope requests", as Burp 2026.7.1 does
     // it (qa/burp-captures-2026-12-09/scope-drop/): the proxy handlers see
@@ -2164,49 +2100,30 @@ pub(super) fn deliver<S: ProxyIo>(
         service.port,
         &req_out,
     ) {
-        let page = super::error_page::error_response(
-            super::error_page::NO_RESPONSE,
-            !exchange.method.eq_ignore_ascii_case("HEAD"),
-        );
-        let _ = stream.write_all(&page);
-        let _ = stream.flush();
-        exchange.keep(&req_out, Ended::default());
-        shared.log(&why);
-        return true;
+        let refused = exchange.page(super::error_page::NO_RESPONSE, why);
+        return exchange.refuse(stream, &req_out, refused);
     }
     if !proxied {
-        // An HTTP handler's spoof: the browser gets the handler's response
-        // byte for byte, nothing goes upstream, and no response rule, hook
-        // or interception runs on it (Burp 2026.7,
-        // qa/burp-captures-2026-12-09/spoof/).
-        if let Some(spoofed) = exchange.ann.spoofed_response.take() {
-            // One taken from an HTTP/2 exchange says so in its status line.
-            let _ = stream.write_all(&super::tool_log::response_as_http1(&spoofed));
-            let _ = stream.flush();
-            exchange.keep(
-                &req_out,
-                Ended {
-                    response: Some(spoofed),
-                    ..Default::default()
-                },
-            );
-            shared.log(&format!(
-                "Answered {} {host}:{port}{} with a response an extension supplied",
-                exchange.method, exchange.path
-            ));
-            return true;
-        }
-        // Burp's error page (HEAD gets the headers only), and the request
-        // stays in Proxy history without a response (golden montoya-proxy).
-        let page = super::error_page::error_response(
-            super::error_page::REQUEST_DROPPED,
-            !exchange.method.eq_ignore_ascii_case("HEAD"),
-        );
-        let _ = stream.write_all(&page);
-        let _ = stream.flush();
-        exchange.keep(&req_out, Ended::default());
-        shared.log("Request dropped by an extension hook");
-        return true;
+        let refused = match exchange.ann.spoofed_response.take() {
+            // An HTTP handler's spoof: the browser gets the handler's response,
+            // nothing goes upstream, and no response rule, hook or
+            // interception runs on it (Burp 2026.7,
+            // qa/burp-captures-2026-12-09/spoof/).
+            Some(spoofed) => Refused::answered(
+                spoofed,
+                format!(
+                    "Answered {} {host}:{port}{} with a response an extension supplied",
+                    exchange.method, exchange.path
+                ),
+            ),
+            // Burp's error page (HEAD gets the headers only), and the request
+            // stays in Proxy history without a response (golden montoya-proxy).
+            None => exchange.page(
+                super::error_page::REQUEST_DROPPED,
+                "Request dropped by an extension hook".into(),
+            ),
+        };
+        return exchange.refuse(stream, &req_out, refused);
     }
     // The extension HTTP handlers run after the proxy handlers, on the
     // request as it goes out: Proxy history keeps it as the proxy stage left
@@ -2214,18 +2131,13 @@ pub(super) fn deliver<S: ProxyIo>(
     // request edits nor an edited flag for them).
     let req_hist = req_out.clone();
     if !shared.ext_handle_http_request("Proxy", &service, &mut req_out, &mut exchange.ann) {
-        let page = match exchange.ann.spoofed_response.take() {
-            Some(spoofed) => spoofed,
-            None => super::error_page::error_response(
-                super::error_page::REQUEST_DROPPED,
-                !exchange.method.eq_ignore_ascii_case("HEAD"),
-            ),
-        };
-        let _ = stream.write_all(&page);
-        let _ = stream.flush();
-        exchange.keep(&req_hist, Ended::default());
-        shared.log("Request answered by an extension's HTTP handler");
-        return true;
+        let say = "Request answered by an extension's HTTP handler".to_string();
+        let mut refused = exchange.page(super::error_page::REQUEST_DROPPED, say);
+        if let Some(spoofed) = exchange.ann.spoofed_response.take() {
+            // Its own answer, which history does not show as the server's.
+            refused.answer = Some(spoofed);
+        }
+        return exchange.refuse(stream, &req_hist, refused);
     }
     let url = history_host(&HistEntry {
         host: host.clone(),
