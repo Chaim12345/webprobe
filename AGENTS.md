@@ -43,3 +43,17 @@ nothing otherwise (`WEBPROBE_FAST_BUILD=0` turns it off,
 - New project-file fields need `#[serde(default)]` so older projects still load.
 - `tasks.json` is UTF-8. Change only the entries you mean to; never re-encode it with `\uXXXX` escapes. Keep `summary.by_status` in step.
 - In the pull request description, list what you ran and what you did not verify.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are GitHub issues of this repository. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels, unchanged. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
