@@ -70,7 +70,6 @@ fn a_new_project_exports_what_burp_does() {
         // That project's own two ports.
         "/proxy/request_listeners",
         "/proxy/web_sockets_history_display_filter",
-        "/repeater/unpack_gzip_deflate",
         "/target/filter",
         // Advanced there, simple in a new project.
         "/target/scope/advanced_mode",
@@ -86,6 +85,21 @@ fn a_new_project_exports_what_burp_does() {
             "{path}"
         );
     }
+}
+
+/// A listener with TLS protocols of its own is shown with them.
+#[test]
+fn a_listeners_own_tls_protocols_are_shown() {
+    let shared = Shared::in_memory();
+    let port = crate::burp_config::ProxyListener::of(&shared).port;
+    let own = crate::net::ListenerTls {
+        protocols: vec![webprobe_support::tls::ListenerProtocol::Tls13],
+        ..Default::default()
+    };
+    crate::net::set_listener_tls(&shared, port, own, "").unwrap();
+    let listener = &export(&shared)["proxy"]["request_listeners"][0];
+    assert_eq!(listener["use_custom_tls_protocols"], true);
+    assert_eq!(listener["custom_tls_protocols"], json!(["TLSv1.3"]));
 }
 
 /// An extension reads where traffic goes, never a password, and cannot

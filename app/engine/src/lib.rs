@@ -78,6 +78,7 @@ pub mod scan_send;
 pub mod search;
 pub mod semantic_diff;
 pub mod sensitive;
+pub mod shared_pool;
 pub mod signing;
 pub mod simulate_testing;
 pub mod site_graph;

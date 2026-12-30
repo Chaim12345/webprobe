@@ -42,6 +42,7 @@ pub(crate) fn saved(options: &RepeaterOptions) -> ProjectRepeaterOptions {
         enforce_protocol_in_redirections: options.enforce_protocol_in_redirections,
         reuse_h1: options.enable_http1_keep_alive,
         reuse_h2: options.enable_http2_connection_reuse,
+        unpack_responses: options.unpack_gzip_deflate,
     }
 }
 
@@ -59,6 +60,7 @@ pub(crate) fn restored(saved: &ProjectRepeaterOptions, idle_ms: u64) -> Repeater
         enforce_protocol_in_redirections: saved.enforce_protocol_in_redirections,
         enable_http1_keep_alive: saved.reuse_h1,
         enable_http2_connection_reuse: saved.reuse_h2,
+        unpack_gzip_deflate: saved.unpack_responses,
         streaming_response_timeout_millis: idle_ms,
     }
 }
@@ -89,6 +91,10 @@ pub(crate) fn menu(ui: &mut Ui, app: &mut App, tab: u64) {
 
 fn switches(ui: &mut Ui, options: &mut RepeaterOptions) {
     ui.checkbox(&mut options.update_content_length, "Update Content-Length");
+    ui.checkbox(
+        &mut options.unpack_gzip_deflate,
+        "Unpack compressed responses",
+    );
     ui.menu_button("Follow redirections", |ui| {
         for mode in FollowMode::ALL {
             let value = RepeaterFollow::from(mode);
@@ -172,6 +178,7 @@ mod tests {
             process_cookies_in_redirections: !d.process_cookies_in_redirections,
             streaming_response_timeout_millis: d.streaming_response_timeout_millis,
             strip_connection_header_over_http2: !d.strip_connection_header_over_http2,
+            unpack_gzip_deflate: !d.unpack_gzip_deflate,
             update_content_length: !d.update_content_length,
         }
     }
@@ -256,5 +263,99 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, [(false, true), (true, false)]);
+    }
+
+    /// "Unpack compressed responses" decides, tab by tab, what a send and a
+    /// group send show and keep in the tab's history.
+    #[test]
+    fn a_compressed_response_is_unpacked_unless_the_tab_says_no() {
+        use crate::repeater_groups::{is_sending, send};
+        use std::io::{Read as _, Write as _};
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gzip.write_all(b"plain words").unwrap();
+        let body = gzip.finish().unwrap();
+        let mut packed = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nX-Kept: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        packed.extend_from_slice(&body);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let answer = packed.clone();
+        let origin = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = l.accept().unwrap();
+                let (mut seen, mut buf) = (Vec::new(), [0; 1024]);
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).unwrap();
+                    assert_ne!(n, 0);
+                    seen.extend_from_slice(&buf[..n]);
+                }
+                stream.write_all(&answer).unwrap();
+            }
+        });
+
+        let mut app = app();
+        {
+            let mut reps = app.shared.repeaters.lock();
+            reps[0].host = "127.0.0.1".into();
+            reps[0].port = port;
+            reps[0].https = false;
+            reps[0].request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        }
+        run(&mut app, 0, TabCommand::Duplicate);
+        let tabs = ids(&app);
+        let as_sent = RepeaterOptions {
+            unpack_gzip_deflate: false,
+            ..Default::default()
+        };
+        app.rops.tab_options.insert(tabs[1], as_sent);
+        let wait = |app: &App, sent: usize| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let left = |app: &App| {
+                let reps = app.shared.repeaters.lock();
+                reps.iter().any(|r| r.history.len() < sent)
+            };
+            while left(app) || is_sending(app) {
+                assert!(std::time::Instant::now() < end, "no answer");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let check = |app: &App| {
+            let reps = app.shared.repeaters.lock();
+            let shown = |n: usize| {
+                let shown = reps[n].response.as_ref().unwrap().to_vec();
+                let kept = reps[n].history.last().unwrap().response.as_ref().unwrap();
+                assert_eq!(kept.to_vec(), shown);
+                // The status line counts what came over the wire.
+                let line = &reps[n].result_line;
+                assert!(line.contains(&format!("{} bytes", packed.len())), "{line}");
+                shown
+            };
+            let text = String::from_utf8(shown(0)).unwrap();
+            assert!(text.ends_with("\r\nContent-Length: 11\r\n\r\nplain words"));
+            assert!(text.contains("X-Kept: 1") && !text.contains("Content-Encoding"));
+            assert_eq!(shown(1), packed);
+        };
+        for at in [0, 1] {
+            app.repeater.sel = at;
+            crate::ui::repeater_send(&mut app);
+        }
+        wait(&app, 1);
+        check(&app);
+        webprobe_core::send_group::create_group(
+            &mut app.repeater.groups.groups,
+            &mut tabs.clone(),
+            7,
+            "g",
+            0,
+            &tabs,
+        )
+        .unwrap();
+        send(&mut app, 7, webprobe_core::send_group::GroupMode::Separate);
+        wait(&app, 2);
+        check(&app);
+        origin.join().unwrap();
     }
 }

@@ -101,6 +101,71 @@ fn the_project_keeps_original_and_edited() {
     assert_eq!(ids, [1, 2]);
 }
 
+/// #2356: Burp's numbers have gaps, and notes and reports name items by them.
+/// A row has the same number here, and in a project with rows of its own the
+/// number is still known.
+#[test]
+fn rows_keep_the_numbers_they_have_in_burp() {
+    let request: Body = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into();
+    let received = |body: &Body| BurpVersions {
+        received: Some(body.clone()),
+        ..Default::default()
+    };
+    let file = |path: &str, numbers: &[u32]| {
+        let item = |number: &u32| BurpHistoryItem {
+            number: *number,
+            request: received(&request),
+            ..Default::default()
+        };
+        let mut history: Vec<_> = numbers.iter().map(item).collect();
+        // A form of the first item that gets a row of its own.
+        history[0].request.auto_modified = Some(b"GET /b HTTP/1.1\r\n\r\n".to_vec().into());
+        history[0].request.edited = Some(b"GET /c HTTP/1.1\r\n\r\n".to_vec().into());
+        let mut burp = BurpProject {
+            history,
+            ..Default::default()
+        };
+        burp.source.path = path.into();
+        into_project(burp)
+    };
+    let ids = |data: &ProjectData| data.history.iter().map(|h| h.id).collect::<Vec<_>>();
+    let told = |summary: &ImportSummary| {
+        let lines = summary.lines();
+        lines.iter().any(|line| line.contains("Burp #"))
+    };
+
+    let (data, mut summary) = file("a.burp", &[1, 2, 5, 9]);
+    assert_eq!(ids(&data), [1, 2, 5, 9, 10]);
+    let origin = data.burp_origin.clone().unwrap();
+    assert_eq!(origin.imported, [(1, 10)]);
+    let numbers = [1, 5, 9, 10].map(|id| origin.any_number_of(id));
+    assert_eq!(numbers, [Some(1), Some(5), Some(9), None]);
+    assert!(!origin.is_renumbered() && !told(&summary));
+
+    // Added to rows that have these numbers: after them, with Burp's known.
+    let merged = merge(data.clone(), data.clone(), &mut summary);
+    assert_eq!(ids(&merged), [1, 2, 5, 9, 10, 11, 12, 15, 19, 20]);
+    let origin = merged.burp_origin.unwrap();
+    assert_eq!(origin.any_number_of(15), Some(5));
+    assert!(origin.is_renumbered() && told(&summary));
+
+    // From another file: known, but not as an item of the first one.
+    let (other, mut summary) = file("b.burp", &[3, 4]);
+    let merged = merge(data, other, &mut summary);
+    assert_eq!(ids(&merged)[5..], [13, 14, 15]);
+    let origin = merged.burp_origin.unwrap();
+    assert_eq!(
+        (origin.any_number_of(14), origin.number_of(14)),
+        (Some(4), None)
+    );
+    assert!(told(&summary));
+
+    // Two items with one number: each has a row.
+    let (twice, summary) = file("c.burp", &[4, 4, 5]);
+    assert_eq!(ids(&twice), [4, 5, 6, 7]);
+    assert!(told(&summary));
+}
+
 /// UG-13: Burp keeps a 100 head in front of the response. Here the stored
 /// response is the final one, with the head beside it under the row's id.
 #[test]

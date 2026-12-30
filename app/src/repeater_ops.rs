@@ -1152,6 +1152,9 @@ pub struct State {
     /// Repeater "Enable HTTP/2 connection reuse"
     /// (repeater.enable_http2_connection_reuse, default on).
     pub reuse_h2: bool,
+    /// Repeater "Unpack compressed responses"
+    /// (repeater.unpack_gzip_deflate, default on).
+    pub unpack_responses: bool,
     /// Repeater "Enforce protocol choice on cross-domain redirections"
     /// (repeater.enforce_protocol_in_redirections, default off): a followed
     /// redirection to another service keeps the tab's HTTP/1 or HTTP/2
@@ -1361,6 +1364,7 @@ impl Default for State {
             normalize_line_endings: true,
             reuse_h1: false,
             reuse_h2: true,
+            unpack_responses: true,
             enforce_protocol_in_redirections: false,
             url_encode_live: false,
             renaming: None,
@@ -1400,6 +1404,7 @@ impl State {
             normalize_line_endings: self.normalize_line_endings,
             process_cookies_in_redirections: self.process_cookies,
             strip_connection_header_over_http2: self.h2_strip_connection,
+            unpack_gzip_deflate: self.unpack_responses,
             // Kept elsewhere: `tools::repeater_options` fills them in.
             ..Default::default()
         }
@@ -1415,6 +1420,7 @@ impl State {
         self.h2_strip_connection = options.strip_connection_header_over_http2;
         self.reuse_h1 = options.enable_http1_keep_alive;
         self.reuse_h2 = options.enable_http2_connection_reuse;
+        self.unpack_responses = options.unpack_gzip_deflate;
     }
 }
 
@@ -6126,6 +6132,7 @@ mod protocol_tests {
             enforce_protocol_in_redirections: true,
             reuse_h1: true,
             reuse_h2: false,
+            unpack_responses: false,
             ..Default::default()
         };
         let snapshot = state.options_snapshot();
@@ -6140,6 +6147,7 @@ mod protocol_tests {
                 normalize_line_endings: false,
                 process_cookies_in_redirections: true,
                 strip_connection_header_over_http2: false,
+                unpack_gzip_deflate: false,
                 ..Default::default()
             }
         );
@@ -6150,7 +6158,7 @@ mod protocol_tests {
         assert!(fresh.process_cookies && fresh.h2_alpn_override);
         assert!(!fresh.h2_strip_connection && !fresh.normalize_line_endings);
         assert!(fresh.enforce_protocol_in_redirections);
-        assert!(fresh.reuse_h1 && !fresh.reuse_h2);
+        assert!(fresh.reuse_h1 && !fresh.reuse_h2 && !fresh.unpack_responses);
         // And the snapshot of the restored state is the same snapshot.
         assert_eq!(fresh.options_snapshot(), snapshot);
     }

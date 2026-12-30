@@ -2963,6 +2963,9 @@ pub struct ProjectRepeaterOptions {
     /// "HTTP/2 connection reuse". Older files carry none: on.
     #[serde(default = "yes")]
     pub reuse_h2: bool,
+    /// "Unpack compressed responses". Older files carry none: on.
+    #[serde(default = "yes")]
+    pub unpack_responses: bool,
 }
 
 fn default_normalize_line_endings() -> bool {
@@ -3037,6 +3040,10 @@ pub struct ProjectHistoryFilter {
     #[serde(default = "default_show_items")]
     pub show_items: String,
     #[serde(default)]
+    pub only_commented: bool,
+    #[serde(default)]
+    pub only_highlighted: bool,
+    #[serde(default)]
     pub hide_without_response: bool,
     #[serde(default)]
     pub only_parameterized: bool,
@@ -3075,6 +3082,8 @@ impl Default for ProjectHistoryFilter {
             hide_items: default_hide_items(),
             show_specific: false,
             show_items: default_show_items(),
+            only_commented: false,
+            only_highlighted: false,
             hide_without_response: false,
             only_parameterized: false,
             hidden_sources: Vec::new(),
@@ -6450,6 +6459,7 @@ mod tests {
                 enforce_protocol_in_redirections: true,
                 reuse_h1: true,
                 reuse_h2: false,
+                unpack_responses: false,
             }),
             history_filter: ProjectHistoryFilter {
                 text: "admin".into(),
@@ -6474,6 +6484,8 @@ mod tests {
                 hide_items: "php".into(),
                 show_specific: true,
                 show_items: "json".into(),
+                only_commented: true,
+                only_highlighted: true,
                 hide_without_response: true,
                 only_parameterized: true,
                 hidden_sources: vec!["scanner".into()],
@@ -6998,7 +7010,7 @@ mod tests {
                 .unwrap();
         assert!(!o.h2_alpn_override);
         assert!(o.h2_strip_connection);
-        assert!(o.normalize_line_endings);
+        assert!(o.normalize_line_endings && o.unpack_responses);
         assert!(!o.enforce_protocol_in_redirections);
     }
 
@@ -9044,6 +9056,7 @@ mod project_reset_tests {
                 enforce_protocol_in_redirections: true,
                 reuse_h1: true,
                 reuse_h2: false,
+                unpack_responses: false,
             }),
             ..ProjectData::default()
         };

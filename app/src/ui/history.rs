@@ -29,6 +29,7 @@ pub(crate) fn history_cache_key(
             .filter(|_| filter.in_scope_only)
             .map(net::ScopeRules::cache_key)
             .unwrap_or_default(),
+        annotations: None,
     }
 }
 
@@ -458,6 +459,8 @@ pub(crate) fn missing_row(ui: &mut Ui, height: f32) {
     ui.allocate_space(egui::vec2(ui.available_width(), height));
 }
 
+use crate::hist_view::BURP_NUMBER_COLUMN;
+
 /// The text a history row sorts by in column `col`. `custom` gives the text
 /// of the Bambda custom column, which is the last one.
 pub(crate) fn history_sort_key(
@@ -508,6 +511,8 @@ pub(crate) fn history_sort_key(
         20 => {
             (e.timing().and_then(|t| t.end_ms())).map_or_else(String::new, |ms| format!("{ms:010}"))
         }
+        // The rows of an import are in the order they have in Burp.
+        BURP_NUMBER_COLUMN => format!("{:020}", e.id()),
         _ => custom.map_or_else(String::new, |text| text(e.id())),
     }
 }
@@ -871,7 +876,7 @@ fn proxy_history_with_browser_launcher(
     if let Some(row) = app.hist.sel.and_then(|id| open_rows.became(id)) {
         app.hist.sel = Some(row);
     }
-    let key = history_cache_key(
+    let mut key = history_cache_key(
         &app.hist.filter,
         app.hist.table.sort_col,
         app.hist.table.sort_asc,
@@ -881,6 +886,7 @@ fn proxy_history_with_browser_launcher(
         app.bambdas.tables.history.column_version(),
         scope.as_ref(),
     );
+    key.annotations = crate::hist_view::annotations_seen(&app.hist.filter, &app.shared.history);
     // A long history is gone through on a worker thread, and the view on
     // screen stays until the new one is there.
     // `None`: rows the view was made from are gone.
@@ -1092,6 +1098,8 @@ fn proxy_history_with_browser_launcher(
         // Milliseconds; both off by default, like "Diff count".
         table::Column::new("Start response timer", 120.0),
         table::Column::new("End response timer", 120.0),
+        // #2356: the item's number in the Burp project it was imported from.
+        table::Column::new("Burp #", 60.0),
     ];
     // The Bambda custom column is last, like a Burp "Add column" column, and
     // `history_view` sorts it by the text the script returned.
@@ -1107,6 +1115,7 @@ fn proxy_history_with_browser_launcher(
         v[17] = false;
         v[19] = false;
         v[20] = false;
+        v[BURP_NUMBER_COLUMN] = crate::hist_view::has_other_burp_numbers(&app.shared);
         for (i, x) in app.hist.table.hidden.iter().enumerate() {
             v[i] = *x;
         }
@@ -1349,6 +1358,13 @@ fn proxy_history_with_browser_launcher(
                             ink,
                         ),
                     ];
+                    if col_state.is_visible(BURP_NUMBER_COLUMN) && open.is_none() {
+                        let number = webprobe_core::burp_project::with_origin(&ext_shared, |o| {
+                            o.and_then(|o| o.any_number_of(e.id))
+                        });
+                        let number = number.map_or_else(String::new, |n| n.to_string());
+                        cells.push((BURP_NUMBER_COLUMN, number, ink));
+                    }
                     if let Some(index) = bambda_column {
                         cells.push((
                             index,

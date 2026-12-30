@@ -179,7 +179,9 @@ fn start(app: &mut App, ctx: &egui::Context) {
                 &|_, _| {},
             );
             let why = got.error.unwrap_or_else(|| "no answer".into());
-            got.response.ok_or(why)
+            // Packed bodies have nothing to mask or to compare.
+            let unpack = options.unpack_gzip_deflate;
+            (got.response.map(|r| net::shown_response(r, unpack))).ok_or(why)
         };
         let [left, right] = send_all(&sent, times, &stop, &done, &send)?;
         let result = compare::masked(&left, &right);

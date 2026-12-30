@@ -56,7 +56,7 @@ pub(crate) fn delay_kind(ui: &mut Ui, o: &mut PoolOptions) {
         u8::from(o.throttle_random_enabled)
     };
     let before = kind;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.radio_value(&mut kind, 0, "Fixed");
         ui.radio_value(&mut kind, 1, "With random variations");
         ui.radio_value(&mut kind, 2, "Increase delay in increments of");
@@ -126,7 +126,7 @@ fn limit_fields(ui: &mut Ui, pool: &mut NewPool) {
     ui.add_enabled_ui(o.throttle_interval_enabled, |ui| delay_kind(ui, o));
     ui.checkbox(&mut o.auto_backoff, "Automatic throttling");
     ui.add_enabled_ui(o.auto_backoff, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut o.auto_backoff_after_429_status_returned, "429");
             ui.checkbox(&mut o.auto_backoff_after_503_status_returned, "503");
             ui.checkbox(&mut o.custom_auto_backoff_status_codes_enabled, "Other");
@@ -151,6 +151,64 @@ pub(crate) fn blank_pool(name: &str) -> NewPool {
         name: name.to_string(),
         limit: net::DEFAULT_SCAN_CONCURRENCY,
         options: PoolOptions::default(),
+    }
+}
+
+/// A name for a new pool and the button that makes it; the name when it was
+/// pressed.
+pub(crate) fn new_pool_button(ui: &mut Ui, id: egui::Id, label: &str) -> Option<String> {
+    let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    ui.add(
+        egui::TextEdit::singleline(&mut name)
+            .hint_text("name of a new pool")
+            .desired_width(140.0),
+    );
+    let made = ui
+        .button(label)
+        .clicked()
+        .then(|| std::mem::take(&mut name));
+    ui.data_mut(|d| d.insert_temp(id, name));
+    made
+}
+
+/// A new pool `name` with the settings of the one `from` names, or of an
+/// attack's own pool.
+pub(crate) fn pool_like(
+    shared: &net::Shared,
+    name: String,
+    from: &webprobe_core::intruder_run::PoolConfig,
+) -> NewPool {
+    if let Some(from) = &from.name {
+        let same = resource_pool::find_pool(shared, from);
+        let same = same.unwrap_or_else(|| NewPool {
+            name: String::new(),
+            limit: shared.scan_cfg.concurrency(),
+            options: PoolOptions {
+                custom_pools: Vec::new(),
+                ..resource_pool::pool_state(shared).options()
+            },
+        });
+        return NewPool { name, ..same };
+    }
+    let mut pool = blank_pool(&name);
+    pool.limit = from.max_concurrent;
+    let o = &mut pool.options;
+    o.concurrent_request_limit_enabled = true;
+    o.throttle_interval_enabled = from.delay_enabled || from.increment_enabled;
+    o.throttle_interval_millis = if from.delay_enabled { from.delay_ms } else { 0 };
+    o.throttle_random_enabled = from.random && !from.increment_enabled;
+    o.throttle_increment_enabled = from.increment_enabled;
+    o.throttle_increment_millis = from.increment_ms;
+    pool
+}
+
+/// The settings of a pool of the project; an edit counts at once,
+/// for running attacks and scans too.
+pub(crate) fn named_pool_fields(ui: &mut Ui, shared: &net::Shared, pool: &mut NewPool) {
+    let before = pool.clone();
+    limit_fields(ui, pool);
+    if *pool != before {
+        resource_pool::save_pool(shared, pool);
     }
 }
 
@@ -242,11 +300,17 @@ pub(crate) fn settings_section(app: &App, ui: &mut Ui) {
         .iter()
         .map(|t| resource_pool::assigned_pool(&shared, t.0))
         .collect();
+    let attacks = |pool: &str| {
+        let runs = app.dash.attacks.entries.iter().map(|e| &e.run);
+        runs.filter(|r| r.is_running() && r.settings.pool.name.as_deref() == Some(pool))
+            .count()
+    };
     let running = |pool: Option<&str>| {
         open.iter()
             .zip(&assigned)
             .filter(|(t, a)| t.2 && a.as_deref() == pool)
             .count()
+            + attacks(pool.unwrap_or(DEFAULT_POOL_NAME))
     };
     let pools = resource_pool::named_pools(&shared);
     let selected_id = egui::Id::unique("tasks_page_pool");
@@ -295,21 +359,16 @@ pub(crate) fn settings_section(app: &App, ui: &mut Ui) {
             }
         });
     ui.horizontal(|ui| {
-        let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
-        ui.add(
-            egui::TextEdit::singleline(&mut name)
-                .hint_text("name of a new pool")
-                .desired_width(180.0),
-        );
-        if ui.button("New...").clicked() {
+        if let Some(name) = new_pool_button(ui, name_id, "New...") {
             selected = Some(resource_pool::create_pool(&shared, blank_pool(&name)));
-            name.clear();
         }
-        ui.data_mut(|d| d.insert_temp(name_id, name));
-        let used = assigned.iter().any(|a| a.is_some() && *a == selected);
+        let used = assigned.iter().any(|a| a.is_some() && *a == selected)
+            || selected.as_deref().is_some_and(|name| attacks(name) > 0);
         if ui
             .add_enabled(selected.is_some() && !used, egui::Button::new("Delete"))
-            .on_disabled_hover_text("Select a named pool that no unfinished task uses")
+            .on_disabled_hover_text(
+                "Select a named pool that no unfinished task or running attack uses",
+            )
             .clicked()
             && let Some(name) = selected.take()
         {
@@ -319,11 +378,7 @@ pub(crate) fn settings_section(app: &App, ui: &mut Ui) {
     if let Some(name) = &selected
         && let Some(mut pool) = resource_pool::find_pool(&shared, name)
     {
-        let before = pool.clone();
-        limit_fields(ui, &mut pool);
-        if pool != before {
-            resource_pool::save_pool(&shared, &pool);
-        }
+        named_pool_fields(ui, &shared, &mut pool);
     }
     ui.data_mut(|d| d.insert_temp(selected_id, selected));
 
@@ -430,5 +485,27 @@ mod tests {
         resource_pool::assign_task(&shared, id, None);
         let moved = webprobe_core::tasks::settings_of(&shared, id).unwrap();
         assert_eq!(moved.pool, None);
+    }
+
+    #[test]
+    fn a_new_pool_starts_as_the_pool_the_attack_has() {
+        let shared = net::Shared::in_memory();
+        let mut own = webprobe_core::intruder_run::PoolConfig {
+            max_concurrent: 3,
+            increment_enabled: true,
+            increment_ms: 20,
+            ..Default::default()
+        };
+        let first = resource_pool::create_pool(&shared, pool_like(&shared, String::new(), &own));
+        let pool = resource_pool::find_pool(&shared, &first).unwrap();
+        assert_eq!(pool.limit, 3);
+        // The second request waits 20 ms, the third 40, as in the attack.
+        let waits = [1, 2].map(|n| pool.options.interval_at(n, 0.0).unwrap().as_millis());
+        assert_eq!(waits, [20, 40]);
+        own.name = Some(first.clone());
+        let second = resource_pool::create_pool(&shared, pool_like(&shared, String::new(), &own));
+        assert_ne!(first, second);
+        let copy = resource_pool::find_pool(&shared, &second).unwrap();
+        assert_eq!((copy.limit, copy.options), (pool.limit, pool.options));
     }
 }

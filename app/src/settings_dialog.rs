@@ -352,7 +352,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(6.0);
             crate::intruder_history::settings_panel(ui, &mut app.dash.attacks.close);
             ui.add_space(8.0);
-            crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x);
+            crate::intruder_ui::resource_pool_panel(ui, &app.shared, &mut app.intr.x);
             ui.add_space(8.0);
             predefined_lists_panel(ui, &mut app.intr.x.settings.custom_lists_dir);
             ui.add_space(8.0);
@@ -366,6 +366,10 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Repeater => {
             title(ui, "Repeater");
             ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
+            ui.checkbox(
+                &mut app.rops.unpack_responses,
+                "Unpack compressed responses",
+            );
             crate::tool_pages::repeater_settings(app, ui);
         }
         SettingsPane::Sequencer => {

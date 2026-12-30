@@ -16,6 +16,24 @@ pub struct HistoryKey {
     pub column_version: u64,
     /// Empty unless "in scope only" is on.
     pub scope: String,
+    /// See [`annotations_seen`].
+    pub annotations: Option<(u64, bool)>,
+}
+
+/// For a filter by annotations, which an edit of a row can change: how many
+/// edits there were, and whether the notes of an opened project are still
+/// being read. `None` for any other filter, whose view an edit leaves alone.
+pub fn annotations_seen(
+    filter: &crate::history_filter::HistoryFilter,
+    history: &webprobe_core::history::ProxyHistory,
+) -> Option<(u64, bool)> {
+    let wanted = filter.enabled && (filter.only_commented || filter.only_highlighted);
+    wanted.then(|| {
+        (
+            history.shown_edits(),
+            webprobe_core::project::db::loading().is_some(),
+        )
+    })
 }
 
 pub struct HistView {
@@ -113,5 +131,48 @@ impl Default for HistView {
                 // another sub-tab restores it in project_io.
                 .unwrap_or(0),
         }
+    }
+}
+
+/// "Burp #" in the history table: it shows by itself when it says something
+/// that "#" does not.
+pub const BURP_NUMBER_COLUMN: usize = 21;
+
+pub fn has_other_burp_numbers(shared: &net::Shared) -> bool {
+    webprobe_core::burp_project::with_origin(shared, |o| o.is_some_and(|o| o.is_renumbered()))
+}
+
+impl HistView {
+    /// Show or hide "Burp #" for the project that has just been put in force.
+    pub fn update_burp_number_column(&mut self, shared: &net::Shared) {
+        if let Some(column) = self.table.hidden.get_mut(BURP_NUMBER_COLUMN) {
+            *column = has_other_burp_numbers(shared);
+        }
+    }
+}
+
+#[cfg(test)]
+mod annotation_tests {
+    use super::annotations_seen;
+
+    #[test]
+    fn a_note_makes_a_view_of_annotated_items_anew() {
+        let shared = crate::net::Shared::in_memory();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            ..Default::default()
+        });
+        let mut filter = crate::history_filter::HistoryFilter::default();
+        let seen = |f: &crate::history_filter::HistoryFilter| {
+            annotations_seen(f, &shared.history).map(|(edits, _)| edits)
+        };
+        assert_eq!(seen(&filter), None, "no other view is made again");
+        filter.only_commented = true;
+        let before = seen(&filter);
+        assert!(before.is_some());
+        (shared.history).update(1, |e| e.note = Some("look".into()));
+        assert_ne!(seen(&filter), before);
+        filter.enabled = false;
+        assert_eq!(seen(&filter), None);
     }
 }
