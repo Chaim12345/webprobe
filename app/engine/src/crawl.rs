@@ -420,7 +420,10 @@ fn pause_for_timeouts(shared: &Arc<Shared>, timed_out: u64, sent: u64) {
     }
     shared.log_for_task(
         id,
-        &format!("Task {id} paused: {timed_out} of {sent} crawl request(s) timed out"),
+        &format!(
+            "{} paused: {timed_out} of {sent} crawl request(s) timed out",
+            crate::tasks::called(shared, id)
+        ),
     );
     crate::tasks::pause(shared, id);
     crate::tasks::wait_while_paused(shared);

@@ -436,7 +436,8 @@ fn wait_for_extension(shared: &Shared, id: u64) {
             shared.log_for_task(
                 id,
                 &format!(
-                    "Task {id}: the extension that started this audit is still loading; its own scan checks do not run in it"
+                    "{}: the extension that started this audit is still loading; its own scan checks do not run in it",
+                    called(shared, id)
                 ),
             );
             return;
@@ -800,8 +801,11 @@ impl ItemErrors {
             shared.log_for_task(
                 id,
                 &format!(
-                    "Task {id} paused: {} of {} audit item(s) failed ({} in a row)",
-                    self.failed, self.done, self.in_a_row
+                    "{} paused: {} of {} audit item(s) failed ({} in a row)",
+                    called(shared, id),
+                    self.failed,
+                    self.done,
+                    self.in_a_row
                 ),
             );
             pause(shared, id);
@@ -863,6 +867,16 @@ pub fn errors_of(shared: &Shared, task: &ScanTask) -> usize {
     }
 }
 
+/// Task `id` as a line of the log names it. The Dashboard numbers its cards
+/// after the live tasks, so the bare id would be another card's number.
+pub(crate) fn called(shared: &Shared, id: u64) -> String {
+    let tasks = shared.tasks.lock();
+    match tasks.iter().find(|t| t.id == id) {
+        Some(task) => format!("Task \"{}\"", task.name),
+        None => format!("Task {id}"),
+    }
+}
+
 fn wait_idle(shared: &Shared) {
     shared.scan.wait_idle(None);
 }
@@ -905,7 +919,10 @@ fn run_to_the_end(shared: &Shared, id: u64, work: impl FnOnce()) {
     if !done {
         // What it started must not go on without it.
         run.stop.store(true, Ordering::SeqCst);
-        shared.log_for_task(id, &format!("Task {id} stopped by an internal error"));
+        shared.log_for_task(
+            id,
+            &format!("{} stopped by an internal error", called(shared, id)),
+        );
     }
     run.paused.store(false, Ordering::SeqCst);
     shared.scan.end_task(id);
@@ -924,7 +941,10 @@ fn run_to_the_end(shared: &Shared, id: u64, work: impl FnOnce()) {
             t.finished = Some(webprobe_support::util::now_secs());
         }
     }
-    shared.log_for_task(id, &format!("Task {id} ended: {found} issue(s)"));
+    shared.log_for_task(
+        id,
+        &format!("{} ended: {found} issue(s)", called(shared, id)),
+    );
     // A live task's scan starts again with every new item.
     if let Some(name) = finished
         && !crate::net::live_tasks(shared).is_batch(id)
@@ -1103,7 +1123,8 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             shared.log_for_task(
                 id,
                 &format!(
-                    "Task {id}: follow-up pass over {} failed audit item(s)",
+                    "{}: follow-up pass over {} failed audit item(s)",
+                    called(shared, id),
                     retry.len()
                 ),
             );
