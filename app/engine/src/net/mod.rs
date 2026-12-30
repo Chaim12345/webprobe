@@ -106,7 +106,7 @@ impl Audited {
     }
 
     /// The request the audit started from.
-    fn request(&self) -> &[u8] {
+    pub(crate) fn request(&self) -> &[u8] {
         &self.0
     }
 

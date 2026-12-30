@@ -1166,6 +1166,44 @@ pub(crate) fn repeated(
         .repeated(Instant::now(), page, answered);
 }
 
+/// Why a scan's request must not be sent: its URL is excluded (#2406). The
+/// crawl and the choice of what is audited go by the same exclusions; this is
+/// for what a check asks of the host besides the page it audits.
+fn excluded(
+    shared: &crate::net::Shared,
+    ctx: &crate::net::SendContext,
+    (https, host, port): (bool, &str, u16),
+    raw: &[u8],
+) -> Option<String> {
+    let run = shared.scan.run();
+    let prefixes = run.excluded.lock().clone();
+    if !crate::exclusions::any(shared, &prefixes) {
+        return None;
+    }
+    let url_of = |raw: &[u8]| crate::net::request_url(host, port, https, raw);
+    let url = url_of(raw);
+    let own = ctx
+        .audited
+        .as_ref()
+        .map(|audited| url_of(audited.request()));
+    if !crate::exclusions::excludes(shared, &prefixes, &url, own.as_deref()) {
+        return None;
+    }
+    if run
+        .left_out
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        == 0
+    {
+        shared.event(
+            webprobe_support::diagnostics::Level::Info,
+            "scan.scope.left_out",
+            "The scan does not send requests whose URL is excluded",
+            &[],
+        );
+    }
+    Some(format!("not sent: {url} is excluded"))
+}
+
 /// [`pooled_with`] without the wait for the page, and how long the exchange took once it had its place: the
 /// wait for one, or for the pool's delay, says nothing of the target.
 pub(crate) fn pooled_timed(
@@ -1176,6 +1214,13 @@ pub(crate) fn pooled_timed(
     port: u16,
     raw: &[u8],
 ) -> (crate::net::Upstream, Duration) {
+    if let Some(why) = excluded(shared, ctx, (https, host, port), raw) {
+        let up = crate::net::Upstream {
+            error: Some(why),
+            ..Default::default()
+        };
+        return (up, Duration::ZERO);
+    }
     let ctx = &crate::net::scan_reuse::for_scan(shared, ctx, raw);
     let asked = Instant::now();
     let place = place(shared, ctx);

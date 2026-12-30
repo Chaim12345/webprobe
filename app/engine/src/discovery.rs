@@ -347,6 +347,30 @@ pub struct Progress {
 
 pub use crate::steady::{SendFailed, Sender};
 
+/// Whether discovery may ask for a path of its server.
+pub type Admits = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// All paths but those whose URL the Target scope or the scan that this thread
+/// works for excludes (#2406). A rule that matches `start_dir`, which the user
+/// chose, does not count.
+pub fn not_excluded(
+    shared: Arc<crate::net::Shared>,
+    https: bool,
+    host: String,
+    port: u16,
+    start_dir: &str,
+) -> Admits {
+    let prefixes = shared.scan.run().excluded.lock().clone();
+    let url_of = move |path: &str| {
+        let line = format!("GET {path} HTTP/1.1\r\n\r\n");
+        crate::net::request_url(&host, port, https, line.as_bytes())
+    };
+    let start = url_of(&format!("/{}", start_dir.trim_start_matches('/')));
+    Arc::new(move |path: &str| {
+        !crate::exclusions::excludes(&shared, &prefixes, &url_of(path), Some(&start))
+    })
+}
+
 /// `run_to_end` was given something that is not `scheme://host[:port]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotAnOrigin(pub String);
@@ -534,6 +558,7 @@ struct Run {
     prog: Arc<Progress>,
     pace: Pacer,
     steady: Steady,
+    admits: Admits,
 }
 
 /// Spreads requests evenly for a rate limit and ends the run at its time
@@ -742,6 +767,9 @@ impl Run {
                         let _tool = crate::net::tool_scope("Target");
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         let Some((p, d)) = paths.get(i) else { break };
+                        if !(self.admits)(p) {
+                            continue;
+                        }
                         let Some(hit) = self.probe_sure(p, *d, known) else {
                             break;
                         };
@@ -1177,7 +1205,12 @@ impl Drop for DoneOnEnd {
 
 /// Start a run on a background thread. `host_header` is the authority
 /// (`host[:port]`).
-pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Progress> {
+pub fn start(
+    cfg: DiscoveryConfig,
+    host_header: String,
+    send: Sender,
+    admits: Admits,
+) -> Arc<Progress> {
     let prog = Arc::new(Progress::default());
     let p = prog.clone();
     webprobe_support::util::spawn_contained("discovery", move || {
@@ -1189,6 +1222,7 @@ pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Pro
             cfg,
             host_header,
             prog: p,
+            admits,
         };
         run.run();
     });
@@ -1282,7 +1316,13 @@ pub fn run_to_end(
 ) -> Result<Finished, NotAnOrigin> {
     let (https, host, port, authority) =
         parse_origin(origin).ok_or_else(|| NotAnOrigin(origin.to_string()))?;
-    let prog = start(cfg, authority, sender_for(shared, https, host, port));
+    let admits = not_excluded(shared.clone(), https, host.clone(), port, &cfg.start_dir);
+    let prog = start(
+        cfg,
+        authority,
+        sender_for(shared, https, host, port),
+        admits,
+    );
     let mut seen = 0;
     loop {
         let done = prog.done.load(Ordering::SeqCst);
@@ -1405,6 +1445,7 @@ mod tests {
             cfg,
             host_header: "example.test".into(),
             prog,
+            admits: Arc::new(|_| true),
         }
         .run();
         assert_eq!(
@@ -1444,6 +1485,7 @@ mod tests {
             cfg,
             host_header: "example.test".into(),
             prog: prog.clone(),
+            admits: Arc::new(|_| true),
         }
         .run();
         let found: Vec<String> = prog.found.lock().iter().map(|f| f.path.clone()).collect();
@@ -1459,7 +1501,8 @@ mod tests {
     #[test]
     fn a_run_whose_worker_panics_still_ends() {
         let send: Sender = Arc::new(|_req: &[u8]| panic!("a fault in the sender"));
-        let prog = start(DiscoveryConfig::default(), "example.test".into(), send);
+        let all: Admits = Arc::new(|_| true);
+        let prog = start(DiscoveryConfig::default(), "example.test".into(), send, all);
         let t0 = std::time::Instant::now();
         while !prog.done.load(Ordering::SeqCst) {
             assert!(t0.elapsed().as_secs() < 10, "the run never ended");

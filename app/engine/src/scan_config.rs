@@ -687,8 +687,8 @@ pub fn run_config(
 }
 
 /// What a scan's requests on this thread go by, put in force: the audit's
-/// timeouts, until the guard is dropped, and whether the run keeps its
-/// connections.
+/// timeouts, until the guard is dropped, whether the run keeps its connections,
+/// and what it must not request.
 pub(crate) fn enter_run(shared: &crate::net::Shared) -> crate::net::TaskTimeouts {
     let config = run_config(shared);
     let config = config.lock();
@@ -697,6 +697,7 @@ pub(crate) fn enter_run(shared: &crate::net::Shared) -> crate::net::TaskTimeouts
         config.reuse_connections,
         std::sync::atomic::Ordering::SeqCst,
     );
+    *shared.scan.run().excluded.lock() = config.crawl.exclude.clone().into();
     config.audit_timeouts.enter()
 }
 
@@ -1005,21 +1006,7 @@ impl CrawlLimits {
     /// Whether `url` (absolute) falls under an excluded prefix. Compared
     /// without regard to case, so an exclusion errs towards leaving out.
     pub fn excluded(&self, url: &str) -> bool {
-        let url = url.to_ascii_lowercase();
-        let path = url.split_once("://").map_or(url.as_str(), |(_, rest)| {
-            rest.find('/').map_or("/", |i| &rest[i..])
-        });
-        self.exclude
-            .iter()
-            .map(|p| p.trim().to_ascii_lowercase())
-            .any(|p| {
-                !p.is_empty()
-                    && if p.starts_with('/') {
-                        path.starts_with(&p)
-                    } else {
-                        url.starts_with(&p)
-                    }
-            })
+        crate::exclusions::by_prefix(&self.exclude, url, None)
     }
 
     /// Whether a crawl started at `started` that has made `requests`

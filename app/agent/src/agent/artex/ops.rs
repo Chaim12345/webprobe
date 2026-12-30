@@ -852,10 +852,12 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         .into_iter()
         .map(|n| n as usize)
         .collect();
+    let start_dir = cfg.start_dir.clone();
     let prog = discovery::start(
         cfg,
         authority.to_string(),
         discovery::sender_for(ctx.shared.clone(), https, host.clone(), port),
+        discovery::not_excluded(ctx.shared.clone(), https, host.clone(), port, &start_dir),
     );
     while !prog.done.load(std::sync::atomic::Ordering::SeqCst) {
         if ctx.cancel.load(std::sync::atomic::Ordering::Relaxed) {

@@ -1217,16 +1217,25 @@ impl ScopeRules {
     /// An enabled exclude rule matches `url`. Unlike "not in scope", false
     /// for a URL no rule mentions.
     pub fn excludes(&self, url: &str) -> bool {
+        self.excludes_beyond(url, None)
+    }
+
+    /// [`excludes`](Self::excludes) by a rule that does not match `own`: what
+    /// was asked for in spite of a rule is not held up by that rule.
+    pub fn excludes_beyond(&self, url: &str, own: Option<&str>) -> bool {
         if self.advanced_mode {
-            let parts = UrlParts::parse(url);
-            return parts.is_some_and(|p| {
-                self.advanced_compiled
-                    .iter()
-                    .any(|r| !r.include && r.is_match(&p))
-            });
+            let Some(parts) = UrlParts::parse(url) else {
+                return false;
+            };
+            let own = own.and_then(UrlParts::parse);
+            return (self.advanced_compiled.iter())
+                .filter(|r| !r.include && r.is_match(&parts))
+                .any(|r| !own.as_ref().is_some_and(|own| r.is_match(own)));
         }
-        let url = UrlText::new(url);
-        (self.compiled.iter()).any(|r| !r.include && r.matcher.is_match(&url))
+        let (url, own) = (UrlText::new(url), own.map(UrlText::new));
+        (self.compiled.iter())
+            .filter(|r| !r.include && r.matcher.is_match(&url))
+            .any(|r| !own.as_ref().is_some_and(|own| r.matcher.is_match(own)))
     }
 
     /// Nothing can be in scope: advanced mode with no enabled include, or a
@@ -1518,6 +1527,12 @@ mod tests {
             vec![AdvancedScopeRule::from_url("http://a.test:8080/admin", false).unwrap()],
             true,
         );
+        // A rule that the page itself matches does not hold up what it leads to.
+        let page = Some("http://a.test/admin/users");
+        assert!(!simple.excludes_beyond("http://a.test/admin/x", page));
+        assert!(simple.excludes_beyond("http://a.test/admin/delete", page));
+        let page = Some("http://a.test:8080/admin/users");
+        assert!(!advanced.excludes_beyond("http://a.test:8080/admin/x", page));
         assert!(advanced.excludes("http://a.test:8080/admin/x"));
         assert!(!advanced.excludes("http://a.test:8080/"));
         assert!(

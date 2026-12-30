@@ -27,6 +27,7 @@ pub mod crawled_pages;
 pub mod cve_list;
 pub mod discovery;
 mod dom_browser;
+pub mod exclusions;
 pub mod ext_ai;
 pub mod ext_calls;
 mod ext_engine;

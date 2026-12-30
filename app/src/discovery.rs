@@ -180,6 +180,8 @@ fn start_from_ui(app: &mut crate::App) {
     let d = &mut app.eng.discovery;
     cfg.file_words = files;
     cfg.dir_words = dirs;
+    let start_dir = &cfg.start_dir;
+    let admits = not_excluded(app.shared.clone(), https, host.clone(), port, start_dir);
     let send = sender_for(app.shared.clone(), https, host, port);
     d.status = format!(
         "Started on {origin}{} ({})",
@@ -189,7 +191,7 @@ fn start_from_ui(app: &mut crate::App) {
     d.cfg = cfg.clone();
     d.added = 0;
     d.sel = None;
-    d.run = Some(start(cfg, authority, send));
+    d.run = Some(start(cfg, authority, send, admits));
 }
 
 /// Copy new results into the site map (Burp: "Add discovered content to
@@ -388,6 +390,11 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// A run with nothing excluded.
+    fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Progress> {
+        super::start(cfg, host_header, send, Arc::new(|_| true))
+    }
 
     /// A local HTTP server on a random 127.0.0.1 port. `handler` maps a path
     /// to (status, body). Returns the port.
