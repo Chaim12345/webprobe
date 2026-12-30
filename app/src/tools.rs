@@ -2981,7 +2981,11 @@ mod save_restore_tests {
             }];
             app.sequencer.req_sel = Some(0);
             app.sequencer.loc = 2;
-            app.sequencer.custom = "token=(\\w+)".into();
+            app.sequencer.custom = crate::extract_form::ExtractForm {
+                start_expr: "token=".into(),
+                end_len: 7,
+                ..crate::extract_form::ExtractForm::of_regex("token=(\\w+)")
+            };
             app.sequencer.samples = vec![b"abc".to_vec()];
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
@@ -3016,9 +3020,10 @@ mod save_restore_tests {
             "{status}"
         );
         assert_eq!(
-            (sel, loc, custom.as_str(), samples),
+            (sel, loc, custom.regex.as_str(), samples),
             (Some(0), 2, "token=(\\w+)", 0)
         );
+        assert_eq!((custom.start_expr.as_str(), custom.end_len), ("token=", 7));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
