@@ -6,6 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use crate::net::{self, Shared, Upstream, UpstreamConn};
+use webprobe_support::hist::Timing;
 
 /// One tab of a group as sent: its target and request at send time.
 #[derive(Clone, Debug)]
@@ -27,9 +28,12 @@ pub struct GroupItem {
     pub update_content_length: bool,
 }
 
-/// Raw upstream exchange for one group item: response bytes and, for a
-/// parallel group, the arrival position once all are in.
-pub(crate) type ItemOutcome = Result<(Vec<u8>, Option<(usize, usize)>), String>;
+/// Raw upstream exchange for one group item: response bytes, when it was and
+/// over which connection and, for a parallel group, the arrival position once
+/// all are in.
+pub(crate) type ItemOutcome = Result<(Answer, Option<(usize, usize)>), String>;
+/// A response, and when it was and over which connection.
+pub(crate) type Answer = (Vec<u8>, Timing);
 
 /// Per-item result handed to the UI callback.
 #[derive(Debug, Clone)]
@@ -249,13 +253,15 @@ pub(crate) fn finish_item(
     mut ready: Ready<'_>,
     outcome: ItemOutcome,
 ) -> GroupResult {
-    let (resp, error, arrival) = match outcome {
-        Ok((resp, arrival)) => (Some(resp), None, arrival),
+    let (answer, error, arrival) = match outcome {
+        Ok((answer, arrival)) => (Some(answer), None, arrival),
         Err(error) => (None, Some(error), None),
     };
+    let (resp, timing) = answer.unzip();
     let mut up = Upstream {
         resp,
         error,
+        timing,
         protocol: item.protocol(),
         ..Upstream::default()
     };

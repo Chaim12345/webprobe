@@ -30,6 +30,11 @@ pub trait ResponseRead: Read {
     /// Ask the kernel to acknowledge what arrives next at once, where it
     /// can ([`quick_ack`]). Nothing by default.
     fn quick_ack(&self) {}
+    /// The number of the connection ([`crate::connections`]); 0 when it has
+    /// none.
+    fn connection(&self) -> u32 {
+        0
+    }
 }
 
 /// Acknowledge incoming segments immediately for now (Linux `TCP_QUICKACK`;
@@ -135,6 +140,9 @@ impl ResponseRead for TcpStream {
     fn quick_ack(&self) {
         quick_ack(self)
     }
+    fn connection(&self) -> u32 {
+        crate::connections::number_of(self)
+    }
 }
 
 impl ResponseRead for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
@@ -144,6 +152,9 @@ impl ResponseRead for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     }
     fn quick_ack(&self) {
         quick_ack(self.get_ref())
+    }
+    fn connection(&self) -> u32 {
+        self.get_ref().connection()
     }
 }
 

@@ -13,6 +13,7 @@
 //! texts that rows share (tool, method, host, status, MIME type) kept once.
 
 use crate::body::Body;
+use crate::hist::Timing;
 use std::collections::VecDeque;
 
 /// Default number of entries retained before the oldest is dropped.
@@ -99,12 +100,31 @@ pub struct LogEntry {
     /// `timingData()` on a Logger item). Tool rows carry their own; rows
     /// mirrored from Proxy history read the history item's.
     pub timing: Option<crate::hist::Timing>,
+    /// The server's address, of a proxied row; a tool's row has that of its
+    /// connection (see [`LogEntry::address`]).
+    pub ip: String,
     /// How many parameters the request has (Burp's "Param count"). `None`
     /// when it was not counted: it was not at hand, or is very long.
     pub param_count: Option<u32>,
     /// The scan task whose Scanner sent this row, 0 for none: a task's
     /// own Logger on the Dashboard shows only its rows, as Burp's does.
     pub task: u64,
+}
+
+impl LogEntry {
+    /// The connection the request went over; `None` when it is not known.
+    pub fn connection(&self) -> Option<u32> {
+        self.timing.map(|t| t.connection).filter(|n| *n != 0)
+    }
+
+    /// The address the request went to; empty when it is not known.
+    pub fn address(&self) -> String {
+        let peer = || crate::connections::peer(self.connection()?);
+        match peer() {
+            Some(ip) => ip.to_string(),
+            None => self.ip.clone(),
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -554,7 +574,9 @@ struct Own {
     ts: u64,
     task: u64,
     resp_len: usize,
-    timing: Option<crate::hist::Timing>,
+    /// `sent_ms`, `start_nanos` and `end_nanos` of the timing. Its connection
+    /// stands with the small fields, where it takes no more room.
+    timing: Option<(u64, Option<u64>, Option<u64>)>,
     path: Box<str>,
     request: Option<Body>,
     response: Option<Body>,
@@ -566,6 +588,7 @@ struct Own {
     status: u32,
     mime: u32,
     source: u32,
+    connection: u32,
     port: u16,
     https: bool,
 }
@@ -846,7 +869,8 @@ impl Logger {
             ts: entry.ts,
             task: entry.task,
             resp_len: entry.resp_len,
-            timing: entry.timing,
+            timing: (entry.timing).map(|t| (t.sent_ms, t.start_nanos, t.end_nanos)),
+            connection: entry.timing.map_or(0, |t| t.connection),
             path: entry.path.into(),
             held: held(&entry.request) + held(&entry.response),
             request: entry.request,
@@ -942,7 +966,12 @@ impl Logger {
                 entry.ts = own.ts;
                 entry.task = own.task;
                 entry.resp_len = own.resp_len;
-                entry.timing = own.timing;
+                entry.timing = (own.timing).map(|(sent_ms, start_nanos, end_nanos)| Timing {
+                    sent_ms,
+                    start_nanos,
+                    end_nanos,
+                    connection: own.connection,
+                });
                 entry.path = own.path.to_string();
                 entry.request = own.request.clone();
                 entry.response = own.response.clone();

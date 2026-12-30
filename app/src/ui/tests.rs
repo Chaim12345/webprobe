@@ -5050,6 +5050,7 @@ fn history_sorts_by_the_start_and_the_end_of_the_response() {
             sent_ms: 1,
             start_nanos: Some(n),
             end_nanos: start_nanos.map(|n| n * 2),
+            connection: 0,
         });
         let row = net::HistEntry {
             timing,

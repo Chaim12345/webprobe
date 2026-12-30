@@ -92,6 +92,35 @@ fn chromium_keeps_contexts_apart_against_live_browser() {
     assert_eq!(contexts_are_apart(&shared, &running), Some(true));
 }
 
+/// A browser whose port was taken by another program never answers, and the
+/// next one does.
+#[cfg(unix)]
+#[test]
+fn a_browser_that_does_not_answer_is_started_again_against_live_browser() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(shared) = shared_with_chromium() else {
+        return;
+    };
+    let real = webprobe_support::paths::chromium().unwrap();
+    let dir = std::env::temp_dir().join(format!("webprobe-second-start-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (bin, mark) = (dir.join("browser"), dir.join("started"));
+    // Only a crawl's browser is given this proxy, not a trial of the sandbox.
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *crawl.invalid*)\n  [ -e '{mark}' ] || {{ : > '{mark}'; exit 1; }};;\nesac\nexec '{real}' \"$@\"\n",
+        mark = mark.display(),
+        real = real.display(),
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let running = Running::start(&shared, &bin, &Engine::Chromium);
+    let first_failed = mark.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(running.unwrap().is_running());
+    assert!(first_failed);
+    assert_eq!(started(&shared), 1);
+}
+
 /// Two start URLs of one site, one after the other and at the same time:
 /// neither has what the other left in the browser, and one browser did
 /// all of it.

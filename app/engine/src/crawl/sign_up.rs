@@ -3,7 +3,7 @@
 //! visitor would and sent with the site's own button.
 
 use super::{Cdp, CrawlScope, Gate, SeenRequest, Tab, contexts_are_apart, eval_json, open_tab};
-use crate::crawl_browser::{Engine, Running, hold};
+use crate::crawl_browser::{Engine, Running, Unavailable, hold};
 use crate::crawl_login::BrowserStore;
 use crate::net::Shared;
 use std::collections::BTreeSet;
@@ -32,8 +32,10 @@ pub(crate) struct Made {
 
 /// Why there is no account.
 pub(crate) enum NotMade {
-    /// No page with a sign-up form, or no browser to load one.
+    /// No page with a sign-up form, or no browser installed to load one.
     NoForm,
+    /// The browser gave no page to look for the form in.
+    NoPage(String),
     /// The form was found and filled, and no session came of it.
     Refused(&'static str),
 }
@@ -389,7 +391,10 @@ pub(crate) fn sign_up(
     let ask = |browser: &Running| contexts_are_apart(shared, browser);
     let browser = held
         .browser(shared, &bin, &Engine::Chromium, ask)
-        .map_err(|_| NotMade::NoForm)?;
+        .map_err(|why| match why {
+            Unavailable::NotShared => NotMade::NoForm,
+            Unavailable::Failed(why) => NotMade::NoPage(why.to_string()),
+        })?;
     let scope = Arc::new(CrawlScope::of(shared, start_url));
     let confine = crate::crawl_confine::Confine::new(shared, start_url, true, true)
         .map_err(|_| NotMade::NoForm)?;
@@ -400,7 +405,7 @@ pub(crate) fn sign_up(
         let made = match open_tab(shared, &browser, confine.port()) {
             Ok(mut tab) => guarded(shared, &mut tab, &scope)
                 .and_then(|()| in_page(&mut tab.cdp, &scope, &origin, start_url, values)),
-            Err(_) => Err(NotMade::NoForm),
+            Err(why) => Err(NotMade::NoPage(why.to_string())),
         };
         confine.stop();
         made

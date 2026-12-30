@@ -1158,6 +1158,7 @@ fn extreme_times_and_other_tools_rows_are_written() {
         sent_ms: i64::MAX as u64,
         start_nanos: Some(0),
         end_nanos: Some(u64::MAX),
+        connection: 0,
     });
     let out = dir.file("out.burp");
     let report = export(&[entry], None, Some(&dir.file("base.burp")), &out).unwrap();

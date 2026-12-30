@@ -232,6 +232,7 @@ impl HistoryItem {
                 sent_ms,
                 start_nanos: self.start_nanos,
                 end_nanos: self.end_nanos,
+                connection: 0,
             }),
             source: HistSource::parse(&self.source).unwrap_or(HistSource::Other),
             derived: None,

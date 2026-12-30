@@ -320,6 +320,7 @@ impl Record {
                     sent_ms: parts.number(),
                     start_nanos: parts.nanos(),
                     end_nanos: parts.nanos(),
+                    connection: 0,
                 };
                 timed.then_some(timing)
             },

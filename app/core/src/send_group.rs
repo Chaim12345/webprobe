@@ -11,9 +11,11 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::net::{self, Shared, UpstreamConn};
+use webprobe_support::hist::Timing;
+use webprobe_support::io_traits::ResponseRead as _;
 
 pub(crate) use crate::group_exchange::{
-    ConnectError, finish_item, open_conn, prepare, unknown_host,
+    Answer, ConnectError, finish_item, open_conn, prepare, unknown_host,
 };
 pub use crate::group_exchange::{GroupItem, GroupResult, SequenceEnd};
 
@@ -365,7 +367,7 @@ fn http1_wire(shared: &Shared, item: &GroupItem, request: &[u8]) -> Vec<u8> {
 
 /// h2 one-off send for separate-connections mode: one TLS connection,
 /// one request, done.
-fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Vec<u8>, String> {
+fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Answer, String> {
     let conn = open_conn(
         shared,
         &item.host,
@@ -374,12 +376,13 @@ fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Vec<u8>,
         true,
         item.sni.as_deref(),
     )?;
+    let timing = Timing::not_measured(conn.connection());
     let UpstreamConn::Tls(mut tls) = conn else {
         return Err("h2 group over cleartext is not supported".into());
     };
     let h2req =
         crate::h2::request_from_raw(req, "https").ok_or("h2: request without Host header")?;
-    crate::h2::exchange(tls.as_mut(), &h2req, None)
+    crate::h2::exchange(tls.as_mut(), &h2req, None).map(|resp| (resp, timing))
 }
 
 /// Keep the group's socket poisoned after any exchange error or incomplete framing.
@@ -389,7 +392,7 @@ fn exchange_single(
     shared: &Shared,
     item: &GroupItem,
     wire: &[u8],
-) -> Result<Vec<u8>, String> {
+) -> Result<Answer, String> {
     let c = conn.get_or_insert_with(|| {
         open_conn(
             shared,
@@ -401,7 +404,7 @@ fn exchange_single(
         )
     });
     let c = c.as_mut().map_err(|e| e.to_string())?;
-    let (resp, reusable, _timing) = match net::exchange(c, wire, None) {
+    let (resp, reusable, timing) = match net::exchange(c, wire, None) {
         Ok(response) => response,
         Err(error) => {
             // A partial write or response has an unknown outcome.
@@ -414,7 +417,7 @@ fn exchange_single(
     if !reusable || !net::response_headers_allow_reuse(&resp) {
         *conn = Some(Err(ConnectError::ServerClosed));
     }
-    Ok(resp)
+    Ok((resp, timing))
 }
 
 /// Zr4d's ordered modes. Returns how it ended; per-item results go to
@@ -460,7 +463,7 @@ pub fn run_sequence(
                     false,
                     item.sni.as_deref(),
                 )?;
-                net::exchange(&mut c, &wire, None).map(|(r, _, _)| r)
+                net::exchange(&mut c, &wire, None).map(|(r, _, timing)| (r, timing))
             }
         })();
         let unknown = outcome.as_ref().err().is_some_and(|e| unknown_host(e));
@@ -513,7 +516,7 @@ pub fn run_parallel(
                         return;
                     }
                 };
-                let outcome = (|| -> Result<Vec<u8>, String> {
+                let outcome = (|| -> Result<Answer, String> {
                     let wire = http1_wire(shared, item, ready.request());
                     if ready.request().is_empty() {
                         // Like the connect/write failures below: arrive at
@@ -549,6 +552,7 @@ pub fn run_parallel(
                     conn.write_all(last)
                         .and_then(|()| conn.flush())
                         .map_err(|e| format!("send: {e}"))?;
+                    let timing = Timing::not_measured(conn.connection());
                     let method = String::from_utf8_lossy(&wire)
                         .split(' ')
                         .next()
@@ -558,7 +562,7 @@ pub fn run_parallel(
                     let (resp, _) =
                         crate::codec::read_message(&mut conn, &mut buffer, &method, None)
                             .map_err(|e| format!("read: {e}"))?;
-                    Ok(resp)
+                    Ok((resp, timing))
                 })();
                 let at = {
                     let mut done = arrival.lock();
@@ -1069,6 +1073,15 @@ mod tests {
         );
         let conns: Vec<usize> = log.lock().iter().map(|(c, _)| *c).collect();
         assert_eq!(conns, vec![1, 2, 3], "a new connection per request");
+        // #2423: the Logger says which requests shared one, and with whom.
+        let mut rows = net::logger_rows(&shared);
+        rows.sort_by_key(|r| r.id);
+        let numbers: Vec<u32> = rows.iter().map(|r| r.connection().unwrap()).collect();
+        assert_eq!(numbers.len(), 6);
+        assert!(numbers[..3].iter().all(|n| *n == numbers[0]), "{numbers:?}");
+        let apart: std::collections::BTreeSet<u32> = numbers[2..].iter().copied().collect();
+        assert_eq!(apart.len(), 4, "{numbers:?}");
+        assert!(rows.iter().all(|r| r.address() == "127.0.0.1"));
     }
 
     /// #34: a group item's connection failures are typed and read as they

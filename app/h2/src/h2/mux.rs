@@ -183,10 +183,13 @@ pub struct Mux<S> {
     /// The connection's socket again, to wait on while nobody holds the
     /// connection. Without one a reader waits with the connection held.
     socket: Option<TcpStream>,
+    /// Its number, for the timing of each request on it.
+    connection: u32,
 }
 
 impl<S: Read + Write + ProxyIo> Mux<S> {
     pub fn new(io: S) -> Self {
+        let connection = (io.socket()).map_or(0, webprobe_support::connections::number_of);
         let socket = io.socket().and_then(|s| s.try_clone().ok());
         let signs = Arc::new(Signs::default());
         signs.idle_from.store(now_ms(), Ordering::SeqCst);
@@ -205,6 +208,7 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
             }),
             changed: Condvar::new(),
             socket,
+            connection,
         }
     }
 
@@ -441,6 +445,7 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
             sent_ms,
             start_nanos: inbox.first_at.map(|at| nanos(at.duration_since(sent))),
             end_nanos: Some(nanos(sent.elapsed())),
+            connection: self.connection,
         };
         let odd_headers = std::mem::take(&mut rx.odd);
         match rx.finish() {

@@ -571,6 +571,7 @@ impl ProjectHistory {
                     sent_ms,
                     start_nanos: h.start_response_ns,
                     end_nanos: h.end_response_ns,
+                    connection: 0,
                 }),
             source: webprobe_support::hist::HistSource::from_saved(h.source.as_deref()),
             derived: None,
@@ -6877,6 +6878,7 @@ mod tests {
             sent_ms: 1_796_000_000_123,
             start_nanos: Some(61_000_000),
             end_nanos: Some(212_500_000),
+            connection: 0,
         };
         let entry = crate::net::HistEntry {
             id: 9,

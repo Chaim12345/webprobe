@@ -210,6 +210,9 @@ impl ResponseRead for Wire {
     fn quick_ack(&self) {
         self.conn.quick_ack()
     }
+    fn connection(&self) -> u32 {
+        self.conn.connection()
+    }
 }
 
 enum Line {

@@ -972,6 +972,7 @@ mod tests {
                 sent_ms: 5,
                 start_nanos: Some(0),
                 end_nanos: None,
+                connection: 0,
             }),
             source: webprobe_support::hist::HistSource::Crawler,
             mime_memo: Default::default(),

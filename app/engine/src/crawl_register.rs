@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use rand::Rng;
 use webprobe_crawl::page_forms::{PageForm, page_forms};
@@ -327,6 +328,17 @@ fn in_browser(shared: &Arc<Shared>, start_url: &str, host: &str) -> Option<SignU
     let made = match scripted::sign_up(shared, start_url, &values) {
         Ok(made) => made,
         Err(NotMade::NoForm) => return None,
+        Err(NotMade::NoPage(_)) if shared.scan.run().stop.load(Ordering::SeqCst) => return None,
+        Err(NotMade::NoPage(why)) => {
+            shared.log(&format!("Sign-up at {start_url} was not tried: {why}"));
+            shared.event(
+                Level::Warn,
+                "crawl.register.failed",
+                "The browser that looks for a sign-up form did not start; crawling without an account",
+                &[],
+            );
+            return None;
+        }
         Err(NotMade::Refused(why)) => {
             shared.log(&format!("Sign-up at {start_url} did not work: {why}"));
             shared.event(

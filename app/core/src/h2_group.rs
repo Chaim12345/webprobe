@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::group_exchange::{self, GroupItem, GroupResult, SequenceEnd};
 use crate::h2::{self, Conn};
 use crate::net::{Shared, UpstreamConn};
+use webprobe_support::hist::Timing;
+use webprobe_support::io_traits::ResponseRead as _;
 
 /// How long the server gets to take in the requests without their ends
 /// before the ends go out: as in the fast sender.
@@ -51,6 +53,17 @@ pub fn run_single_connection(
             h2::request_from_raw(ready.request(), "https")
                 .ok_or_else(|| "h2: request without Host header".to_string())
                 .and_then(|h2req| conn.exchange(&h2req, None).map_err(|e| e.message()))
+                .map(|resp| {
+                    let connection = conn.get_mut().connection();
+                    let timing = conn.last_timing().unwrap_or_default();
+                    (
+                        resp,
+                        Timing {
+                            connection,
+                            ..timing
+                        },
+                    )
+                })
         });
         let unknown = outcome
             .as_ref()
@@ -122,7 +135,7 @@ pub fn run_parallel_single_packet(
     }
     let total = burst.len();
     let run = if burst.is_empty() {
-        Ok((Vec::new(), Vec::new()))
+        Ok(Burst::default())
     } else {
         // Validate the whole burst before connecting: it precedes any
         // WINDOW_UPDATE, so it must fit in the peer's initial connection
@@ -138,9 +151,12 @@ pub fn run_parallel_single_packet(
                 single_packet(shared, first, &reqs)
             })
     };
-    let (arrival, mut responses) = match run {
-        Ok((arrival, responses)) => (arrival, responses.into_iter().map(Some).collect()),
-        Err(e) => (Vec::new(), vec![Some(Err(e)); total]),
+    let (arrival, timing, mut responses) = match run {
+        Ok(burst) => {
+            let responses = burst.responses.into_iter().map(Some).collect();
+            (burst.arrival, burst.timing, responses)
+        }
+        Err(e) => (Vec::new(), Timing::default(), vec![Some(Err(e)); total]),
     };
     for (at, (n, ready)) in burst.into_iter().enumerate() {
         let sid = 2 * at as u32 + 1;
@@ -150,7 +166,7 @@ pub fn run_parallel_single_packet(
             .map(|p| (p + 1, total));
         let response = responses.get_mut(at).and_then(Option::take);
         let response = response.unwrap_or_else(|| Err("h2: no response".into()));
-        let outcome = response.map(|r| (r, place)).map_err(|e| e.0);
+        let outcome = response.map(|r| ((r, timing), place)).map_err(|e| e.0);
         results[n] = Some(group_exchange::finish_item(
             shared, &items[n], ready, outcome,
         ));
@@ -163,8 +179,14 @@ pub fn run_parallel_single_packet(
     SequenceEnd::Completed
 }
 
-/// The order the streams were first answered in, and each request's response.
-type Burst = (Vec<u32>, Vec<Result<Vec<u8>, H2GroupError>>);
+#[derive(Default)]
+struct Burst {
+    /// The order the streams were first answered in.
+    arrival: Vec<u32>,
+    timing: Timing,
+    /// Each request's response.
+    responses: Vec<Result<Vec<u8>, H2GroupError>>,
+}
 
 /// Everything of `reqs` but their ends, then the ends in one write.
 fn single_packet(
@@ -175,6 +197,7 @@ fn single_packet(
     use std::io::Write as _;
     let sni = first.sni.as_deref();
     let conn = group_exchange::open_conn(shared, &first.host, first.port, first.https, true, sni)?;
+    let connection = conn.connection();
     let mut conn = Conn::new(conn);
     let burst = conn.gated_frames(reqs).map_err(|e| e.message())?;
     let mut write = |frames: &[u8]| {
@@ -187,11 +210,16 @@ fn single_packet(
     std::thread::park_timeout(SETTLE);
     // The single packet: what completes every request, in one write.
     write(&burst.release)?;
+    let timing = Timing::not_measured(connection);
     let arrival = conn.pump_all().map_err(|e| e.message())?;
     let responses = (burst.ids.into_iter())
         .map(|sid| conn.finish_stream(sid).map_err(|e| e.message().into()))
         .collect();
-    Ok((arrival, responses))
+    Ok(Burst {
+        arrival,
+        timing,
+        responses,
+    })
 }
 
 #[cfg(test)]
