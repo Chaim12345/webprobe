@@ -682,14 +682,14 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
                     return Ok((std::mem::take(buffer), false));
                 }
             }
-            Ok((buffer.drain(..end).collect(), true))
+            Ok((take_message(buffer, end), true))
         }
         BodyKind::Chunked => {
             let mut cur = ChunkCursor::default();
             loop {
                 match scan_chunked(&buffer[body_start..], &mut cur, |_| {}) {
                     Chunked::Complete(consumed) => {
-                        return Ok((buffer.drain(..body_start + consumed).collect(), true));
+                        return Ok((take_message(buffer, body_start + consumed), true));
                     }
                     Chunked::Malformed => return Ok((std::mem::take(buffer), false)),
                     Chunked::Partial => {}
@@ -751,6 +751,19 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
             Ok((std::mem::take(buffer), false))
         }
     }
+}
+
+/// The message that ends at `end` of `buffer`, which keeps what came behind
+/// it. The message is not copied, and no room is kept that it does not need:
+/// not with it, and not in the buffer of an idle connection.
+fn take_message(buffer: &mut Vec<u8>, end: usize) -> Vec<u8> {
+    const SPARE: usize = 64 * 1024;
+    let behind = buffer.split_off(end);
+    let mut message = std::mem::replace(buffer, behind);
+    if message.capacity() - message.len() > SPARE {
+        message.shrink_to_fit();
+    }
+    message
 }
 
 /// The sink, when it takes a body too large to hold as a stream (#1826).
