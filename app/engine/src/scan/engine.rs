@@ -758,6 +758,9 @@ pub struct StoredBatch {
     host_owner: crate::host_probe_state::BatchOwner,
     /// REST API collection this batch may write, or 0 for any other scan.
     collect_gen: u64,
+    /// The outermost batch keeps the time of the whole task, its last stage
+    /// included.
+    limit: Option<super::TimeLimit>,
 }
 
 impl StoredBatch {
@@ -774,6 +777,7 @@ impl StoredBatch {
         StoredBatch {
             host_owner,
             shared: shared.clone(),
+            limit: opened.then(|| super::TimeLimit::of_run(shared)).flatten(),
             opened,
             collect_gen,
         }
@@ -1228,6 +1232,9 @@ impl Drop for StoredBatch {
     fn drop(&mut self) {
         // Host scope stays open through the stored stage; only its owner closes it.
         if self.opened {
+            if let Some(limit) = &mut self.limit {
+                limit.begin_last_stage();
+            }
             let _phase = crate::net::check_stats::phase(&self.shared, "stored input");
             run_stored_stage_claimed_for(&self.shared, self.collect_gen);
             self.shared.scan.run().stored.close_batch();
@@ -1402,23 +1409,6 @@ fn crawl_run(
         crate::site_graph::forget(shared, start_urls);
         crate::form_paths::forget(shared, start_urls);
     }
-    // scanner.audit_optimization.maximum_crawl_and_audit_time: the run's
-    // deadline, which the crawl's limits and the audit loop read; cleared
-    // when the run ends, so it never outlives it.
-    struct Deadline<'a>(&'a Shared);
-    impl Drop for Deadline<'_> {
-        fn drop(&mut self) {
-            crate::scan_config::run_config(self.0).lock().crawl.deadline = None;
-        }
-    }
-    let _deadline = {
-        let config = crate::scan_config::run_config(shared);
-        let mut config = config.lock();
-        config.crawl.deadline = (config.max_task_minutes > 0).then(|| {
-            std::time::Instant::now() + std::time::Duration::from_secs(config.max_task_minutes * 60)
-        });
-        Deadline(shared)
-    };
     // #1154: log in to each origin once, before its crawl; the session is
     // this run's only.
     struct LoginGuard<'a>(&'a Shared);
@@ -2368,23 +2358,6 @@ fn report_crawled(shared: &Shared, items: Vec<HistEntry>, collect_gen: u64) {
 /// three login pages held up a whole scan for four minutes.
 const MOST_ITEMS: usize = 16;
 
-/// The crawl and audit time limit is up: logged once per check that stops.
-fn out_of_time(shared: &Shared) -> bool {
-    let up = crate::scan_config::run_config(shared)
-        .lock()
-        .crawl
-        .out_of_time();
-    if up {
-        shared.event(
-            Level::Info,
-            "scan.time_limit",
-            "Scanner: maximum crawl and audit time reached; the task stops",
-            &[],
-        );
-    }
-    up
-}
-
 /// Where `e` was sent, without the query string.
 fn address(e: &HistEntry) -> String {
     let path = e.path.split('?').next().unwrap_or_default();
@@ -2527,7 +2500,7 @@ fn audit_items(
         let folders = &mut state.planned.folders;
         let made_up = crate::discovery::random_name();
         super::folder_copies::skip(&mut planned, folders, &made_up, |e, raw| {
-            let stopped = shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared);
+            let stopped = shared.scan.run().stop.load(Ordering::SeqCst);
             (!stopped).then(|| crate::crawl_login::fetch(shared, e, raw))?
         });
         planned
@@ -2577,7 +2550,7 @@ fn audit_items(
     // #2259: a request that only works after a form gets that form before it
     // each time. Any other item could undo that, or do it unasked, so these are
     // told apart before the audit and come after the others, one at a time.
-    let over = || shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared);
+    let over = || shared.scan.run().stop.load(Ordering::SeqCst);
     let steps = super::page_path::find(shared, &audited, over);
     let (audited, stepwise): (Vec<_>, Vec<_>) =
         (audited.into_iter()).partition(|(e, _)| !steps.contains_key(&e.id));
@@ -2602,9 +2575,9 @@ fn audit_items(
         records.update(id, |r| r.active = Some(super::audit_record::Phase::Stopped));
     };
     // One item's passive and active audit; false when the run was stopped
-    // or is out of time.
+    // or its time is up.
     let audit_one = |(e, attacked): (HistEntry, bool)| -> bool {
-        if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             report_unaudited(shared, [e], collect_gen);
             return false;
         }
@@ -2829,7 +2802,7 @@ fn audit_items(
             &[Field::Count("items", retry.len() as u64)],
         );
         for e in retry {
-            if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return false;
             }
             if health.is_down(&e) || watch.refuses(shared, &e) {
@@ -3056,19 +3029,13 @@ mod g11_tests {
     }
 
     /// scanner.audit_optimization.maximum_crawl_and_audit_time: once the
-    /// run's deadline has passed, no further item is audited and the crawl
-    /// limits read as exhausted; a run clears its deadline when it ends.
+    /// time is up, no further item is audited; a run leaves the token as it was.
     #[test]
     fn the_crawl_and_audit_time_limit_stops_the_run() {
         let shared = Shared::in_memory();
-        let started = std::time::Instant::now();
-        {
-            let config = crate::scan_config::run_config(&shared);
-            let mut config = config.lock();
-            assert!(!config.crawl.exhausted(started, 0));
-            config.crawl.deadline = Some(started);
-            assert!(config.crawl.exhausted(started, 0));
-        }
+        let limit = crate::scan::TimeLimit::start(&shared, std::time::Duration::ZERO);
+        let run = shared.scan.run();
+        assert!(run.stop.sleep(std::time::Duration::from_secs(20)));
         let item = HistEntry {
             id: 7,
             method: "GET".into(),
@@ -3094,18 +3061,13 @@ mod g11_tests {
                 .any(|l| l.contains("scan.time_limit"))
         );
         assert!(shared.issues.lock().is_empty(), "nothing actively audited");
-        // A run sets its own deadline from the setting and clears it after.
+        drop(limit);
+        // A run has a limit of its own from the setting, and leaves none.
         crate::scan_config::run_config(&shared)
             .lock()
             .max_task_minutes = 5;
         crawl_only(&shared, &["http://127.0.0.1:9/".to_string()]);
-        assert_eq!(
-            crate::scan_config::run_config(&shared)
-                .lock()
-                .crawl
-                .deadline,
-            None
-        );
+        assert!(!run.stop.load(Ordering::SeqCst));
     }
 
     fn resp(body: &str) -> Vec<u8> {

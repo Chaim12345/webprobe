@@ -965,9 +965,8 @@ pub struct CrawlLimits {
     /// attributes, endpoints quoted in scripts, source maps, URLs in JSON
     /// and well-known files (Katana style). Off by default.
     pub extended_links: bool,
-    /// When the running crawl and audit must stop
-    /// (scanner.audit_optimization.maximum_crawl_and_audit_time): set for
-    /// the run only, never saved.
+    /// When a crawl must stop beside its own time limit: the crawl of links
+    /// that only the audit found is given one for all of them. Never saved.
     pub deadline: Option<std::time::Instant>,
 }
 
