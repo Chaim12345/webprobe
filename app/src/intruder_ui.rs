@@ -1211,31 +1211,14 @@ fn install_attack(app: &mut App, state: Arc<RunState>) {
 }
 
 /// Resource pool dock (burp.Zhwk labels; defaults from the default pool).
-pub fn resource_pool_panel(ui: &mut Ui, x: &mut IntruderExtra) {
+pub fn resource_pool_panel(
+    ui: &mut Ui,
+    shared: &webprobe_core::net::Shared,
+    x: &mut IntruderExtra,
+) {
     egui::ScrollArea::vertical().id_salt("intr_pool").auto_shrink([false, false]).show(ui, |ui| {
-        note(ui, "Resource pools control the number of concurrent requests and the delay between requests. This attack uses its own pool.");
-        let p = &mut x.settings.pool;
-        row(ui, "Maximum concurrent requests:", |ui| {
-            ui.add(egui::DragValue::new(&mut p.max_concurrent).range(1..=999));
-        });
-        ui.checkbox(&mut p.delay_enabled, "Delay between requests:");
-        ui.add_enabled_ui(p.delay_enabled, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.add(egui::DragValue::new(&mut p.delay_ms).range(0..=3_600_000));
-                ui.label("milliseconds");
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.radio_value(&mut p.random, false, "Fixed");
-                ui.radio_value(&mut p.random, true, "With random variations");
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut p.increment_enabled, "Increase delay in increments of");
-            ui.add_enabled(p.increment_enabled, egui::DragValue::new(&mut p.increment_ms).range(0..=3_600_000));
-            ui.label("milliseconds");
-        });
+        note(ui, "Resource pools control the number of concurrent requests and the delay between requests. Attacks and scans in the same pool share its limits.");
+        pool_picker(ui, shared, &mut x.settings.pool);
         heading(ui, "Retries");
         note(ui, "Automatic retries are disabled: a missing response may follow a processed request. Legacy retry settings are retained but not applied.");
         let r = &mut x.settings.retry;
@@ -1246,7 +1229,85 @@ pub fn resource_pool_panel(ui: &mut Ui, x: &mut IntruderExtra) {
             ui.add_enabled(false, egui::DragValue::new(&mut r.pause_ms).range(0..=600_000));
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("The settings apply to the next attack you start.").size(12.0).color(theme::ink_hint()));
+        ui.label(RichText::new("The choice of a pool and the attack's own settings apply to the next attack you start.").size(12.0).color(theme::ink_hint()));
+    });
+}
+
+/// The pool of the next attack: its own, or one of the project's, whose
+/// settings are the same as in Settings > Project > Tasks.
+fn pool_picker(ui: &mut Ui, shared: &webprobe_core::net::Shared, p: &mut run::PoolConfig) {
+    use webprobe_core::resource_pool::{self, DEFAULT_POOL_NAME};
+    const OWN: &str = "This attack only";
+    let pools = resource_pool::named_pools(shared);
+    let default = std::iter::once(DEFAULT_POOL_NAME);
+    let names = default.chain(pools.iter().map(|pool| pool.name.as_str()));
+    row(ui, "Resource pool:", |ui| {
+        egui::ComboBox::from_id_salt("intr_pool_name")
+            .selected_text(p.name.as_deref().unwrap_or(OWN))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut p.name, None, OWN);
+                for name in names {
+                    ui.selectable_value(&mut p.name, Some(name.to_string()), name);
+                }
+            });
+    });
+    ui.horizontal_wrapped(|ui| {
+        let id = egui::Id::unique("intr_new_pool_name");
+        if let Some(name) = crate::pool_ui::new_pool_button(ui, id, "New pool with these settings")
+        {
+            let pool = crate::pool_ui::pool_like(shared, name, p);
+            p.name = Some(resource_pool::create_pool(shared, pool));
+        }
+    });
+    let Some(name) = p.name.clone() else {
+        own_pool(ui, p);
+        return;
+    };
+    if name == DEFAULT_POOL_NAME {
+        note(
+            ui,
+            "The pool of scans that name none. Its limits are in Settings > Project > Tasks.",
+        );
+    } else if let Some(mut pool) = resource_pool::find_pool(shared, &name) {
+        crate::pool_ui::named_pool_fields(ui, shared, &mut pool);
+        note(
+            ui,
+            "A change to this pool counts at once, for all attacks and scans in it.",
+        );
+    } else {
+        note(
+            ui,
+            "The project has no pool of this name any more, so the attack uses its own:",
+        );
+        own_pool(ui, p);
+    }
+}
+
+/// The settings of a pool that is the attack's own.
+fn own_pool(ui: &mut Ui, p: &mut run::PoolConfig) {
+    row(ui, "Maximum concurrent requests:", |ui| {
+        ui.add(egui::DragValue::new(&mut p.max_concurrent).range(1..=999));
+    });
+    ui.checkbox(&mut p.delay_enabled, "Delay between requests:");
+    ui.add_enabled_ui(p.delay_enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.add(egui::DragValue::new(&mut p.delay_ms).range(0..=3_600_000));
+            ui.label("milliseconds");
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.radio_value(&mut p.random, false, "Fixed");
+            ui.radio_value(&mut p.random, true, "With random variations");
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut p.increment_enabled, "Increase delay in increments of");
+        ui.add_enabled(
+            p.increment_enabled,
+            egui::DragValue::new(&mut p.increment_ms).range(0..=3_600_000),
+        );
+        ui.label("milliseconds");
     });
 }
 

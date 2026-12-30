@@ -352,7 +352,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(6.0);
             crate::intruder_history::settings_panel(ui, &mut app.dash.attacks.close);
             ui.add_space(8.0);
-            crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x);
+            crate::intruder_ui::resource_pool_panel(ui, &app.shared, &mut app.intr.x);
             ui.add_space(8.0);
             predefined_lists_panel(ui, &mut app.intr.x.settings.custom_lists_dir);
             ui.add_space(8.0);
