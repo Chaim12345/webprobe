@@ -191,6 +191,12 @@ with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
 check("a connection that does not state its scope check is counted",
       "WORSE   raw_connects: 0 -> 1" in gate(app).stdout)
 
+for lines, counted in ((298, False), (299, True)):
+    with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+        fh.write("pub struct B;\nimpl B {\n    pub fn f(&self) {\n" + "        a();\n" * lines + "    }\n}\n#[cfg(test)]\nmod tests {\n    fn g() {\n" + "        a();\n" * 400 + "    }\n}\n")
+    check(f"a function of {lines + 2} lines is {'' if counted else 'not '}counted, a test's never",
+          ("WORSE   long_functions: 0 -> 1" in gate(app).stdout) == counted)
+
 with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("use crate::{a::A};\npub struct B;\n")
 r = gate(app)

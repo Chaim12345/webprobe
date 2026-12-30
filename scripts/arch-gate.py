@@ -125,6 +125,25 @@ def raw_connects(roots):
     return total
 
 
+LONG = 300
+FN_LINE = re.compile(r"^( *)(?:pub(?:\([a-z: ]+\))? )?(?:const )?(?:async )?(?:unsafe )?fn \w")
+
+
+def long_functions(roots):
+    """Functions of more than LONG lines, signature included. rustfmt puts the
+    closing brace on a line of its own, as far in as the `fn`."""
+    total = 0
+    for f in (f for r in roots for f in rust_files(r)):
+        lines = read(f).split("\n")
+        for i, line in enumerate(lines):
+            m = FN_LINE.match(line)
+            if not m or line.rstrip().endswith((";", "}")):
+                continue
+            end = m.group(1) + "}"
+            total += next((n for n, l in enumerate(lines[i:], 1) if l == end), 0) > LONG
+    return total
+
+
 def struct_fields(path, name):
     """Named fields of `struct <name> { .. }`; 0 when the struct is gone."""
     if not os.path.exists(path):
@@ -298,6 +317,9 @@ def measure(app):
             # the transport; the four older names are for tests.
             "sender_by_scheme": count(all_src, r"(?<!fn )\bsend(?:_tls)?_raw(?:_with)?\s*\("),
             "raw_connects": raw_connects([src for name, src in roots.items() if name != "upstream"]),
+            # docs/PROXY-PATH-PLAN.md: the proxy's was 695 lines, and four of its
+            # ways out left no trace in history.
+            "long_functions": long_functions(all_src),
             "whole_items_in_views": count([desktop], r"(?m)^\s*(?:pub(?:\([a-z:]+\))?\s+)?\w+:\s*[^;=()\n]*\bHistRow\b"),
         },
     }
