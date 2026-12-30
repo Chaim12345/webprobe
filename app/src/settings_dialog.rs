@@ -366,6 +366,10 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Repeater => {
             title(ui, "Repeater");
             ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
+            ui.checkbox(
+                &mut app.rops.unpack_responses,
+                "Unpack compressed responses",
+            );
             crate::tool_pages::repeater_settings(app, ui);
         }
         SettingsPane::Sequencer => {
