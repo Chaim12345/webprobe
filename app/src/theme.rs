@@ -349,10 +349,28 @@ pub fn is_light() -> bool {
 
 /// The palette of the message editor being drawn, while that is not the
 /// window's: 0 none, 1 dark, 2 light. Only the thread that draws uses it.
-static EDITOR: AtomicU8 = AtomicU8::new(0);
+#[cfg(not(test))]
+fn editor() -> &'static AtomicU8 {
+    static EDITOR: AtomicU8 = AtomicU8::new(0);
+    &EDITOR
+}
+
+/// Tests draw on many threads at once, each with a palette of its own.
+#[cfg(test)]
+fn editor() -> &'static AtomicU8 {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static EDITORS: LazyLock<Mutex<HashMap<std::thread::ThreadId, &'static AtomicU8>>> =
+        LazyLock::new(Default::default);
+    EDITORS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(std::thread::current().id())
+        .or_insert_with(|| Box::leak(Box::default()))
+}
 
 fn own_palette() -> Option<Palette> {
-    match EDITOR.load(std::sync::atomic::Ordering::Relaxed) {
+    match editor().load(std::sync::atomic::Ordering::Relaxed) {
         1 => Some(Palette::Dark),
         2 => Some(Palette::Light),
         _ => None,
@@ -372,7 +390,7 @@ fn set_own_palette(palette: Option<Palette>) {
         Some(Palette::Light) => 2,
         Some(_) => 1,
     };
-    EDITOR.store(own, std::sync::atomic::Ordering::Relaxed);
+    editor().store(own, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The palette of what is being drawn.
