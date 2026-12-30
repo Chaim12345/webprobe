@@ -11,23 +11,34 @@ pub fn named_values(request: &[u8]) -> Vec<(String, String)> {
     let mut out = pairs(query.split('#').next().unwrap_or_default());
     let body = request.get(parts.head_len..).unwrap_or_default();
     let kind = get_header(&parts.headers, "Content-Type").unwrap_or_default();
-    let lower = kind.to_ascii_lowercase();
-    if lower.starts_with("application/x-www-form-urlencoded") {
-        out.extend(pairs(String::from_utf8_lossy(body).trim()));
-    } else if lower.starts_with("multipart/") {
-        out.extend(multipart_fields(body, &kind).into_iter().map(|field| {
-            let value = String::from_utf8_lossy(&body[field.value]).into_owned();
-            (field.name, value)
-        }));
-    } else if lower.contains("json")
-        && let Ok(json) = serde_json::from_slice(body)
-    {
-        members(&json, None, &mut out);
-    }
+    out.extend(body_values(body, &kind).unwrap_or_default());
     out
 }
 
-fn pairs(text: &str) -> Vec<(String, String)> {
+/// The names and values in a `body` of the type `content_type`, decoded and in
+/// order; None for one that is no form, multipart or JSON.
+pub fn body_values(body: &[u8], content_type: &str) -> Option<Vec<(String, String)>> {
+    let lower = content_type.to_ascii_lowercase();
+    if lower.starts_with("application/x-www-form-urlencoded") {
+        Some(pairs(String::from_utf8_lossy(body).trim()))
+    } else if lower.starts_with("multipart/") {
+        let fields = multipart_fields(body, content_type).into_iter();
+        let value = |field: Field| {
+            let value = String::from_utf8_lossy(&body[field.value]).into_owned();
+            (field.name, value)
+        };
+        Some(fields.map(value).collect())
+    } else if lower.contains("json") {
+        let mut out = Vec::new();
+        members(&serde_json::from_slice(body).ok()?, None, &mut out);
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// The names and values in a query or a URL-encoded form, decoded.
+pub fn pairs(text: &str) -> Vec<(String, String)> {
     let decoded = |text: &str| url_decode(&text.replace('+', " "));
     text.split('&')
         .filter(|pair| !pair.is_empty())
