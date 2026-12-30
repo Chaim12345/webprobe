@@ -386,6 +386,19 @@ impl SendContext {
         )
     }
 
+    /// This context with its waits for an answer cut to `at_most`.
+    pub(crate) fn waiting_at_most(mut self, at_most: std::time::Duration) -> Self {
+        let at_most = at_most.as_millis() as u64;
+        let normal = (self.waits().1).unwrap_or_else(webprobe_support::dns::read_timeout_ms);
+        // Zero is "wait for ever".
+        self.response_timeout_ms = Some(if normal == 0 {
+            at_most
+        } else {
+            normal.min(at_most)
+        });
+        self
+    }
+
     /// This context sending each request as written: under no tool, so that
     /// the cookie jar, session handling rules and extensions leave it alone,
     /// and without platform authentication.

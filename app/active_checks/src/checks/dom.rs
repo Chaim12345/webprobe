@@ -1409,6 +1409,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
     let baseline =
         b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>void 0</script>".to_vec();
     let cx = ScanCtx {
+        silent: Default::default(),
         shared: shared.clone(),
         entry: HistEntry {
             method: "GET".into(),
@@ -1552,6 +1553,7 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
     let baseline =
         b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>void 0</script>".to_vec();
     let cx = ScanCtx {
+        silent: Default::default(),
         shared: shared.clone(),
         entry: HistEntry {
             method: "GET".into(),
