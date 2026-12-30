@@ -727,7 +727,7 @@ mod tests {
         assert!(why_empty(&shared).is_empty());
         let mut edits = crate::net::incoming_request_edits(&shared);
         edits.disable_out_of_scope_logging = true;
-        crate::net::set_incoming_request_edits(&shared, edits.clone());
+        crate::net::set_incoming_request_edits(&shared, edits);
         assert!(why_empty(&shared)[0].contains("out of scope"));
         edits.disable_logging = true;
         crate::net::set_incoming_request_edits(&shared, edits);
