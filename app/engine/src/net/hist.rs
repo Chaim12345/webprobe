@@ -152,6 +152,8 @@ pub fn record(
     let mut note = note;
     let resp = resp.map(|r| {
         let (shown, part) = webprobe_codec::codec::normalize_response_noting(&r);
+        // It can be large, and what follows makes the form for the store.
+        drop(r);
         if let Some(part) = part {
             note = Some(match note.take() {
                 Some(n) if !n.is_empty() => format!("{n}; {part}"),

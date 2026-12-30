@@ -486,13 +486,14 @@ pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) 
     };
     let body = &raw[parts.head_len..];
     let kind = response_body_kind(&raw[..parts.head_len], method);
-    let decoded_body: Vec<u8> = match kind {
+    // Copied only when it is decoded: it can be large.
+    let decoded_body: std::borrow::Cow<'_, [u8]> = match kind {
         BodyKind::Chunked => match decode_chunked(body) {
-            Some((payload, _)) => payload,
-            None => body.to_vec(),
+            Some((payload, _)) => payload.into(),
+            None => body.into(),
         },
-        BodyKind::Length(n) => body[..n.min(body.len())].to_vec(),
-        _ => body.to_vec(),
+        BodyKind::Length(n) => body[..n.min(body.len())].into(),
+        _ => body.into(),
     };
     let encoding = util::get_header(&parts.headers, "Content-Encoding").unwrap_or_default();
     let decoded_body = if encoding.is_empty() {
@@ -503,7 +504,7 @@ pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) 
             return (raw.to_vec(), None);
         };
         cut = decoded.1;
-        decoded.0
+        decoded.0.into()
     };
     // Never show an encoded-but-not-decoded body as if it were text.
     let mut out = String::with_capacity(parts.head_len + decoded_body.len() + 32);
@@ -681,14 +682,14 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
                     return Ok((std::mem::take(buffer), false));
                 }
             }
-            Ok((buffer.drain(..end).collect(), true))
+            Ok((take_message(buffer, end), true))
         }
         BodyKind::Chunked => {
             let mut cur = ChunkCursor::default();
             loop {
                 match scan_chunked(&buffer[body_start..], &mut cur, |_| {}) {
                     Chunked::Complete(consumed) => {
-                        return Ok((buffer.drain(..body_start + consumed).collect(), true));
+                        return Ok((take_message(buffer, body_start + consumed), true));
                     }
                     Chunked::Malformed => return Ok((std::mem::take(buffer), false)),
                     Chunked::Partial => {}
@@ -750,6 +751,19 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
             Ok((std::mem::take(buffer), false))
         }
     }
+}
+
+/// The message that ends at `end` of `buffer`, which keeps what came behind
+/// it. The message is not copied, and no room is kept that it does not need:
+/// not with it, and not in the buffer of an idle connection.
+fn take_message(buffer: &mut Vec<u8>, end: usize) -> Vec<u8> {
+    const SPARE: usize = 64 * 1024;
+    let behind = buffer.split_off(end);
+    let mut message = std::mem::replace(buffer, behind);
+    if message.capacity() - message.len() > SPARE {
+        message.shrink_to_fit();
+    }
+    message
 }
 
 /// The sink, when it takes a body too large to hold as a stream (#1826).
