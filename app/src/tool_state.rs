@@ -423,6 +423,8 @@ pub struct DecoderState {
     /// The operation whose arguments are being filled in, and the stage it
     /// will read.
     pub form: Option<(usize, Step)>,
+    /// What is typed in "Find an operation".
+    pub find: String,
     /// The rest of a recipe that waits for the arguments in `form`.
     pub pending: Vec<webprobe_core::saved_items::RecipeStep>,
     /// The saved recipes (#2095).
