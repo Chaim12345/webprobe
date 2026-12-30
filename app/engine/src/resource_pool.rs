@@ -1180,7 +1180,7 @@ fn excluded(
     if !crate::exclusions::any(shared, &prefixes) {
         return None;
     }
-    let url_of = |raw: &[u8]| crate::net::request_url(https, host, port, raw);
+    let url_of = |raw: &[u8]| crate::net::request_url(host, port, https, raw);
     let url = url_of(raw);
     let own = ctx
         .audited

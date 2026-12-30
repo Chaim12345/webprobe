@@ -362,8 +362,8 @@ pub fn not_excluded(
 ) -> Admits {
     let prefixes = shared.scan.run().excluded.lock().clone();
     let url_of = move |path: &str| {
-        let line = format!("GET {path} HTTP/1.1\r\n");
-        crate::net::request_url(https, &host, port, line.as_bytes())
+        let line = format!("GET {path} HTTP/1.1\r\n\r\n");
+        crate::net::request_url(&host, port, https, line.as_bytes())
     };
     let start = url_of(&format!("/{}", start_dir.trim_start_matches('/')));
     Arc::new(move |path: &str| {

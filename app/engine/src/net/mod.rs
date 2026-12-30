@@ -342,7 +342,6 @@ mod sni;
 // engine's `agent` feature; the default build compiles none of it.
 #[cfg(feature = "agent")]
 pub mod oneshot;
-pub(crate) use out_of_scope::request_url;
 pub use out_of_scope::{
     OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
     set_out_of_scope_requests,

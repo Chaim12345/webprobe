@@ -81,21 +81,6 @@ fn request_path(request: &[u8]) -> String {
     }
 }
 
-/// The URL of `request` when it is sent to this server.
-pub(crate) fn request_url(https: bool, host: &str, port: u16, request: &[u8]) -> String {
-    let scheme = if https { "https" } else { "http" };
-    let host = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    let port = match (https, port) {
-        (true, 443) | (false, 80) => String::new(),
-        _ => format!(":{port}"),
-    };
-    format!("{scheme}://{host}{port}{}", request_path(request))
-}
-
 /// Why a request to `host:port` must not be sent, or None to send it.
 /// Burp's own scope test is used: an include must match and no exclude may,
 /// so with the rule on and an empty scope nothing is sent (fail closed).
@@ -138,7 +123,17 @@ pub(super) fn proxied_drop(
     port: u16,
     request: &[u8],
 ) -> Option<String> {
-    let url = request_url(https, host, port, request);
+    let scheme = if https { "https" } else { "http" };
+    let host_text = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port_text = match (https, port) {
+        (true, 443) | (false, 80) => String::new(),
+        _ => format!(":{port}"),
+    };
+    let url = format!("{scheme}://{host_text}{port_text}{}", request_path(request));
     if super::engine::guard_refuses(shared, listener, &url) {
         return Some(format!(
             "Dropped a request of the crawl's browser to {url}: a scope rule excludes it, or it ends the session"
