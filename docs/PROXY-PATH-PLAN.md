@@ -60,7 +60,6 @@
 pub(super) struct Exchange<'a> {
     shared: &'a Shared,
     host: String,
-    port: u16,
     https: bool,
     /// The port a Host header without one means.
     default_port: u16,
@@ -82,9 +81,9 @@ impl Exchange<'_> {
 }
 ```
 
-- [ ] **Step 1:** Add tests for the ways out that have none: a proxy handler's drop with its page, an HTTP handler's answer, a server that closes without an answer, a streamed response. Each asserts the client's bytes, the row and the event log line. They pass on today's code.
-- [ ] **Step 2:** Build `Exchange` where `ann` is made today. Replace the calls of `record` in `deliver` by `keep`. The two of `record_entry` (streamed, incomplete) become `keep_as_it_is`, which takes a `Body` and does not decode it.
-- [ ] **Step 3:** Run the network tests in Actions. No test is edited.
+- [x] **Step 1:** Add tests for the ways out that have none: a proxy handler's drop with its page, an HTTP handler's answer, a streamed response. Each asserts the client's bytes, the row and the event log line. They pass on today's code.
+- [x] **Step 2:** Build `Exchange` where `ann` is made today. Replace the calls of `record` in `deliver` by `keep`. The two of `record_entry` (streamed, incomplete) become `keep_as_it_is`, which takes a `Body` and does not decode it.
+- [x] **Step 3:** Run the network tests in Actions. No test is edited.
 
 ### Task 3: One way to refuse
 

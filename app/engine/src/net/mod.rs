@@ -267,6 +267,7 @@ mod engine;
 mod error_page;
 pub use engine::*;
 mod large_body;
+mod proxy_exchange;
 use large_body::body_limit;
 pub use large_body::set_body_limit;
 mod ext_source;

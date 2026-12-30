@@ -4,6 +4,10 @@ use crate::signing::{OAuth1, Signing};
 
 /// A server that answers "served", and how many requests it got.
 fn server() -> (String, Arc<AtomicUsize>) {
+    server_with(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nserved")
+}
+
+fn server_with(answer: &'static [u8]) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
     let count = Arc::new(AtomicUsize::new(0));
@@ -16,9 +20,7 @@ fn server() -> (String, Arc<AtomicUsize>) {
                 head.push(byte[0]);
             }
             seen.fetch_add(1, Ordering::SeqCst);
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nserved",
-            );
+            let _ = stream.write_all(answer);
         }
     });
     (host, count)
@@ -169,4 +171,87 @@ fn a_dropped_request_for_the_proxys_own_page_has_no_row() {
     shared.intercept.on.store(true, Ordering::SeqCst);
     through(&shared, "webprobe", |_| false);
     assert!(shared.history.snapshot().is_empty());
+}
+
+/// An extension that stops every request: its proxy handler drops it, or its
+/// HTTP handler answers it.
+struct Stops {
+    in_proxy: bool,
+}
+impl crate::ext_host::ProxyHooks for Stops {
+    fn extension_name(&self) -> &str {
+        "stops"
+    }
+    fn handle_request_received(
+        &self,
+        _: &crate::ext_host::HttpService,
+        _: &str,
+        _: &str,
+        _: &mut Vec<u8>,
+    ) -> crate::ext_host::ProxyAction {
+        if self.in_proxy {
+            crate::ext_host::ProxyAction::Drop
+        } else {
+            crate::ext_host::ProxyAction::Continue
+        }
+    }
+    fn handle_http_request(
+        &self,
+        _: &str,
+        _: &crate::ext_host::HttpService,
+        _: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> crate::ext_host::ProxyAction {
+        ann.spoofed_response = Some(b"HTTP/1.1 299 Own\r\nContent-Length: 4\r\n\r\nfake".to_vec());
+        crate::ext_host::ProxyAction::Drop
+    }
+}
+
+fn logged(shared: &Shared, text: &str) -> bool {
+    shared.events.lock().iter().any(|line| line.contains(text))
+}
+
+#[test]
+fn a_request_an_extension_stops_has_a_row_without_a_response() {
+    for (in_proxy, answer, event) in [
+        (
+            true,
+            "dropped&#32;by",
+            "Request dropped by an extension hook",
+        ),
+        (
+            false,
+            "fake",
+            "Request answered by an extension's HTTP handler",
+        ),
+    ] {
+        let (host, count) = server();
+        let shared = Shared::in_memory();
+        crate::ext_host::with_host(&shared, |loaded| {
+            loaded.extensions.push(crate::ext_host::LoadedExtension {
+                enabled: true,
+                hooks: Arc::new(Stops { in_proxy }),
+                source: None,
+                launch: Default::default(),
+            });
+        });
+        let got = through(&shared, &host, |_| true);
+        assert!(got.contains(answer), "{got}");
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert_eq!(only_row(&shared).1, None);
+        assert!(logged(&shared, event), "{event}");
+    }
+}
+
+#[test]
+fn a_streamed_response_has_a_row_that_says_so() {
+    let (host, _) = server_with(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: one\n\n",
+    );
+    let shared = Shared::in_memory();
+    let got = through(&shared, &host, |_| true);
+    assert!(got.contains("data: one"), "{got}");
+    let (note, _) = only_row(&shared);
+    assert!(note.starts_with("Streaming response"), "{note}");
+    assert!(logged(&shared, "Streamed GET"));
 }
