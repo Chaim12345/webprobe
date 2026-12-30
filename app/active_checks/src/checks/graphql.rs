@@ -1029,9 +1029,10 @@ impl RequestCheck for BackupFile {
             }
             // A single-page application answers an unrouted path with its
             // home page while the control name hits a route that refuses
-            // it: the candidate is the site's home page, not a file.
+            // it: the candidate is the site's home page, not a file. Both are
+            // stripped, which also decodes the `&amp;` of an address in them.
             if let Some(home) = burp_send(cx, &host_request(cx, "GET", "/", &[], b""))
-                && !webprobe_variations::Comparator::new(&own(&resp), &fp(&home)).distinguishable()
+                && !webprobe_variations::Comparator::new(&own(&resp), &own(&home)).distinguishable()
             {
                 continue;
             }
