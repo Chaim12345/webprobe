@@ -91,10 +91,10 @@ impl TokenAt {
             Self::Cookie(cookie) => crate::util::parse_http(response)
                 .headers
                 .iter()
+                .rev()
                 .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
                 .filter_map(|(_, set)| set.split(';').next()?.split_once('='))
-                .filter(|(name, value)| name.trim() == cookie && !value.trim().is_empty())
-                .next_back()
+                .find(|(name, value)| name.trim() == cookie && !value.trim().is_empty())
                 .map(|(_, value)| value.trim().as_bytes().to_vec()),
             Self::Custom(item) => {
                 let found = webprobe_core::intruder_run::extract_value(item, response, usize::MAX)?;
