@@ -186,7 +186,7 @@ impl SiteFilter {
             search.term = term.to_string();
             self.text.clear();
         }
-        crate::history_filter::note_extensions("target.filter", v, true, notes);
+        crate::history_filter::note_extensions("target.filter", v, notes);
         if v.pointer("/filter_mode")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|m| m != "SETTINGS")
@@ -695,9 +695,44 @@ pub fn folder_of(path: &str) -> Option<String> {
     (end > 0).then(|| path[..=end].to_string())
 }
 
+/// What keeps traffic from the browser out of an empty site map. It shows what
+/// is in Proxy history, also while the live tasks are paused.
+pub(crate) fn why_empty(shared: &std::sync::Arc<Shared>) -> Vec<&'static str> {
+    use crate::net;
+    let mut why = Vec::new();
+    if !net::listener_status(shared).iter().any(|(_, on, _)| *on) {
+        why.push("No proxy listener is running. Start one in the settings, under Proxy.");
+    }
+    let edits = net::incoming_request_edits(shared);
+    if edits.disable_logging {
+        why.push("Proxy traffic is not logged. Change this in the settings, under Proxy.");
+    } else if edits.disable_out_of_scope_logging {
+        why.push(
+            "Proxy traffic out of scope is not logged. Change this in the settings, under Proxy.",
+        );
+    }
+    why
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_site_map_says_what_keeps_traffic_out() {
+        let shared = Shared::in_memory();
+        assert!(why_empty(&shared)[0].starts_with("No proxy listener"));
+        let running = &shared.listen.running;
+        running.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(why_empty(&shared).is_empty());
+        let mut edits = crate::net::incoming_request_edits(&shared);
+        edits.disable_out_of_scope_logging = true;
+        crate::net::set_incoming_request_edits(&shared, edits);
+        assert!(why_empty(&shared)[0].contains("out of scope"));
+        edits.disable_logging = true;
+        crate::net::set_incoming_request_edits(&shared, edits);
+        assert_eq!(why_empty(&shared).len(), 1);
+    }
     use crate::net::HistEntry;
     use crate::site_nodes::MAX_LEVELS;
 

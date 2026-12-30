@@ -71,6 +71,24 @@ fn the_import_tool_brings_tabs_and_organizer_items() {
             (Some(2), Some(2))
         );
 
+        // #2356: an imported item has the number it has in Burp beside its own.
+        let rows = call(&shared, "history_rows", json!({}))["rows"].clone();
+        let newest = &rows[0];
+        let number = burp.history.iter().map(|item| item.number).max().unwrap();
+        assert_eq!(newest["burp_number"], json!(number), "{into}: {rows}");
+        let id = json!({"id": newest["id"]});
+        assert_eq!(newest["id"] == newest["burp_number"], into == "new");
+        assert_eq!(
+            call(&shared, "history_read", id)["burp_number"],
+            json!(number)
+        );
+        if into == "current" {
+            assert_eq!(
+                rows.as_array().unwrap().last().unwrap().get("burp_number"),
+                None
+            );
+        }
+
         let tabs = crate::project::repeaters_of(&shared, true);
         let tabs = &tabs[own..];
         assert_eq!(tabs.len(), 2);

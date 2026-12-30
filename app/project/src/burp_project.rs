@@ -1506,13 +1506,26 @@ pub fn import_burp_project(path: &Path) -> Result<(ProjectData, ImportSummary), 
     read(path).map(into_project)
 }
 
+/// Said when a row has another number than in Burp.
+const RENUMBERED: &str = "Some history items have another number here than in Burp: the \"Burp #\" column of HTTP history shows Burp's";
+
 /// Rows added to history, numbered in order.
 struct Rows(Vec<ProjectHistory>);
 
 impl Rows {
-    fn add(&mut self, mut entry: HistEntry) {
-        entry.id = self.0.len() as u64 + 1;
+    /// Add `entry` under a number of its own, after those there are.
+    fn add(&mut self, entry: HistEntry) -> u64 {
+        self.add_as(entry, 0)
+    }
+
+    /// Add `entry` under Burp's `number`, by which notes and reports made in
+    /// Burp name it (#2356), and return the number it got: the next free one
+    /// when Burp's is taken.
+    fn add_as(&mut self, mut entry: HistEntry, number: u32) -> u64 {
+        let next = self.0.last().map_or(1, |last| last.id + 1);
+        entry.id = next.max(number.into());
         self.0.push(ProjectHistory::from_entry(&entry));
+        entry.id
     }
 
     /// Keep bytes that have no exact place elsewhere in a WebProbe project.
@@ -1610,7 +1623,9 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
     let now = webprobe_support::util::now_secs();
     let secs = |ms: u64| if ms == 0 { now } else { ms / 1000 };
     let mut rows = Rows(Vec::new());
-    let mut middle = 0usize;
+    // Forms of a message that have no place in its row: they come after
+    // Burp's items, whose numbers they would take.
+    let mut middle = Vec::new();
     // Every row made here came from the file: an export leaves them out.
     let mut held = ProjectBurpOrigin {
         path: burp.source.path.display().to_string(),
@@ -1655,9 +1670,8 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
             end_nanos: item.response_end_ms.map(|ms| ms.saturating_mul(1_000_000)),
             connection: 0,
         });
-        rows.add(e);
         let mark = BurpMark {
-            id: rows.0.len() as u64,
+            id: rows.add_as(e, item.number),
             ..BurpMark::of_parts(item.highlight, item.comment.as_deref())
         };
         if let Some(heads) = interim {
@@ -1685,13 +1699,25 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
                     }
                 );
                 if is_request_side {
-                    rows.keep(&item.service, auto, None, note);
+                    middle.push(entry_of(&item.service, auto, None, Some(note)));
                 } else {
-                    rows.keep(&item.service, request, Some(auto), note);
+                    middle.push(entry_of(&item.service, request, Some(auto), Some(note)));
                 }
-                middle += 1;
             }
         }
+    }
+
+    if held.is_renumbered() {
+        summary.notes.push(RENUMBERED.to_string());
+    }
+    if !middle.is_empty() {
+        summary.notes.push(format!(
+            "{} automatically modified message(s) that were also edited have history rows of their own, after the others",
+            middle.len()
+        ));
+    }
+    for entry in middle {
+        rows.add(entry);
     }
 
     let known: HashSet<(&[u8], Option<&[u8]>)> = burp
@@ -1931,14 +1957,10 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
 
     scope_into(&burp.scope, &mut data, &mut summary);
 
-    if middle > 0 {
-        summary.notes.push(format!(
-            "{middle} automatically modified message(s) that were also edited have history rows of their own"
-        ));
-    }
-    let count = rows.0.len() as u64;
     held.newest_time = rows.0.iter().map(|h| h.timestamp).max().unwrap_or(0);
-    held.imported = (count > 0).then_some((1, count)).into_iter().collect();
+    // The numbers that Burp left out in between go to no other row.
+    let ends = rows.0.first().zip(rows.0.last());
+    held.imported = ends.map(|(a, b)| (a.id, b.id)).into_iter().collect();
     held.tools = Some(BurpTools {
         repeater: data.repeaters.iter().map(write::tab_key).collect(),
         issues: data
@@ -2120,6 +2142,9 @@ pub fn merge(
         for mark in &mut added.marks {
             mark.id += base;
         }
+        if base > 0 && added.is_renumbered() && !summary.notes.iter().any(|n| n == RENUMBERED) {
+            summary.notes.push(RENUMBERED.to_string());
+        }
         match &mut current.burp_origin {
             None => current.burp_origin = Some(added),
             // No import before, only files that exports wrote.
@@ -2137,15 +2162,19 @@ pub fn merge(
                     tools.issues.extend(&more.issues);
                     tools.organizer.extend(&more.organizer);
                 }
+                added.other_numbers = std::mem::take(&mut held.other_numbers);
                 added.copies = std::mem::take(&mut held.copies);
                 added.newest_time = added.newest_time.max(held.newest_time);
                 current.burp_origin = Some(added);
             }
             // Another file's rows are new to the project's own base.
-            Some(held) => summary.notes.push(format!(
-                "An export still appends to {}; the rows from this file count as new for it",
-                held.path
-            )),
+            Some(held) => {
+                held.other_numbers.extend(added.numbers);
+                summary.notes.push(format!(
+                    "An export still appends to {}; the rows from this file count as new for it",
+                    held.path
+                ));
+            }
         }
     }
     current
@@ -2221,7 +2250,9 @@ pub use write::{
     pending, pending_tools,
 };
 
-pub use crate::burp_origin::{BurpMark, BurpTools, ProjectBurpOrigin, origin, set_origin};
+pub use crate::burp_origin::{
+    BurpMark, BurpTools, ProjectBurpOrigin, origin, set_origin, with_origin,
+};
 
 /// Put an imported project into the session in place of its traffic and
 /// issues, and take the file's target scope when it has one. Settings stay.

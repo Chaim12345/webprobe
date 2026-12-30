@@ -32,6 +32,10 @@ pub struct ProjectBurpOrigin {
     /// Burp's numbers of those rows: first id, last id, number of the first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub numbers: Vec<(u64, u64, u32)>,
+    /// The same for rows of other Burp files that were added, which an
+    /// export does not find in this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_numbers: Vec<(u64, u64, u32)>,
     /// The rows that have a note or a highlight in the file. A row that
     /// differs from its mark was changed in WebProbe.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,13 +97,21 @@ pub struct BurpTools {
 }
 
 impl ProjectBurpOrigin {
-    /// Burp's number of the history row `id`.
+    /// Burp's number, in this file, of the history row `id`.
     pub fn number_of(&self, id: u64) -> Option<u32> {
-        let (first, _, number) = self
-            .numbers
-            .iter()
-            .find(|(first, last, _)| (*first..=*last).contains(&id))?;
-        number.checked_add(u32::try_from(id - first).ok()?)
+        number_in(&self.numbers, id)
+    }
+
+    /// Burp's number of the history row `id`, whichever file it is from.
+    pub fn any_number_of(&self, id: u64) -> Option<u32> {
+        self.number_of(id)
+            .or_else(|| number_in(&self.other_numbers, id))
+    }
+
+    /// Whether a row has another number here than in Burp.
+    pub fn is_renumbered(&self) -> bool {
+        let mut all = self.numbers.iter().chain(&self.other_numbers);
+        all.any(|(first, _, number)| *first != u64::from(*number))
     }
 
     /// The file holds row `id`, as item `number` when it is one of Burp's.
@@ -129,6 +141,13 @@ impl ProjectBurpOrigin {
         let extra = self.copies.len().saturating_sub(MAX_COPIES);
         self.copies.drain(..extra);
     }
+}
+
+fn number_in(ranges: &[(u64, u64, u32)], id: u64) -> Option<u32> {
+    let (first, _, number) = ranges
+        .iter()
+        .find(|(first, last, _)| (*first..=*last).contains(&id))?;
+    number.checked_add(u32::try_from(id - first).ok()?)
 }
 
 /// The first eight bytes of a SHA-256 over `parts`, each with its length:
@@ -165,4 +184,9 @@ pub fn origin(shared: &Shared) -> Option<ProjectBurpOrigin> {
 /// Put a project's origin in force (a project being opened).
 pub fn set_origin(shared: &Shared, origin: Option<ProjectBurpOrigin>) {
     *slot(shared).origin.lock() = origin;
+}
+
+/// What `read` finds in the origin, which stays where it is: it can be large.
+pub fn with_origin<T>(shared: &Shared, read: impl FnOnce(Option<&ProjectBurpOrigin>) -> T) -> T {
+    read(slot(shared).origin.lock().as_ref())
 }

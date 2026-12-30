@@ -1300,6 +1300,7 @@ pub(crate) fn apply_project_with(
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
         app.rops.api.restore(&app.shared);
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
+        app.hist.update_burp_number_column(&app.shared);
         project::kept::replace(&app.shared, data.kept.clone());
         app.proj.held_back = data.held_back.clone();
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
@@ -2000,6 +2001,8 @@ fn history_filter_to_project(
         show_status: f.show_status,
         hide_specific: f.hide_specific,
         hide_items: f.hide_items.clone(),
+        show_specific: f.show_specific,
+        show_items: f.show_items.clone(),
         hide_without_response: f.hide_without_response,
         only_parameterized: f.only_parameterized,
         hidden_sources: net::HistSource::ALL
@@ -2036,6 +2039,8 @@ fn apply_history_filter(
     f.show_status = p.show_status;
     f.hide_specific = p.hide_specific;
     f.hide_items = p.hide_items.clone();
+    f.show_specific = p.show_specific;
+    f.show_items = p.show_items.clone();
     f.hide_without_response = p.hide_without_response;
     f.only_parameterized = p.only_parameterized;
     f.by_method = p.by_method;

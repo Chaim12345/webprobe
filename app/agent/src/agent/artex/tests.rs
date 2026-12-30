@@ -755,6 +755,20 @@ fn suite_tools_control_the_proxy_settings_and_stores() {
         ok && seq["token_count"] == 3 && seq["unique_tokens"] == 2,
         "{seq}"
     );
+    assert!(
+        seq["randomness"]["not_analysed"].is_string() && seq["randomness"]["verdict"].is_null(),
+        "{seq}"
+    );
+    // A counter is easy to guess, whatever its characters look like.
+    let counter: Vec<String> = (0..400).map(|n| format!("{:08x}", n + 0x1000)).collect();
+    let (ok, seq) = call("sequencer_analyze", json!({"tokens": counter}));
+    let random = &seq["randomness"];
+    assert!(ok && random["tokens_analysed"] == 400, "{seq}");
+    assert_eq!(random["verdict"], "extremely poor", "{seq}");
+    let bits = random["effective_entropy_bits"].as_f64().unwrap();
+    assert!(bits < 16.0, "{seq}");
+    let monobit = &random["tests"]["FIPS monobit"];
+    assert!(monobit["anomalies"].as_u64().unwrap() > 0, "{seq}");
     let (ok, ws) = call("websocket_list", json!({}));
     assert!(ok && ws["total"] == 0, "{ws}");
     assert!(!call("websocket_read", json!({"id": 1})).0);
