@@ -115,3 +115,20 @@ impl Default for HistView {
         }
     }
 }
+
+/// "Burp #" in the history table: it shows by itself when it says something
+/// that "#" does not.
+pub const BURP_NUMBER_COLUMN: usize = 21;
+
+pub fn has_other_burp_numbers(shared: &net::Shared) -> bool {
+    webprobe_core::burp_project::with_origin(shared, |o| o.is_some_and(|o| o.is_renumbered()))
+}
+
+impl HistView {
+    /// Show or hide "Burp #" for the project that has just been put in force.
+    pub fn update_burp_number_column(&mut self, shared: &net::Shared) {
+        if let Some(column) = self.table.hidden.get_mut(BURP_NUMBER_COLUMN) {
+            *column = has_other_burp_numbers(shared);
+        }
+    }
+}

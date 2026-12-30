@@ -110,7 +110,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "history_rows",
-            "HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows.",
+            "HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight, source (proxy, scanner or crawler) and, for an item imported from a Burp project, burp_number: its number there. q keeps rows whose host or path contains it; source keeps one tool's rows.",
             schema(
                 json!({
                     "limit": int_prop("max rows, default 100"),
@@ -884,6 +884,14 @@ fn scope_add_urls(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     Ok(answer.to_string())
 }
 
+/// The numbers that rows imported from a Burp project have there (#2356).
+fn burp_numbers(shared: &Shared, ids: impl IntoIterator<Item = u64>) -> Vec<Option<u32>> {
+    crate::burp_project::with_origin(shared, |origin| {
+        let number = |id| origin.and_then(|o| o.any_number_of(id));
+        ids.into_iter().map(number).collect()
+    })
+}
+
 fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
     let before = args
@@ -910,10 +918,12 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                     || e.path().to_ascii_lowercase().contains(q)
             })
     });
+    let burp_number = burp_numbers(shared, listed.iter().map(|e| e.id));
     let rows: Vec<Value> = listed
         .iter()
-        .map(|e| {
-                json!({
+        .zip(burp_number)
+        .map(|(e, burp_number)| {
+                let mut row = json!({
                     "id": e.id,
                     "time": e.ts,
                     "method": e.method,
@@ -928,7 +938,11 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                     "source": e.source.key(),
                     "comment": e.note,
                     "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
-                })
+                });
+                if let Some(number) = burp_number {
+                    row["burp_number"] = number.into();
+                }
+                row
         })
         .collect();
     Ok(json!({"total": total, "rows": rows}).to_string())
@@ -955,15 +969,18 @@ fn history_read(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         }
         out
     };
-    Ok(json!({
+    let mut out = json!({
         "id": entry.id,
         "host": entry.host,
         "port": entry.port,
         "https": entry.https,
         "request": message(&entry.req_raw),
         "response": entry.resp_raw.as_ref().map(|r| message(r)),
-    })
-    .to_string())
+    });
+    if let Some(number) = burp_numbers(shared, [id])[0] {
+        out["burp_number"] = number.into();
+    }
+    Ok(out.to_string())
 }
 
 fn history_annotate(shared: &Arc<Shared>, args: &Value) -> ToolReply {
