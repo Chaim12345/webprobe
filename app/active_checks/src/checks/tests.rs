@@ -1542,7 +1542,7 @@ fn lab_scan_with(
 
 /// [`lab_scan`] with WebProbe's own checks on.
 fn lab_scan_extra(port: u16, keep: &[&str], path: &str, req: String) -> Vec<(String, String)> {
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let extra = &shared.scan_cfg.extra_checks;
     extra.store(true, std::sync::atomic::Ordering::SeqCst);
     lab_scan_on(shared, port, keep, "GET", path, req, |_| {})
