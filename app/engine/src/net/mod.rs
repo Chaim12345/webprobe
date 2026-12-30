@@ -267,9 +267,11 @@ mod engine;
 mod error_page;
 pub use engine::*;
 mod large_body;
+mod open_rows;
 mod proxy_exchange;
 use large_body::body_limit;
 pub use large_body::set_body_limit;
+pub use open_rows::{OpenRowsSlot, SHOWN_AFTER, ShownOpen, close_open_rows, is_open_row};
 mod ext_source;
 pub use ext_source::*;
 

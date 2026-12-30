@@ -1,6 +1,7 @@
 // Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use super::open_rows::OpenRow;
 use super::proxy_exchange::{Ended, Exchange, deliver};
 use super::*;
 
@@ -1780,6 +1781,8 @@ pub struct Received {
     /// writes it (#2358).
     pub(super) own: (String, u16),
     pub(super) dropped: bool,
+    /// The request in Proxy history until it is over.
+    pub(super) open: Option<OpenRow>,
 }
 
 impl Received {
@@ -1791,6 +1794,7 @@ impl Received {
             ruled: false,
             own,
             dropped: false,
+            open: None,
         }
     }
 }
@@ -1823,21 +1827,18 @@ fn receive_request<S: ProxyIo>(
     if received.dropped {
         return (Some(req), ReqState::default(), received);
     }
+    let listener = listener_port(stream, shared);
+    if !is_own_page(shared, stream, &received.own.0, received.own.1) {
+        received.open = OpenRow::new(shared, &req, &received.own, origin.https, listener);
+    }
     let said = received.ann.as_ref();
     let decided = said.and_then(|ann| ann.intercept);
     let to = said.and_then(|ann| ann.service.clone()).unwrap_or(service);
     let alive = || !client_gone(stream);
-    let (held, state, target) = super::hold_request(
-        shared,
-        req,
-        &to,
-        listener_port(stream, shared),
-        decided,
-        &alive,
-    );
+    let (held, state, target) = super::hold_request(shared, req, &to, listener, decided, &alive);
     if let Some((host, port)) = target {
         // The user has the last word, also over a handler's service.
-        let (up_host, _) = upstream_target(shared, listener_port(stream, shared), &host, port);
+        let (up_host, _) = upstream_target(shared, listener, &host, port);
         if let Some(ann) = &mut received.ann {
             ann.service = None;
             ann.destination_host = destination_host(shared, &up_host);
@@ -1847,7 +1848,7 @@ fn receive_request<S: ProxyIo>(
     let req = match held {
         Ok(req) => Some(req),
         Err(dropped) => {
-            keep_dropped(shared, stream, &dropped, origin, &received);
+            keep_dropped(shared, stream, &dropped, origin, &mut received);
             None
         }
     };
@@ -1870,13 +1871,14 @@ fn keep_dropped<S: ProxyIo>(
     stream: &S,
     dropped: &[u8],
     origin: Origin<'_>,
-    received: &Received,
+    received: &mut Received,
 ) {
     let (host, port) = &received.own;
     if is_own_page(shared, stream, host, *port) {
         return;
     }
-    let exchange = Exchange::new(
+    let open = received.open.take();
+    let mut exchange = Exchange::new(
         shared,
         stream,
         received.own.clone(),
@@ -1885,6 +1887,7 @@ fn keep_dropped<S: ProxyIo>(
         received.before.as_deref().unwrap_or(dropped),
         received.ann.clone(),
     );
+    exchange.open = open;
     exchange.keep(
         dropped,
         Ended {
@@ -1933,6 +1936,7 @@ fn extensions_receive<S: ProxyIo>(
         ruled: false,
         own: (host.clone(), port),
         dropped: !passed,
+        open: None,
     })
 }
 

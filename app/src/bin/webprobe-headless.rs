@@ -2142,6 +2142,7 @@ fn proxy(mut args: Vec<String>) {
     }
     // AR-05: live audits run on their own thread; let the last ones finish
     // before the issues are listed and saved.
+    net::close_open_rows(&shared);
     if !net::live_audit(&shared).wait_idle(Duration::from_secs(10)) {
         eprintln!("some passive audits were still running after 10 s; their issues are not listed");
     }

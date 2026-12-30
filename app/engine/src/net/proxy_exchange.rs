@@ -6,6 +6,7 @@ use super::engine::{
 };
 use super::error_page::{NO_RESPONSE, REQUEST_DROPPED, RESPONSE_DROPPED};
 use super::large_body::Upload;
+use super::open_rows::OpenRow;
 use super::*;
 use webprobe_support::body::Body;
 use webprobe_support::ext::{Annotations, HttpService};
@@ -47,6 +48,7 @@ pub(super) fn deliver<S: ProxyIo>(
         received.ann,
     );
     exchange.state = state;
+    exchange.open = received.open.or_else(|| exchange.opened(&req));
 
     let asked = repeated.as_deref().unwrap_or(&req);
     // Match and replace ran before interception (`receive_request`, #2360),
@@ -98,6 +100,9 @@ pub(super) fn deliver<S: ProxyIo>(
     }
     // A streaming response (Burp's rule, `streaming::decide`) goes to the
     // client as it arrives, straight from the response reader.
+    if let Some(open) = &exchange.open {
+        open.sent(&kept, (exchange.host.as_str(), exchange.port));
+    }
     let mut sink = ProxySink::new(shared, stream, &req, &exchange.url, upload.as_deref_mut());
     let up = exchange.send(&route, context, &request, &mut sink);
     let streamed = sink.finish();
@@ -167,6 +172,8 @@ pub(super) struct Exchange<'a> {
     /// The request as it came, for history's original.
     arrived: &'a [u8],
     ann: Annotations,
+    /// It in Proxy history until it has its row.
+    pub(super) open: Option<OpenRow>,
 }
 
 /// Where a request goes after the proxy handlers.
@@ -266,27 +273,45 @@ impl<'a> Exchange<'a> {
             state: ReqState::default(),
             arrived,
             ann,
+            open: None,
+        }
+    }
+
+    /// `request` in Proxy history from now on.
+    fn opened(&self, request: &[u8]) -> Option<OpenRow> {
+        let to = (self.host.clone(), self.port);
+        OpenRow::new(self.shared, request, &to, self.https, self.listener)
+    }
+
+    /// Have the row written, in the place of the open one.
+    fn finish(&self, write: impl FnOnce() -> u64) -> u64 {
+        match &self.open {
+            Some(open) => open.finish(self.shared, write),
+            None => write(),
         }
     }
 
     /// Write the row, with `request` as it went out. Its id.
     pub(super) fn keep(&self, request: &[u8], ended: Ended) -> u64 {
-        record(
-            self.shared,
-            request,
-            ended.response,
-            ended.note,
-            self.default_port,
-            self.https,
-            self.listener,
-            self.state.edited,
-            &self.ann,
-            Originals {
-                req: self.original(request),
-                resp: ended.original,
-                timing: ended.timing,
-            },
-        )
+        let write = || {
+            record(
+                self.shared,
+                request,
+                ended.response,
+                ended.note,
+                self.default_port,
+                self.https,
+                self.listener,
+                self.state.edited,
+                &self.ann,
+                Originals {
+                    req: self.original(request),
+                    resp: ended.original,
+                    timing: ended.timing,
+                },
+            )
+        };
+        self.finish(write)
     }
 
     /// [`Exchange::keep`] for a response that is stored as it is: one that
@@ -300,23 +325,26 @@ impl<'a> Exchange<'a> {
         scan: bool,
         timing: Option<Timing>,
     ) -> u64 {
-        record_entry(
-            self.shared,
-            request,
-            Some(response),
-            note,
-            self.default_port,
-            self.https,
-            self.listener,
-            self.state.edited,
-            &self.ann,
-            scan,
-            Originals {
-                req: self.original(request),
-                resp: None,
-                timing,
-            },
-        )
+        let write = || {
+            record_entry(
+                self.shared,
+                request,
+                Some(response),
+                note,
+                self.default_port,
+                self.https,
+                self.listener,
+                self.state.edited,
+                &self.ann,
+                scan,
+                Originals {
+                    req: self.original(request),
+                    resp: None,
+                    timing,
+                },
+            )
+        };
+        self.finish(write)
     }
 
     /// The request's own steps: cookie jar and session rules, match and
@@ -600,6 +628,9 @@ impl<'a> Exchange<'a> {
     /// first, history and the event log last.
     fn give<S: ProxyIo>(&mut self, stream: &mut S, response: Vec<u8>, sent: &Sent<'_>) -> bool {
         let shared = self.shared;
+        if let Some(open) = &self.open {
+            open.answered();
+        }
         let mut answer = self.edit(response, sent);
         // What was decided about the request is not about its response.
         self.ann.intercept = None;

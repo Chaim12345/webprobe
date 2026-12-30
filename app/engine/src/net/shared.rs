@@ -214,6 +214,11 @@ impl Shared {
         self.tool_state.get_or_insert()
     }
 
+    /// The proxy's requests that are not over yet (#2398).
+    pub fn open_rows(&self) -> OpenRowsSlot {
+        self.tool_state.get_or_insert()
+    }
+
     /// Passive-scan state across responses (password fields and values per
     /// host); project-scoped, cleared on project load.
     pub fn passive(&self) -> PassiveSlot {
@@ -340,6 +345,23 @@ impl Shared {
             *last = Some(now);
         }
         f();
+    }
+
+    /// Wake a front end that shows traffic, unless it was woken just now, and
+    /// leave the next [`Shared::wake`] as it was: a request that is over at
+    /// once is still shown at once.
+    pub(super) fn wake_beside(&self) {
+        if self.wakeup.traffic_unseen.load(Ordering::Relaxed) {
+            return;
+        }
+        let woken = *self.wakeup.last_ms.lock();
+        if woken.is_some_and(|at| wake_clock_ms().saturating_sub(at) < WAKE_COALESCE_MS) {
+            return;
+        }
+        let waker = self.wakeup.waker.lock().clone();
+        if let Some(waker) = waker {
+            waker();
+        }
     }
 
     pub fn count_waiting(&self) -> usize {

@@ -182,6 +182,7 @@ fn save_current(app: &mut App) -> Result<(), String> {
     if app.proj.team.is_some() {
         return Ok(());
     }
+    webprobe_core::net::close_open_rows(&app.shared);
     crate::project_io::save_project(app, true)
         .map_err(|e| format!("the current project could not be saved ({e})"))
 }

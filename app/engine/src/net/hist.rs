@@ -211,6 +211,23 @@ pub fn record_entry(
     )
 }
 
+/// Proxy > Miscellaneous: no logging at all, or none out of scope (Burp's
+/// `disable_logging_to_history_and_site_map` and
+/// `disable_out_of_scope_logging_to_history_and_site_map`).
+pub(super) fn not_logged(shared: &Shared, to: (&str, u16, bool), path: &str) -> bool {
+    let misc = super::incoming_request_edits(shared);
+    misc.disable_logging
+        || (misc.disable_out_of_scope_logging && {
+            let origin = history_host(&HistEntry {
+                host: to.0.to_string(),
+                port: to.1,
+                https: to.2,
+                ..Default::default()
+            });
+            !shared.scope.lock().in_scope(&(origin + path))
+        })
+}
+
 /// Like [`record_entry`] but stores the request bytes exactly as captured
 /// (no chunked reassembly, no Content-Length rewrite). Used for requests
 /// rejected as ambiguous, whose original framing is the evidence.
@@ -240,26 +257,10 @@ pub fn record_entry_verbatim(
             jar.update_from_response(&host, &path_of(&parts), r, util::now_secs());
         }
     }
-    // Proxy > Miscellaneous: no logging at all, or none out of scope
-    // (Burp's `disable_logging_to_history_and_site_map` and
-    // `disable_out_of_scope_logging_to_history_and_site_map`). Only proxied
-    // traffic comes through here with `scan` set; nothing is stored, shown
-    // or audited for it, and there is no row id.
-    if scan {
-        let misc = super::incoming_request_edits(shared);
-        if misc.disable_logging
-            || (misc.disable_out_of_scope_logging && {
-                let origin = history_host(&HistEntry {
-                    host: host.clone(),
-                    port,
-                    https,
-                    ..Default::default()
-                });
-                !shared.scope.lock().in_scope(&(origin + &path_of(&parts)))
-            })
-        {
-            return 0;
-        }
+    // Only proxied traffic comes through here with `scan` set; nothing is
+    // stored, shown or audited for it, and there is no row id.
+    if scan && not_logged(shared, (host.as_str(), port, https), &path_of(&parts)) {
+        return 0;
     }
     let id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
     let status = resp

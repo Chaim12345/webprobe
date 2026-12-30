@@ -1,4 +1,5 @@
 //! However a proxied request ends, Proxy history has a row that says how.
+use super::open_rows::OpenStage;
 use super::*;
 use crate::signing::{OAuth1, Signing};
 
@@ -360,4 +361,131 @@ fn a_head_request_gets_no_body_from_the_proxy_itself() {
         assert!(head.starts_with("HTTP/1.1 200"), "{what}: {head}");
         assert_eq!(body, "", "{what}");
     }
+}
+
+/// The next held message.
+fn held(shared: &Shared) -> InterceptItem {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(item) = shared.intercept.queue.lock().pop() {
+            return item;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "nothing held");
+        std::thread::yield_now();
+    }
+}
+
+/// The only open request: its id, path, how far it is.
+fn only_open(shared: &Shared) -> (u64, String, OpenStage) {
+    let open = shared.open_rows().shown(Duration::ZERO);
+    assert_eq!(open.len(), 1);
+    (open[0].entry.id, open[0].entry.path.clone(), open[0].stage)
+}
+
+#[test]
+fn a_request_is_listed_as_open_until_it_has_its_row() {
+    let (server, host) = listener();
+    let shared = holding_both();
+    let (client, worker) = ask(&shared, &listener().0, "GET", &host);
+    let request = held(&shared);
+    let (id, path, stage) = only_open(&shared);
+    assert_eq!((path.as_str(), stage), ("/a", OpenStage::Taken));
+    assert!(is_open_row(id));
+    assert!(shared.open_rows().shown(Duration::from_secs(60)).is_empty());
+    // The user changes it, and the server takes its time.
+    let edited = String::from_utf8(request.bytes).unwrap();
+    let edited = edited.replace("/a HTTP", "/edited HTTP").into_bytes();
+    request.tx.send(Some(edited)).unwrap();
+    let (mut connection, _) = server.accept().unwrap();
+    let mut byte = [0u8; 1];
+    connection.read_exact(&mut byte).unwrap();
+    let sent = only_open(&shared);
+    assert_eq!(sent, (id, "/edited".to_string(), OpenStage::Sent));
+    assert!(shared.open_rows().version(id) > 0);
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") && connection.read(&mut byte).unwrap_or(0) == 1 {
+        head.push(byte[0]);
+    }
+    connection
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nserved")
+        .unwrap();
+    let response = held(&shared);
+    assert_eq!(only_open(&shared).2, OpenStage::Answered);
+    assert!(shared.history.is_empty());
+    response.tx.send(Some(response.bytes)).unwrap();
+    let got = answer_to(&shared, client, worker, |_| true);
+    assert!(got.ends_with("served"), "{got}");
+    assert!(shared.open_rows().shown(Duration::ZERO).is_empty());
+    let row = shared.history.last().unwrap();
+    assert_eq!((shared.history.len(), row.path.as_str()), (1, "/edited"));
+    assert_eq!(shared.open_rows().became(id), Some(row.id));
+}
+
+#[test]
+fn a_request_dropped_in_interception_is_no_longer_open() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let (client, worker) = ask(&shared, &listener().0, "GET", "own.invalid");
+    let request = held(&shared);
+    let (id, ..) = only_open(&shared);
+    request.tx.send(None).unwrap();
+    answer_to(&shared, client, worker, |_| true);
+    assert!(shared.open_rows().shown(Duration::ZERO).is_empty());
+    let row = shared.history.last().unwrap().id;
+    assert_eq!(shared.open_rows().became(id), Some(row));
+}
+
+/// A project that closes keeps the request; what comes later completes that
+/// row, or goes nowhere when another project is open.
+#[test]
+fn a_request_that_is_open_when_the_project_closes_has_one_row() {
+    for replaced in [false, true] {
+        let (host, count) = server();
+        let shared = Shared::in_memory();
+        shared.intercept.on.store(true, Ordering::SeqCst);
+        let (client, worker) = ask(&shared, &listener().0, "GET", &host);
+        let request = held(&shared);
+        close_open_rows(&shared);
+        let (note, response) = only_row(&shared);
+        assert_eq!(note, "Not sent when the project was closed");
+        assert_eq!(response, None);
+        assert!(shared.open_rows().shown(Duration::ZERO).is_empty());
+        if replaced {
+            shared.history.clear();
+        }
+        request.tx.send(Some(request.bytes)).unwrap();
+        let got = answer_to(&shared, client, worker, |_| true);
+        assert!(got.ends_with("served"), "{got}");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        if replaced {
+            assert!(shared.history.is_empty());
+        } else {
+            let (note, response) = only_row(&shared);
+            assert_eq!(note, "");
+            assert!(response.unwrap().ends_with("served"));
+        }
+    }
+}
+
+#[test]
+fn what_gets_no_row_of_its_own_is_not_listed_as_open() {
+    let to = ("h.test".to_string(), 80);
+    let opens = |shared: &Shared, request: &[u8]| {
+        super::open_rows::OpenRow::new(shared, request, &to, false, 8080).is_some()
+    };
+    let plain = b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n";
+    let shared = Shared::in_memory();
+    assert!(opens(&shared, plain));
+    assert!(!opens(
+        &shared,
+        b"GET / HTTP/1.1\r\nHost: h.test\r\nUpgrade: WebSocket\r\n\r\n"
+    ));
+    set_incoming_request_edits(
+        &shared,
+        IncomingRequestEdits {
+            disable_logging: true,
+            ..Default::default()
+        },
+    );
+    assert!(!opens(&shared, plain));
 }
