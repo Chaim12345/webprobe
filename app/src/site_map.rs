@@ -367,10 +367,7 @@ impl Search {
         Search {
             term,
             negative: s.negative,
-            pass: crate::message_search::Pass {
-                stop: stop.clone(),
-                ..Default::default()
-            },
+            pass: crate::message_search::Pass::until(stop),
         }
     }
 
