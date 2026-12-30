@@ -41,6 +41,8 @@ pub struct ScanOps {
     /// audit's plan leaves nothing to attack (passive, or no point under
     /// its ranges). M4 rows 9-10.
     pub audit_gate: fn(&Shared, u64, &HistEntry) -> bool,
+    /// Forget the items a task crawled; None for every task.
+    pub forget_items: fn(&Shared, Option<u64>),
 }
 
 static SCAN_OPS: OnceLock<ScanOps> = OnceLock::new();
@@ -638,6 +640,9 @@ pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> b
     for id in open {
         cancel(shared, id);
     }
+    if let Some(ops) = scan_ops() {
+        (ops.forget_items)(shared, None);
+    }
     // No early return when nothing holds the scanner yet: a task still
     // starting is covered by the wait on its run.
     let default = shared.scan.default_run();
@@ -661,6 +666,9 @@ pub fn remove(shared: &Shared, id: u64) {
     // #1428: a finished task keeps its run (progress, stored inputs) until
     // it leaves the list.
     if removed {
+        if let Some(ops) = scan_ops() {
+            (ops.forget_items)(shared, Some(id));
+        }
         shared.scan.close_task_run(id);
     }
     shared.wake();

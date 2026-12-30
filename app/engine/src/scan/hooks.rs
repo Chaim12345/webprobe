@@ -107,6 +107,13 @@ pub fn register_task_ops() {
             crate::scan::audit_ranges::before_scan(shared, id, entry)
                 == crate::scan::audit_ranges::Next::Scan
         },
+        forget_items: |shared, task| {
+            let records = crate::scan::audit_record::AuditRecords::of(shared);
+            match task {
+                Some(task) => records.forget_task(task),
+                None => records.clear(),
+            }
+        },
     });
 }
 
