@@ -3744,7 +3744,14 @@ fn upstream_auth_type(login: ProxyLogin) -> &'static str {
     all.find(|(_, own)| *own == login)
         .map_or("basic", |(name, _)| name)
 }
-fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
+/// WebProbe's own key at a server of Burp's list whose login is the one the
+/// proxy asks for: Burp has only "basic" for it, which read back would send the
+/// password before it is asked for (#2412).
+const LOGIN_AS_ASKED: &str = "webprobe_login_as_asked";
+fn upstream_server(
+    rule: &webprobe_upstream::upstream::UpstreamRule,
+    notes: &mut Vec<String>,
+) -> Value {
     let c = &rule.config;
     let direct = c.kind != webprobe_upstream::upstream::UpstreamKind::Http;
     let auth = !direct && !c.username.is_empty();
@@ -3753,7 +3760,7 @@ fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
         ProxyLogin::Ntlm | ProxyLogin::NtlmV1 => webprobe_upstream::ntlm::split_user(&c.username),
         _ => (String::new(), c.username.clone()),
     };
-    json!({
+    let mut server = json!({
         "enabled": rule.enabled,
         "destination_host": rule.destination,
         "description": "",
@@ -3764,7 +3771,15 @@ fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
         "password": if auth { c.password.as_str() } else { "" },
         "domain": if auth { domain.as_str() } else { "" },
         "domain_hostname": ""
-    })
+    });
+    if auth && c.login.is_ask() {
+        server[LOGIN_AS_ASKED] = json!(true);
+        notes.push(format!(
+            "upstream server for {}: Burp has no login \"as the proxy asks\"; with this file it sends the password as basic",
+            rule.destination
+        ));
+    }
+    server
 }
 /// Burp's `user_options.connections` for WebProbe's upstream routing:
 /// per-destination rules become `upstream_proxy.servers` in order (a
@@ -3787,15 +3802,16 @@ pub fn export_connections(
                 r.destination
             ));
         } else {
-            servers.push(upstream_server(r));
+            servers.push(upstream_server(r, notes));
         }
     }
     if global.kind == UpstreamKind::Http {
-        servers.push(upstream_server(&UpstreamRule {
+        let rule = UpstreamRule {
             enabled: true,
             destination: "*".to_string(),
             config: global.clone(),
-        }));
+        };
+        servers.push(upstream_server(&rule, notes));
     }
     let socks = global.kind == UpstreamKind::Socks5;
     let bypass = global.bypass.iter().map(|entry| entry.trim());
@@ -3910,7 +3926,10 @@ pub fn apply_connections(
                     } else {
                         String::new()
                     },
-                    login: known.map_or(ProxyLogin::Ask, |(_, login)| *login),
+                    login: match known {
+                        Some((_, login)) if sv.get(LOGIN_AS_ASKED) != Some(&json!(true)) => *login,
+                        _ => ProxyLogin::Ask,
+                    },
                     ..Default::default()
                 }
             };
@@ -4957,7 +4976,10 @@ mod connections_tests {
             UpstreamRule {
                 enabled: true,
                 destination: "*.internal".into(),
-                config: http("10.0.0.1", "3128", "alice"),
+                config: UpstreamConfig {
+                    login: ProxyLogin::Basic,
+                    ..http("10.0.0.1", "3128", "alice")
+                },
             },
             UpstreamRule {
                 enabled: false,
@@ -5004,6 +5026,32 @@ mod connections_tests {
         apply_connections(&json, &mut r2, &mut g2, &mut notes);
         assert_eq!(r2.len(), 1);
         assert_eq!(g2.kind, UpstreamKind::None);
+    }
+
+    /// #2412: a login that waits for the proxy to ask still does after it was
+    /// written as Burp's options and read back, and who takes the file to Burp
+    /// is told.
+    #[test]
+    fn a_login_as_the_proxy_asks_comes_back_as_one() {
+        for login in ProxyLogin::ALL {
+            let config = UpstreamConfig {
+                login,
+                ..http("proxy", "8888", "alice")
+            };
+            let rule = UpstreamRule {
+                enabled: true,
+                destination: "*.a.test".into(),
+                config: config.clone(),
+            };
+            let mut notes = Vec::new();
+            let json = export_connections(std::slice::from_ref(&rule), &config, &mut notes);
+            // The rule, and the global proxy as a last server.
+            assert_eq!(notes.len(), if login.is_ask() { 2 } else { 0 }, "{notes:?}");
+            let (mut rules, mut global) = (Vec::new(), UpstreamConfig::default());
+            apply_connections(&json, &mut rules, &mut global, &mut Vec::new());
+            let logins: Vec<ProxyLogin> = rules.iter().map(|r| r.config.login).collect();
+            assert_eq!(logins, [login, login]);
+        }
     }
 
     /// #1862: the domain of an NTLM login is kept, and each server its login.
