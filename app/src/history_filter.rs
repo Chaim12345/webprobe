@@ -45,6 +45,9 @@ pub struct HistoryFilter {
     /// by_file_extension.show_only_specific + show_items
     pub show_specific: bool,
     pub show_items: String,
+    /// by_annotation
+    pub only_commented: bool,
+    pub only_highlighted: bool,
     /// by_request_type
     pub hide_without_response: bool,
     pub only_parameterized: bool,
@@ -93,6 +96,8 @@ impl Default for HistoryFilter {
             hide_items: DEFAULT_HIDE_EXT.to_string(),
             show_specific: false,
             show_items: DEFAULT_SHOW_EXT.to_string(),
+            only_commented: false,
+            only_highlighted: false,
             hide_without_response: false,
             only_parameterized: false,
             listener: String::new(),
@@ -257,6 +262,12 @@ impl HistoryFilter {
         if self.only_parameterized {
             parts.push("showing only parameterized requests".to_string());
         }
+        if self.only_commented {
+            parts.push("showing only commented items".to_string());
+        }
+        if self.only_highlighted {
+            parts.push("showing only highlighted items".to_string());
+        }
         if !self.listener.trim().is_empty() {
             parts.push(format!(
                 "showing only listener port {}",
@@ -345,6 +356,12 @@ impl HistoryFilter {
         if self.only_parameterized && !entry.params() {
             return false;
         }
+        if self.only_highlighted && entry.highlight().is_none() {
+            return false;
+        }
+        if self.only_commented && entry.note().is_none_or(|n| n.trim().is_empty()) {
+            return false;
+        }
         let listener = self.listener.trim();
         if !listener.is_empty() && entry.listener_port().to_string() != listener {
             return false;
@@ -363,7 +380,7 @@ impl HistoryFilter {
     /// A stable key over every input, for the view cache.
     pub fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}",
             self.text.trim(),
             self.regex,
             self.case_sensitive,
@@ -389,6 +406,7 @@ impl HistoryFilter {
             self.show_items,
             self.hide_without_response,
             self.only_parameterized,
+            [self.only_commented, self.only_highlighted],
             self.show_status,
             self.show_sources,
             self.by_method,
@@ -706,6 +724,10 @@ impl HistoryFilter {
                     &mut self.only_parameterized,
                     "Show only parameterized requests",
                 );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Filter by annotation").strong());
+                ui.checkbox(&mut self.only_commented, "Show only commented items");
+                ui.checkbox(&mut self.only_highlighted, "Show only highlighted items");
                 ui.add_space(8.0);
                 ui.label(RichText::new("Filter by status code").strong());
                 for (i, l) in [
@@ -1326,6 +1348,28 @@ mod tests {
     }
 
     #[test]
+    fn only_annotated_items_can_be_shown() {
+        let sh = shared();
+        let mut noted = entry("GET", "a", "/", "200", Some("text/html"));
+        noted.note = Some("look here".into());
+        let mut marked = entry("GET", "a", "/", "200", Some("text/html"));
+        marked.highlight = Some(1);
+        let filter = |only_commented, only_highlighted| HistoryFilter {
+            only_commented,
+            only_highlighted,
+            ..Default::default()
+        };
+        let f = filter(true, false);
+        assert!(f.matches(&noted, &sh) && !f.matches(&marked, &sh));
+        assert_ne!(f.key(), filter(false, true).key());
+        let f = filter(false, true);
+        assert!(!f.matches(&noted, &sh) && f.matches(&marked, &sh));
+        assert!(!filter(true, true).matches(&noted, &sh));
+        noted.note = Some(" ".into());
+        assert!(!filter(true, false).matches(&noted, &sh));
+    }
+
+    #[test]
     fn only_the_listed_extensions_can_be_shown() {
         let sh = shared();
         let row = |path: &str, extension: &str| {
@@ -1844,6 +1888,8 @@ mod tests {
             hide_items: "tmp".into(),
             show_specific: true,
             show_items: "php".into(),
+            only_commented: true,
+            only_highlighted: true,
             hide_without_response: true,
             only_parameterized: true,
             listener: "8081".into(),
@@ -1934,8 +1980,8 @@ impl HistoryFilter {
         };
         json!({
             "by_annotation": {
-                "show_only_commented_items": false,
-                "show_only_highlighted_items": false
+                "show_only_commented_items": self.only_commented,
+                "show_only_highlighted_items": self.only_highlighted
             },
             "by_file_extension": {
                 "hide_items": list(&self.hide_items),
@@ -2035,6 +2081,14 @@ impl HistoryFilter {
             &mut self.only_parameterized,
             "/by_request_type/show_only_parameterized_requests",
         );
+        set(
+            &mut self.only_commented,
+            "/by_annotation/show_only_commented_items",
+        );
+        set(
+            &mut self.only_highlighted,
+            "/by_annotation/show_only_highlighted_items",
+        );
         set(&mut self.regex, "/by_search/regex");
         set(&mut self.case_sensitive, "/by_search/case_sensitive");
         set(&mut self.negative, "/by_search/negative_search");
@@ -2043,18 +2097,6 @@ impl HistoryFilter {
             .and_then(serde_json::Value::as_str)
         {
             self.text = t.to_string();
-        }
-        let unsupported = [
-            "/by_annotation/show_only_commented_items",
-            "/by_annotation/show_only_highlighted_items",
-        ];
-        for path in unsupported {
-            if flag(path) == Some(true) {
-                notes.push(format!(
-                    "proxy.http_history_display_filter{} is not supported; ignored",
-                    path.replace('/', ".")
-                ));
-            }
         }
         note_extensions("proxy.http_history_display_filter", v, notes);
         if let Some(port) = v
@@ -2067,7 +2109,7 @@ impl HistoryFilter {
             .and_then(serde_json::Value::as_str)
             .is_some_and(|m| m != "SETTINGS")
         {
-            notes.push("proxy.http_history_display_filter.filter_mode other than SETTINGS is not supported; the settings filter is used".to_string());
+            notes.push("proxy.http_history_display_filter.filter_mode: a script is not run from an options file; add it to the Bambda library. The settings filter is used".to_string());
         }
     }
 }
@@ -2150,6 +2192,14 @@ mod burp_options_tests {
         assert_eq!(out["by_file_extension"]["show_items"][1], "json");
         assert_eq!(out["by_file_extension"]["show_only_specific"], true);
         assert!(f.show_status[0], "absent keys keep their value");
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(f.only_commented && !f.only_highlighted);
+        assert_eq!(out["by_annotation"]["show_only_commented_items"], true);
+        assert!(notes.is_empty(), "{notes:?}");
+        let script = serde_json::json!({"filter_mode": "BAMBDA"});
+        f.apply_burp_options(&script, &mut notes);
+        assert!(
+            notes.len() == 1 && notes[0].contains("not run"),
+            "{notes:?}"
+        );
     }
 }
