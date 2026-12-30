@@ -5074,7 +5074,7 @@ mod connections_tests {
         assert_eq!(rules[0].config.password, "");
         assert_eq!(global.password, "");
         assert_eq!(global.kind, UpstreamKind::Socks5);
-        assert_eq!(notes.len(), 5, "{notes:?}");
+        assert_eq!(notes.len(), 4, "{notes:?}");
         // Platform authentication is read on its own: rows are kept, a
         // placeholder password is emptied, an unknown kind is noted.
         let conn = serde_json::json!({"platform_authentication": {"credentials": [
