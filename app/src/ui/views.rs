@@ -943,28 +943,57 @@ pub(crate) fn logger_rows_command(app: &mut App, entries: Vec<net::HistEntry>, c
     }
 }
 
-/// The Logger's own columns; the user's regex columns and the Bambda column
-/// come after them.
-const LOGGER_COLUMNS: usize = 14;
+/// The Logger's own columns, in Burp's order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoggerColumn {
+    Id,
+    Time,
+    Tool,
+    Method,
+    Protocol,
+    Host,
+    Port,
+    Url,
+    Path,
+    Query,
+    Params,
+    Status,
+    Length,
+    Mime,
+    Extension,
+    Start,
+    End,
+    Notes,
+}
+
+/// Each with its name, its width, and whether it shows at first. The user's
+/// regex columns and the Bambda column come after them.
+const LOGGER: [(LoggerColumn, &str, f32, bool); 18] = [
+    (LoggerColumn::Id, "#", 50.0, true),
+    (LoggerColumn::Time, "Time", 150.0, true),
+    (LoggerColumn::Tool, "Tool", 70.0, true),
+    (LoggerColumn::Method, "Method", 60.0, true),
+    (LoggerColumn::Protocol, "Protocol", 60.0, false),
+    (LoggerColumn::Host, "Host", 170.0, true),
+    (LoggerColumn::Port, "Port", 50.0, false),
+    (LoggerColumn::Url, "URL", 260.0, false),
+    (LoggerColumn::Path, "Path", 200.0, true),
+    (LoggerColumn::Query, "Query", 120.0, true),
+    (LoggerColumn::Params, "Param count", 80.0, true),
+    (LoggerColumn::Status, "Status code", 80.0, true),
+    (LoggerColumn::Length, "Length", 70.0, true),
+    (LoggerColumn::Mime, "MIME type", 90.0, true),
+    (LoggerColumn::Extension, "Extension", 66.0, false),
+    (LoggerColumn::Start, "Start response timer", 130.0, true),
+    (LoggerColumn::End, "End response timer", 130.0, false),
+    // Last: `logger_view` writes a team's note into the last of these.
+    (LoggerColumn::Notes, "Notes", 160.0, true),
+];
+
+const LOGGER_COLUMNS: usize = LOGGER.len();
 
 fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
-    [
-        table::Column::new("#", 50.0),
-        table::Column::new("Time", 150.0),
-        table::Column::new("Tool", 70.0),
-        table::Column::new("Method", 60.0),
-        table::Column::new("Host", 170.0),
-        table::Column::new("Path", 200.0),
-        table::Column::new("Query", 120.0),
-        table::Column::new("Param count", 80.0),
-        table::Column::new("Status code", 80.0),
-        table::Column::new("Length", 70.0),
-        table::Column::new("MIME type", 90.0),
-        table::Column::new("Start response timer", 130.0),
-        table::Column::new("End response timer", 130.0),
-        // Last: `logger_view` writes a team's note into the last of these.
-        table::Column::new("Notes", 160.0),
-    ]
+    LOGGER.map(|(_, label, width, _)| table::Column::new(label, width))
 }
 
 /// Milliseconds from the request to the first byte of its response.
@@ -977,24 +1006,44 @@ fn logger_end_ms(e: &crate::logger::LogEntry) -> Option<u64> {
     e.timing?.end_ms()
 }
 
-/// What the Logger shows of `e` in column `col` of [`logger_columns`].
+/// What the Logger shows of `e` in column `col` of [`LOGGER`].
 fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
     let (path, query) = (e.path.split_once('?')).unwrap_or((&e.path, ""));
-    match col {
-        0 => e.id.to_string(),
-        1 => crate::timefmt::display_time(e.ts),
-        2 => e.tool.clone(),
-        3 => e.method.clone(),
-        4 => e.host.clone(),
-        5 => path.to_string(),
-        6 => query.to_string(),
-        7 => e.param_count.map_or_else(String::new, |n| n.to_string()),
-        8 => e.status.clone(),
-        9 => e.resp_len.to_string(),
-        10 => logger_mime_label(&e.mime),
-        11 => logger_start_ms(e).map_or_else(String::new, |ms| ms.to_string()),
-        12 => logger_end_ms(e).map_or_else(String::new, |ms| ms.to_string()),
-        _ => e.note.clone(),
+    match LOGGER[col].0 {
+        LoggerColumn::Id => e.id.to_string(),
+        LoggerColumn::Time => crate::timefmt::display_time(e.ts),
+        LoggerColumn::Tool => e.tool.clone(),
+        LoggerColumn::Method => e.method.clone(),
+        LoggerColumn::Protocol => if e.https { "https" } else { "http" }.to_string(),
+        LoggerColumn::Host => e.host.clone(),
+        LoggerColumn::Port => e.port.to_string(),
+        LoggerColumn::Url => crate::render_tab::url_of(e.https, &e.host, e.port, &e.path),
+        LoggerColumn::Path => path.to_string(),
+        LoggerColumn::Query => query.to_string(),
+        LoggerColumn::Params => e.param_count.map_or_else(String::new, |n| n.to_string()),
+        LoggerColumn::Status => e.status.clone(),
+        LoggerColumn::Length => e.resp_len.to_string(),
+        LoggerColumn::Mime => logger_mime_label(&e.mime),
+        LoggerColumn::Extension => webprobe_core::intercept_rules::extension_of(&e.path),
+        LoggerColumn::Start => logger_start_ms(e).map_or_else(String::new, |ms| ms.to_string()),
+        LoggerColumn::End => logger_end_ms(e).map_or_else(String::new, |ms| ms.to_string()),
+        LoggerColumn::Notes => e.note.clone(),
+    }
+}
+
+/// The text a row is sorted by in one of the Logger's own columns: numbers by
+/// their value, and rows without a number before those with one.
+fn logger_sort_text(e: &crate::logger::LogEntry, col: usize) -> String {
+    let number = |n: Option<u64>| n.map_or_else(String::new, |n| format!("{n:020}"));
+    match LOGGER[col].0 {
+        LoggerColumn::Id => number(Some(e.id)),
+        LoggerColumn::Time => number(Some(e.ts)),
+        LoggerColumn::Port => number(Some(e.port.into())),
+        LoggerColumn::Length => number(Some(e.resp_len as u64)),
+        LoggerColumn::Params => number(e.param_count.map(u64::from)),
+        LoggerColumn::Start => number(logger_start_ms(e)),
+        LoggerColumn::End => number(logger_end_ms(e)),
+        _ => logger_cell(e, col),
     }
 }
 
@@ -1075,19 +1124,14 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
     new.retain(|e| log.rules_ui.keeps(&app.shared, e));
     let ready = log.rules_ui.take_ready(oldest);
     let rules_ui = &log.rules_ui;
-    let text = |e: &crate::logger::LogEntry, col: usize| match col {
-        0 => format!("{:020}", e.id),
-        1 => format!("{:020}", e.ts),
-        9 => format!("{:020}", e.resp_len),
-        // Rows without a number come before those with one.
-        7 => (e.param_count).map_or_else(String::new, |n| format!("{n:020}")),
-        11 => (logger_start_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
-        12 => (logger_end_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
-        _ if col < LOGGER_COLUMNS => logger_cell(e, col),
+    let text = |e: &crate::logger::LogEntry, col: usize| {
+        if col < LOGGER_COLUMNS {
+            return logger_sort_text(e, col);
+        }
         // A regex column; past them is the Bambda column.
-        _ => (rules_ui.verdict(e.id))
+        (rules_ui.verdict(e.id))
             .and_then(|v| v.cells.get(col - LOGGER_COLUMNS).cloned())
-            .unwrap_or_else(|| e.note.clone()),
+            .unwrap_or_else(|| e.note.clone())
     };
     if current {
         let mut old = std::mem::take(log.rows_cache.rows_mut());
@@ -1560,8 +1604,8 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 let mut clicked = None;
                 let mut st = app.log.table.clone();
                 if st.hidden.is_empty() {
-                    // `true` is shown: "End response timer" is off at first.
-                    st.hidden = (0..LOGGER_COLUMNS).map(|col| col != 12).collect();
+                    // `true` is shown.
+                    st.hidden = LOGGER.map(|(.., shown)| shown).to_vec();
                 }
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
@@ -3091,8 +3135,15 @@ mod logger_column_tests {
         assert_eq!(cell(&e, "Start response timer"), "41");
         assert_eq!(cell(&e, "End response timer"), "55");
         assert_eq!(cell(&e, "Notes"), "mine");
+        (e.host, e.port, e.https) = ("a.test".into(), 8443, true);
+        e.path = "/js/app.min.js?v=1".into();
+        assert_eq!(cell(&e, "Protocol"), "https");
+        assert_eq!(cell(&e, "Port"), "8443");
+        assert_eq!(cell(&e, "URL"), "https://a.test:8443/js/app.min.js?v=1");
+        assert_eq!(cell(&e, "Extension"), "js");
         (e.path, e.param_count, e.timing) = ("/a".into(), None, None);
         for blank in [
+            "Extension",
             "Query",
             "Param count",
             "Start response timer",
@@ -3100,6 +3151,29 @@ mod logger_column_tests {
         ] {
             assert_eq!(cell(&e, blank), "", "{blank}");
         }
+    }
+}
+
+#[cfg(test)]
+mod logger_sort_tests {
+    use super::{LOGGER, LoggerColumn, logger_sort_text};
+    use crate::logger::LogEntry;
+
+    #[test]
+    fn numbers_are_sorted_by_their_value() {
+        let of = |port: u16, params: Option<u32>| LogEntry {
+            port,
+            param_count: params,
+            ..Default::default()
+        };
+        let sorted_by = |column: LoggerColumn, e: &LogEntry| {
+            let col = LOGGER.iter().position(|(c, ..)| *c == column).unwrap();
+            logger_sort_text(e, col)
+        };
+        let port = |n| sorted_by(LoggerColumn::Port, &of(n, None));
+        assert!(port(80) < port(443) && port(443) < port(8080));
+        let params = |n| sorted_by(LoggerColumn::Params, &of(80, n));
+        assert!(params(None) < params(Some(0)) && params(Some(9)) < params(Some(10)));
     }
 }
 
