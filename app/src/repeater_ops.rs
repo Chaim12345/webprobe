@@ -1157,6 +1157,8 @@ pub struct State {
     /// redirection to another service keeps the tab's HTTP/1 or HTTP/2
     /// choice instead of negotiating with the new server.
     pub enforce_protocol_in_redirections: bool,
+    /// The settings of each tab that has its own, by tab id.
+    pub tab_options: std::collections::HashMap<u64, webprobe_core::burp_config::RepeaterOptions>,
     /// "URL-encode as you type" in the Repeater request editor.
     pub url_encode_live: bool,
     /// Tab being renamed: (tab id, edit buffer).
@@ -1354,6 +1356,7 @@ impl Default for State {
             follow: FollowMode::Never,
             process_cookies: false,
             h2_alpn_override: false,
+            tab_options: Default::default(),
             h2_strip_connection: true,
             normalize_line_endings: true,
             reuse_h1: false,
@@ -1388,18 +1391,12 @@ impl State {
     /// section (#805). The engine models the section; this state stays
     /// the owner, the snapshot is only the wire shape.
     pub fn options_snapshot(&self) -> webprobe_core::burp_config::RepeaterOptions {
-        use webprobe_core::burp_config::{RepeaterFollow, RepeaterOptions};
-        RepeaterOptions {
+        webprobe_core::burp_config::RepeaterOptions {
             allow_http2_alpn_override: self.h2_alpn_override,
             enable_http1_keep_alive: self.reuse_h1,
             enable_http2_connection_reuse: self.reuse_h2,
             enforce_protocol_in_redirections: self.enforce_protocol_in_redirections,
-            follow_redirections: match self.follow {
-                FollowMode::Never => RepeaterFollow::Never,
-                FollowMode::OnSite => RepeaterFollow::OnSite,
-                FollowMode::InScope => RepeaterFollow::InScope,
-                FollowMode::Always => RepeaterFollow::Always,
-            },
+            follow_redirections: self.follow.into(),
             normalize_line_endings: self.normalize_line_endings,
             process_cookies_in_redirections: self.process_cookies,
             strip_connection_header_over_http2: self.h2_strip_connection,
@@ -1410,15 +1407,9 @@ impl State {
 
     /// Apply a project-options `repeater` snapshot (#805).
     pub fn apply_options(&mut self, options: &webprobe_core::burp_config::RepeaterOptions) {
-        use webprobe_core::burp_config::RepeaterFollow;
         self.h2_alpn_override = options.allow_http2_alpn_override;
         self.enforce_protocol_in_redirections = options.enforce_protocol_in_redirections;
-        self.follow = match options.follow_redirections {
-            RepeaterFollow::Never => FollowMode::Never,
-            RepeaterFollow::OnSite => FollowMode::OnSite,
-            RepeaterFollow::InScope => FollowMode::InScope,
-            RepeaterFollow::Always => FollowMode::Always,
-        };
+        self.follow = options.follow_redirections.into();
         self.normalize_line_endings = options.normalize_line_endings;
         self.process_cookies = options.process_cookies_in_redirections;
         self.h2_strip_connection = options.strip_connection_header_over_http2;
@@ -1993,6 +1984,7 @@ pub fn apply_tab_command(
             let start = st.closed.len() - n;
             for (c, id) in st.closed[start..].iter_mut().zip(&gone[gone.len() - n..]) {
                 c.sni = sni.get(id).cloned();
+                c.options = st.tab_options.get(id).copied();
                 c.ws_handshake = ws_of
                     .get(id)
                     .and_then(|s| webprobe_core::ws_repeater::session_by_id(shared, *s))
@@ -2006,6 +1998,7 @@ pub fn apply_tab_command(
             }
             for id in &gone {
                 sni.remove(id);
+                st.tab_options.remove(id);
             }
             let at = sel_id
                 .and_then(|id| reps.iter().position(|t| t.id == id))
@@ -2022,6 +2015,9 @@ pub fn apply_tab_command(
             let id = shared.rep.new_tab_id();
             if let Some(name) = reps.get(idx).and_then(|t| sni.get(&t.id)).cloned() {
                 sni.insert(id, name);
+            }
+            if let Some(own) = (reps.get(idx)).and_then(|t| st.tab_options.get(&t.id).copied()) {
+                st.tab_options.insert(id, own);
             }
             let src_ws = reps.get(idx).and_then(|t| t.ws);
             if let Some(from) = reps.get(idx) {
@@ -2042,6 +2038,9 @@ pub fn apply_tab_command(
             let id = shared.rep.new_tab_id();
             if let Some(name) = st.closed.last().and_then(|c| c.sni.clone()) {
                 sni.insert(id, name);
+            }
+            if let Some(own) = st.closed.last().and_then(|c| c.options) {
+                st.tab_options.insert(id, own);
             }
             let ws = st.closed.last().and_then(|c| {
                 c.ws_handshake
@@ -2448,27 +2447,6 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     }
 }
 
-/// Burp's Repeater settings menu (Zhe0), the items WebProbe implements.
-pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
-    ui.set_min_width(300.0);
-    ui.label(RichText::new("Repeater settings").strong().size(13.0));
-    ui.separator();
-    ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
-    crate::conversion_tags_ui::switch(app, ui, webprobe_core::conversion_tags::TagTool::Repeater);
-    ui.menu_button("Follow redirections", |ui| {
-        for m in FollowMode::ALL {
-            if ui.radio(app.rops.follow == m, m.label()).clicked() {
-                app.rops.follow = m;
-                ui.close();
-            }
-        }
-    });
-    ui.checkbox(
-        &mut app.rops.process_cookies,
-        "Process cookies in redirections",
-    );
-}
-
 /// The selected tab's request, target service and response.
 pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<net::TabResponse>)> {
     let reps = app.shared.repeaters.lock();
@@ -2575,16 +2553,14 @@ fn rewritten(app: &crate::App, tab: u64, before: &str, after: &str) {
 /// "Follow redirection": load the follow-up request into the tab and point
 /// the target at it. The caller sends it.
 pub fn load_redirect(app: &mut crate::App) -> bool {
+    let tab = selected_tab_id(app).unwrap_or_default();
+    let cookies = crate::repeater_tab_options::of_tab(app, tab).process_cookies_in_redirections;
     let Some((req, svc, Some(resp))) = redirect_source(app) else {
         return false;
     };
-    let Some((next, next_req)) = next_redirect_with(
-        &net::redirections(&app.shared),
-        &req,
-        &svc,
-        &resp,
-        app.rops.process_cookies,
-    ) else {
+    let Some((next, next_req)) =
+        next_redirect_with(&net::redirections(&app.shared), &req, &svc, &resp, cookies)
+    else {
         return false;
     };
     let mut reps = app.shared.repeaters.lock();
@@ -2933,7 +2909,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             let req =
                 webprobe_core::conversion_tags::traffic::escaped(&app.shared, tab, req.as_bytes());
             let req = String::from_utf8_lossy(&req);
-            crate::conversion_tags_ui::show_expanded(app, ctx, &req, app.repeater.update_cl);
+            let options = crate::repeater_tab_options::of_tab(app, tab);
+            crate::conversion_tags_ui::show_expanded(app, ctx, &req, options.update_content_length);
         }
         RepAction::EditOwnTags => crate::conversion_tags_ui::edit_own(ctx),
         RepAction::InsertCollaboratorPayload => {
@@ -5588,6 +5565,7 @@ mod tests {
             history: Vec::new(),
             sni: None,
             made_by: None,
+            options: None,
             text_tags: Vec::new(),
             ws: None,
         };

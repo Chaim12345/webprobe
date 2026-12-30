@@ -207,17 +207,31 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         })
         .response
         .on_hover_text("Send mode");
-        egui::menu::MenuButton::new(RichText::new(theme::icon::GEAR).size(15.0))
+        let own_settings = app.rops.tab_options.contains_key(&tab_now);
+        let gear = RichText::new(theme::icon::GEAR).size(15.0);
+        let gear = if own_settings {
+            gear.color(theme::accent_strong())
+        } else {
+            gear
+        };
+        egui::menu::MenuButton::new(gear)
             .config(
                 egui::menu::MenuConfig::new()
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
             )
             .ui(ui, |ui| {
-                // Burp's Repeater settings menu (the options WebProbe implements).
-                crate::repeater_ops::settings_menu(ui, app);
+                crate::repeater_tab_options::menu(ui, app, tab_now);
+                ui.separator();
+                ui.label("For all tabs:");
+                let tool = webprobe_core::conversion_tags::TagTool::Repeater;
+                crate::conversion_tags_ui::switch(app, ui, tool);
             })
             .0
-            .on_hover_text("Repeater settings");
+            .on_hover_text(if own_settings {
+                "Repeater settings for this tab: it has its own"
+            } else {
+                "Repeater settings for this tab"
+            });
         let group_busy = crate::repeater_groups::is_sending(app);
         if ui
             .add_enabled(
@@ -945,14 +959,15 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
         open_target_dialog_at(app, i, true);
         return;
     }
-    if app.repeater.update_cl {
+    let options = crate::repeater_tab_options::of_tab(app, tab_id);
+    if options.update_content_length {
         let mut reps = app.shared.repeaters.lock();
         // The length is that of this tab's own bytes (AR-09).
         app.repeater.sync_body(reps[i].id, &reps[i].request);
         let fixed = update_content_length(&reps[i].request);
         reps[i].request = fixed;
     }
-    if app.rops.normalize_line_endings {
+    if options.normalize_line_endings {
         let mut reps = app.shared.repeaters.lock();
         let fixed = crate::repeater_ops::normalize_http1_line_endings(&reps[i].request);
         if fixed != reps[i].request {
@@ -977,19 +992,17 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     let r#gen = app.shared.rep.begin(tab_id);
     let sh = app.shared.clone();
     // E-02: Repeater settings > Follow redirections / Process cookies.
-    let (follow, cookies) = (app.rops.follow, app.rops.process_cookies);
-    let enforce_protocol = app.rops.enforce_protocol_in_redirections;
-    let update_cl = app.repeater.update_cl;
+    let follow = options.follow_redirections.into();
     // HTTP/1 or HTTP/2 as the request says (Burp's protocol control).
     let mut h2 = crate::repeater_ops::http2_choice(
         &request,
-        app.rops.h2_alpn_override,
-        app.rops.h2_strip_connection,
+        options.allow_http2_alpn_override,
+        options.strip_connection_header_over_http2,
     );
     // Repeater's own connection reuse switches, not the project's.
     h2.reuse = net::ConnReuse {
-        h1: Some(app.rops.reuse_h1),
-        h2: Some(app.rops.reuse_h2),
+        h1: Some(options.enable_http1_keep_alive),
+        h2: Some(options.enable_http2_connection_reuse),
         // The request goes out as it is written in the tab.
         client_header: true,
     };
@@ -1021,9 +1034,9 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             sni,
             Some(tab_id),
             follow,
-            cookies,
-            enforce_protocol,
-            update_cl,
+            options.process_cookies_in_redirections,
+            options.enforce_protocol_in_redirections,
+            options.update_content_length,
             &stale,
             &progress,
         );

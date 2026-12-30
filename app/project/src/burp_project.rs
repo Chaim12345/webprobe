@@ -1782,6 +1782,7 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
             sni: None,
             text_tags,
             made_by: None,
+            options: None,
             ws: None,
         });
     }

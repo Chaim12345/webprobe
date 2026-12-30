@@ -60,6 +60,7 @@ fn saved_tab(tab: &RepTab, responses: bool) -> ProjectRepeater {
             .collect(),
         sni: None,
         made_by: None,
+        options: None,
         text_tags: Vec::new(),
         ws: tab.ws.map(|_| ProjectWsTab {
             host: tab.host.clone(),
@@ -261,6 +262,7 @@ pub(super) fn over(
             free[found] = false;
             places[found] = Some(tabs.len());
             tab.sni.clone_from(&base.repeaters[found].sni);
+            tab.options = base.repeaters[found].options;
         }
         tabs.push(tab);
     }
