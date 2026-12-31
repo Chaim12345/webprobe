@@ -573,7 +573,7 @@ impl<'a> Exchange<'a> {
             sent.timing,
         );
         super::interim::keep(self.shared, id, &sent.interim);
-        (self.shared).log(&format!("Streamed {} -> {status}", self.name()));
+        (self.shared).log_traffic(&format!("Streamed {} -> {status}", self.name()));
         !reusable
     }
 
@@ -742,7 +742,7 @@ impl<'a> Exchange<'a> {
         } else {
             ""
         };
-        shared.log(&format!("Proxied {} -> {status}{via}", self.name()));
+        shared.log_traffic(&format!("Proxied {} -> {status}{via}", self.name()));
         !reusable
     }
 

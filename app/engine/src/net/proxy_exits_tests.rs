@@ -313,7 +313,8 @@ fn a_streamed_response_has_a_row_that_says_so() {
     assert!(got.contains("data: one"), "{got}");
     let (note, _) = only_row(&shared);
     assert!(note.starts_with("Streaming response"), "{note}");
-    assert!(logged(&shared, "Streamed GET"));
+    let events = crate::net::event_log_rows(&shared);
+    assert!(events.iter().any(|e| e.message.starts_with("Streamed GET")));
 }
 
 #[test]
