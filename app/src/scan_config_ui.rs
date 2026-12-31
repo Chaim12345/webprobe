@@ -58,6 +58,15 @@ pub(crate) fn scan_config_editor(
     .on_hover_text("Look for an OpenAPI or Swagger definition on each site, and request and audit the operations of one that is found. PUT, PATCH and DELETE operations are sent only with \"Send PUT, PATCH and DELETE requests\" on; otherwise the task's log names them.");
     ui.checkbox(&mut config.crawl.submit_forms, "Submit forms")
         .on_hover_text("Submit the forms of each page, filled in and as they are, once with each button that does not delete something. Off, the crawl changes less on the site and finds less: pages behind a form are missed. A given login is still used.");
+    ui.horizontal(|ui| {
+        ui.label("User-Agent");
+        ui.add(
+            egui::TextEdit::singleline(&mut config.crawl.user_agent)
+                .hint_text("WebProbe's own")
+                .desired_width(360.0),
+        )
+        .on_hover_text("Sent with the crawl's requests, and with the audit's requests made from them. For a client who wants to tell the test apart in the logs. A session handling rule that sets the header goes first.");
+    });
     ui.checkbox(
         &mut config.crawl.self_register,
         "Sign up for an account when no login is given",

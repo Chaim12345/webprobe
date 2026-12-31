@@ -401,6 +401,7 @@ impl Confine {
         authority: &str,
         req: &[u8],
     ) -> bool {
+        let req = &crate::crawl::with_user_agent(&self.shared, req.to_vec());
         let number = self.remember(https, authority, req);
         let Some(place) = resource_pool::place(&self.shared, &self.ctx) else {
             return false;

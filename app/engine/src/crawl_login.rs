@@ -415,6 +415,7 @@ struct Origin {
 }
 
 fn send(shared: &Shared, o: &Origin, raw: Vec<u8>) -> Option<Vec<u8>> {
+    let raw = crate::crawl::with_user_agent(shared, raw);
     let raw = with_session(shared, raw, &o.host, o.https);
     // The crawl's login is part of the crawl in HTTP history.
     let ctx =

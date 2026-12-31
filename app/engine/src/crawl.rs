@@ -97,12 +97,31 @@ fn fetch(
         "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
     );
     // #1154: the Application login's session, when the scan logged in.
-    let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), host, https);
+    let raw = with_user_agent(shared, raw.into_bytes());
+    let raw = crate::crawl_login::with_session(shared, raw, host, https);
     // The crawl's own requests are listed in HTTP history as the Crawler's.
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
     let e = fetch_raw(shared, &ctx, https, host, port, "GET", path, raw, id);
     keep_cookies(shared, &e);
     e
+}
+
+/// `raw` with the User-Agent the scan configuration sets, if it sets one.
+pub(crate) fn with_user_agent(shared: &Shared, raw: Vec<u8>) -> Vec<u8> {
+    let agent = user_agent(shared);
+    if agent.is_empty() {
+        return raw;
+    }
+    util::replace_or_add_header(&raw, "User-Agent", &agent)
+}
+
+/// The User-Agent the scan configuration sets, fit for a header line; empty
+/// when it sets none.
+fn user_agent(shared: &Shared) -> String {
+    let config = crate::scan_config::run_config(shared);
+    let agent = config.lock().crawl.user_agent.clone();
+    let agent: String = agent.chars().filter(|c| !c.is_control()).collect();
+    agent.trim().to_string()
 }
 
 /// #1154: a logged-in crawl keeps the cookies the site sets.
@@ -190,8 +209,12 @@ fn fetch_as(
     // An absolute-form target ("GET http://host/path") keeps only its path.
     let (method, path) = (method.to_string(), util::target_path(target).into_owned());
     let raw = match session {
-        SessionUse::Within => crate::crawl_login::with_session(shared, raw, &host, https),
-        SessionUse::AsWritten | SessionUse::Apart => raw,
+        SessionUse::Within => {
+            let raw = with_user_agent(shared, raw);
+            crate::crawl_login::with_session(shared, raw, &host, https)
+        }
+        SessionUse::Apart => with_user_agent(shared, raw),
+        SessionUse::AsWritten => raw,
     };
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
     let e = fetch_raw(shared, ctx, https, &host, port, &method, &path, raw, id);
@@ -3775,6 +3798,14 @@ fn crawl_in<P: CrawlPage>(
         cdp.looks_for_still_pages = true;
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
+        // The crawl's proxy sets the header; this is for the pages' scripts.
+        let agent = user_agent(shared);
+        if !agent.is_empty() {
+            let _ = cdp.call(
+                "Network.setUserAgentOverride",
+                serde_json::json!({"userAgent": agent}),
+            );
+        }
         crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });
         let _live = crate::crawl_live::Running(shared);
         // Extended crawl: page timers are fast-forwarded (crawlergo), so a
