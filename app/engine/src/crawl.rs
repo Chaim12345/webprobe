@@ -3856,6 +3856,21 @@ impl Crawl<'_> {
     }
 }
 
+/// Turn on what a page of the scan's browser reports, and tell its scripts the
+/// User-Agent the scan configuration sets. The proxy sets the header itself.
+fn enable_page(shared: &Shared, cdp: &mut Cdp) -> Result<(), CdpError> {
+    cdp.call("Page.enable", serde_json::json!({}))?;
+    cdp.call("Network.enable", serde_json::json!({}))?;
+    let agent = crate::scan_config::crawl_agent(shared);
+    if !agent.is_empty() {
+        let _ = cdp.call(
+            "Emulation.setUserAgentOverride",
+            serde_json::json!({"userAgent": agent}),
+        );
+    }
+    Ok(())
+}
+
 fn crawl_in<P: CrawlPage>(
     crawl: &Crawl<'_>,
     open: impl FnOnce(u16) -> Result<P, StartError>,
@@ -3886,16 +3901,7 @@ fn crawl_in<P: CrawlPage>(
         cdp.ends_with = Some(shared.clone());
         cdp.redirects = obscura.then(|| redirects::Redirects::new(confine.clone()));
         cdp.looks_for_still_pages = true;
-        cdp.call("Page.enable", serde_json::json!({}))?;
-        cdp.call("Network.enable", serde_json::json!({}))?;
-        // The crawl's proxy sets the header; this is for the pages' scripts.
-        let agent = crate::scan_config::crawl_agent(shared);
-        if !agent.is_empty() {
-            let _ = cdp.call(
-                "Emulation.setUserAgentOverride",
-                serde_json::json!({"userAgent": agent}),
-            );
-        }
+        enable_page(shared, cdp)?;
         crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });
         let _live = crate::crawl_live::Running(shared);
         // Extended crawl: page timers are fast-forwarded (crawlergo), so a
@@ -5839,8 +5845,7 @@ fn dom_probe_with_binary(
         document_response: None,
         pages: page_rules(shared, url),
     });
-    cdp.call("Page.enable", serde_json::json!({}))?;
-    cdp.call("Network.enable", serde_json::json!({}))?;
+    enable_page(shared, &mut cdp)?;
     cdp.call(
         "Network.setBypassServiceWorker",
         serde_json::json!({"bypass":true}),

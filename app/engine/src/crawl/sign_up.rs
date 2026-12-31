@@ -418,10 +418,7 @@ pub(crate) fn sign_up(
 fn guarded(shared: &Arc<Shared>, tab: &mut Tab, scope: &Arc<CrawlScope>) -> Result<(), NotMade> {
     let cdp = &mut tab.cdp;
     cdp.ends_with = Some(shared.clone());
-    for domain in ["Page.enable", "Network.enable"] {
-        cdp.call(domain, serde_json::json!({}))
-            .map_err(|_| NotMade::NoForm)?;
-    }
+    super::enable_page(shared, cdp).map_err(|_| NotMade::NoForm)?;
     if scope.holds() {
         cdp.gate = Some(Gate {
             scope: scope.clone(),
