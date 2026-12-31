@@ -924,7 +924,9 @@ fn illegal_unicode_encodings(
     max: usize,
 ) -> Vec<String> {
     // The byte itself, then overlong forms: lead byte, 0x80 fillers and a
-    // last continuation byte carrying the low six bits.
+    // last continuation byte carrying the low six bits. The bits above those
+    // go into the byte before it. Burp drops them, so that its form of a
+    // backslash (%c0%9c, not %c1%9c) decodes to another character.
     const LEADS: [u8; 7] = [0, 0, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC];
     let mut enc: Vec<Vec<u8>> = vec![vec![c]];
     for (n, &lead) in LEADS
@@ -935,6 +937,9 @@ fn illegal_unicode_encodings(
     {
         let mut v = vec![lead];
         v.extend(std::iter::repeat_n(0x80, n - 2));
+        if let Some(before) = v.last_mut() {
+            *before |= c >> 6;
+        }
         v.push(0x80 ^ (c & 63));
         enc.push(v);
     }
@@ -6701,6 +6706,15 @@ mod tests {
         assert_eq!(
             illegal(3, false, false, false, false, false).illegal_encodings(),
             ["%2F", "%C0%AF", "%E0%80%AF"]
+        );
+        // From 0x40 up a character has bits above the low six, and keeps them.
+        let mut backslash = illegal(3, false, false, false, false, true);
+        if let PayloadSource::IllegalUnicode { replace_char, .. } = &mut backslash {
+            *replace_char = "\\".into();
+        }
+        assert_eq!(
+            backslash.illegal_encodings(),
+            ["%5c", "%c1%9c", "%e0%81%9c"]
         );
         // Illegal continuation bytes: 00xxxxxx, 01xxxxxx, 11xxxxxx forms.
         assert_eq!(
