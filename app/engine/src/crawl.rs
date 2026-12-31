@@ -513,6 +513,8 @@ pub struct CrawlMemory {
     expanded: BTreeMap<String, usize>,
     /// Pages a crawl did not fetch because an earlier one covered them.
     pub skipped: usize,
+    /// Hidden links the run asked for.
+    pub(crate) hidden: usize,
     /// What the run's crawl settings leave for the crawls to come, when that
     /// is less than all.
     pub(crate) left: Option<crate::scan_config::CrawlLimits>,
@@ -577,16 +579,17 @@ pub fn crawl_expanding_in(
 pub(crate) fn crawl_linked(
     shared: &Arc<Shared>,
     start_url: &str,
+    way: Way,
     links: &[(String, String)],
     memory: &mut CrawlMemory,
 ) -> (Vec<HistEntry>, BTreeSet<String>) {
-    crawl_from(shared, start_url, Some(links), false, memory)
+    crawl_from(shared, start_url, Some((way, links)), false, memory)
 }
 
 fn crawl_from(
     shared: &Arc<Shared>,
     start_url: &str,
-    links: Option<&[(String, String)]>,
+    links: Option<(Way, &[(String, String)])>,
     extras: bool,
     memory: &mut CrawlMemory,
 ) -> (Vec<HistEntry>, BTreeSet<String>) {
@@ -641,9 +644,9 @@ fn crawl_from(
     };
     match links {
         None => push(start_path, 0, (Way::Start, ""), &mut seen, &mut queue),
-        Some(links) => {
+        Some((way, links)) => {
             for (link, from) in links {
-                push(link.clone(), 1, (Way::Link, from), &mut seen, &mut queue);
+                push(link.clone(), 1, (way, from), &mut seen, &mut queue);
             }
         }
     }
@@ -3317,7 +3320,7 @@ fn document_body<'a>(seen: &'a [SeenRequest], url: &str) -> Option<&'a [u8]> {
         .find_map(|r| r.resp_body.as_deref())
 }
 
-fn fingerprint(body: impl AsRef<[u8]>) -> u64 {
+pub(crate) fn fingerprint(body: impl AsRef<[u8]>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     body.as_ref().hash(&mut hasher);
@@ -4264,6 +4267,7 @@ fn crawl_in<P: CrawlPage>(
                 );
                 if !same_origin(&f.action, &origin)
                     || !scope.follows(&f.action)
+                    || !limits.login_failures && webprobe_crawl::crawl::signs_in(&f)
                     || !form_keys.insert(key)
                 {
                     continue;

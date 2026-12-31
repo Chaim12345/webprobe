@@ -256,7 +256,7 @@ fn may_repeat(scope: &crate::crawl::CrawlScope, step: &HistEntry) -> bool {
     !scope.refuses(&url)
         && !crate::crawl_login::ends_session(&url)
         && !is_costly_address(path)
-        && !crate::crawl_register::says_sign_up(&step.path)
+        && !webprobe_crawl::crawl::says_sign_up(&step.path)
         && !(query.split('&').chain(body.split('&'))).any(|pair| {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let lower = name.to_ascii_lowercase();

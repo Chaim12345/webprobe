@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rand::Rng;
+use webprobe_crawl::crawl::{SIGN_UP_WORDS, says_sign_up};
 use webprobe_crawl::page_forms::{PageForm, page_forms};
 use webprobe_support::diagnostics::Level;
 use webprobe_support::util;
@@ -25,16 +26,6 @@ pub(crate) struct SignUp {
     pub landing: Option<String>,
 }
 
-const SIGN_UP_WORDS: [&str; 8] = [
-    "register",
-    "registration",
-    "signup",
-    "sign-up",
-    "sign_up",
-    "createaccount",
-    "create-account",
-    "/join",
-];
 /// How many pages of a site are looked at for its sign-up form.
 const MAX_PAGES: usize = 8;
 const MAX_REDIRECTS: usize = 3;
@@ -133,12 +124,6 @@ impl Site<'_> {
         }
         None
     }
-}
-
-/// Whether an address says that one signs up there.
-pub(crate) fn says_sign_up(address: &str) -> bool {
-    let address = address.to_ascii_lowercase();
-    SIGN_UP_WORDS.iter().any(|w| address.contains(w))
 }
 
 /// A form that makes an account: it names someone and sets a password, either

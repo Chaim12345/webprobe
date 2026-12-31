@@ -1,6 +1,5 @@
 //! Extended link discovery for the static crawl (crawl setting "Extended
-//! link discovery", WebProbe; off by default since Burp's crawler has no
-//! such step). It adds what Katana, gospider and hakrawler find beyond
+//! link discovery", WebProbe; off by default). It adds what Katana, gospider and hakrawler find beyond
 //! plain href/src/action links:
 //! - `srcset`, `data-src`/`data-href`/`data-url`, `poster` and `<object
 //!   data>` attributes;
@@ -189,6 +188,24 @@ fn json_urls(v: &serde_json::Value, out: &mut Vec<String>) {
         serde_json::Value::Object(m) => m.values().for_each(|x| json_urls(x, out)),
         _ => {}
     }
+}
+
+/// What only a comment of the page, or a script in it or of its own, names.
+pub(crate) fn hidden_targets(resp: &[u8]) -> Vec<String> {
+    let kind = content_type(resp);
+    let page = kind.contains("html");
+    if !page && !kind.contains("javascript") && !kind.contains("ecmascript") {
+        return Vec::new();
+    }
+    let text = body(resp);
+    let mut out = crate::js_recon::endpoints_in(&text);
+    if page {
+        out.extend(comment_urls(&text));
+    }
+    out.retain(|v| !v.contains(['{', '}', '$', '`', '\\']));
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Link values `resp` names beyond the plain crawl's, as written; the

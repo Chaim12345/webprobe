@@ -1613,7 +1613,7 @@ fn crawl_run(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool, craw
             items.extend(definitions.items(shared, url, &items, &audited));
         }
         if !single {
-            expanded.extend(crate::crawl_forms::go_on(
+            expanded.extend(crate::crawl_hidden::go_on(
                 shared,
                 url,
                 &mut items,
@@ -1820,7 +1820,7 @@ fn discovered_content_items(
             let (mut items, pages) = crate::crawl::crawl_expanding_in(shared, &url, false, memory);
             expanded.extend(pages);
             let crawled = items.len();
-            expanded.extend(crate::crawl_forms::go_on(
+            expanded.extend(crate::crawl_hidden::go_on(
                 shared,
                 &url,
                 &mut items,
@@ -2107,7 +2107,7 @@ fn visitor_crawl(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
         }
     }
     let crawled = items.len();
-    crate::crawl_forms::go_on(
+    crate::crawl_hidden::go_on(
         shared,
         url,
         &mut items,
