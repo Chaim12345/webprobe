@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, mpsc};
 use std::time::{Duration, Instant};
 
 use webprobe_support::sync::Mutex;
@@ -173,20 +173,45 @@ pub struct LoadReport {
     pub sent: usize,
 }
 
+/// Why a run is over before its last step.
+enum Over {
+    Stopped,
+    /// The strain tells the rest.
+    Strained,
+}
+
+impl Over {
+    fn text(&self) -> String {
+        match self {
+            Self::Stopped => "stopped".to_string(),
+            Self::Strained => String::new(),
+        }
+    }
+}
+
 /// Stop and progress of one run, held by the run and by who started it.
 #[derive(Default)]
 pub struct Control {
-    stop: AtomicBool,
+    stop: Mutex<bool>,
+    /// Told of a stop, to end a pause.
+    stops: Condvar,
     sent: AtomicUsize,
 }
 
 impl Control {
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
+        *self.stop.lock() = true;
+        self.stops.notify_all();
     }
 
     pub fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        *self.stop.lock()
+    }
+
+    /// Wait for `time`, or until the run is stopped.
+    fn pause(&self, time: Duration) {
+        let stop = self.stop.lock();
+        drop(self.stops.wait_timeout_while(stop, time, |stop| !*stop));
     }
 
     pub fn sent(&self) -> usize {
@@ -325,12 +350,11 @@ impl Run<'_> {
     }
 
     /// Wait in short naps until `left` says that there is nothing to wait for,
-    /// so that a stop or a sign of strain counts at once. An error is why the
-    /// run is over; it is empty when a strain is.
-    fn wait(&self, rate: u32, left: impl Fn() -> Option<Duration>) -> Result<(), String> {
+    /// so that a stop or a sign of strain counts at once.
+    fn wait(&self, rate: u32, left: impl Fn() -> Option<Duration>) -> Result<(), Over> {
         loop {
             if self.control.stopped() {
-                return Err("stopped".to_string());
+                return Err(Over::Stopped);
             }
             if self.stalled() {
                 let secs = self.cfg.answer_limit.as_secs();
@@ -339,10 +363,10 @@ impl Run<'_> {
                 ));
             }
             if self.strained() {
-                return Err(String::new());
+                return Err(Over::Strained);
             }
             match left() {
-                Some(left) => std::thread::sleep(left.min(Duration::from_millis(20))),
+                Some(left) => self.control.pause(left.min(Duration::from_millis(20))),
                 None => return Ok(()),
             }
         }
@@ -466,7 +490,7 @@ fn probe(
             break;
         }
         if n + 1 < RECOVERY {
-            std::thread::sleep(cfg.step.min(Duration::from_secs(2)));
+            control.pause(cfg.step.min(Duration::from_secs(2)));
         }
     }
     report.sent = control.sent();
@@ -501,7 +525,7 @@ fn ramp(run: &Run<'_>, url: &str, cfg: &LoadConfig, gate: Gate<'_>) -> String {
                     (!left.is_zero()).then_some(left)
                 };
                 if let Err(why) = run.wait(rate, left) {
-                    return why;
+                    return why.text();
                 }
                 if started.elapsed() >= cfg.max_time {
                     return format!(
@@ -536,7 +560,7 @@ fn ramp(run: &Run<'_>, url: &str, cfg: &LoadConfig, gate: Gate<'_>) -> String {
             // The rate goes up only when every answer of this step is judged.
             let answers = || (!run.waiting.lock().is_empty()).then_some(Duration::MAX);
             if let Err(why) = run.wait(rate, answers) {
-                return why;
+                return why.text();
             }
             run.judge(step);
             if run.strained() {

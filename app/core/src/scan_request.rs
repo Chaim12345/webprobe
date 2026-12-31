@@ -320,9 +320,9 @@ mod tests {
     /// Refused as a password, and not repeated in the answer.
     const NOT_A_TEXT: u32 = 77_123;
 
-    fn read_json(body: Value) -> Result<ScanRequest, String> {
+    fn read_json(body: Value) -> Result<ScanRequest, Refusal> {
         let shared = net::Shared::in_memory();
-        read(&shared, body.to_string().as_bytes()).map_err(|e| e.to_string())
+        read(&shared, body.to_string().as_bytes())
     }
 
     fn urls_of(request: &ScanRequest) -> Vec<String> {
@@ -380,7 +380,7 @@ mod tests {
         let with = |field: &str, value: Value| {
             let mut body = json!({"urls": ["http://a.test/app/"]});
             body[field] = value;
-            read_json(body).err().expect("refused")
+            read_json(body).err().expect("refused").to_string()
         };
         let cases = [
             (

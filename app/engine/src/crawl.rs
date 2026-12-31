@@ -108,20 +108,23 @@ fn fetch(
 
 /// `raw` with the User-Agent the scan configuration sets, if it sets one.
 pub(crate) fn with_user_agent(shared: &Shared, raw: Vec<u8>) -> Vec<u8> {
-    let agent = user_agent(shared);
+    let agent = crate::scan_config::crawl_agent(shared);
     if agent.is_empty() {
         return raw;
     }
     util::replace_or_add_header(&raw, "User-Agent", &agent)
 }
 
-/// The User-Agent the scan configuration sets, fit for a header line; empty
-/// when it sets none.
-fn user_agent(shared: &Shared) -> String {
+/// What the scan configuration lets the pages of the crawl of `start_url` do.
+pub(crate) fn page_rules(shared: &Arc<Shared>, start_url: &str) -> crate::crawl_confine::PageRules {
+    let scope = CrawlScope::of(shared, start_url);
     let config = crate::scan_config::run_config(shared);
-    let agent = config.lock().crawl.user_agent.clone();
-    let agent: String = agent.chars().filter(|c| !c.is_control()).collect();
-    agent.trim().to_string()
+    let other_hosts = config.lock().crawl.other_hosts;
+    crate::crawl_confine::PageRules {
+        agent: crate::scan_config::crawl_agent(shared),
+        other_hosts,
+        refuses: Some(Box::new(move |url| scope.refuses(url))),
+    }
 }
 
 /// #1154: a logged-in crawl keeps the cookies the site sets.
@@ -2120,6 +2123,8 @@ pub const DOM_MAX_REQUEST_HEADERS: usize = 128;
 /// Response body bytes one DOM probe delivers to Chromium. Larger bodies
 /// are truncated: the page still runs, the CDP exchange stays bounded.
 pub const DOM_MAX_FULFILL_BODY: usize = 4 * 1024 * 1024;
+/// Bytes of other hosts' scripts one scan keeps for its DOM probes.
+const DOM_MAX_KEPT_SCRIPTS: usize = 32 * 1024 * 1024;
 /// Total response header bytes one DOM probe delivers to Chromium.
 pub const DOM_MAX_FULFILL_HEADERS: usize = 32 * 1024;
 
@@ -2185,9 +2190,64 @@ struct DomRoute {
     sent: usize,
     document_url: String,
     document_response: Option<Vec<u8>>,
+    /// What the page may load from other hosts.
+    pages: crate::crawl_confine::PageRules,
 }
 
 impl DomRoute {
+    /// The answer to a request for a script of another host, if the page may
+    /// have it. It is asked for once in a scan, without the session, and by no
+    /// tool, so no session handling rule adds to it.
+    fn script_of_another_host(&mut self, event: &serde_json::Value) -> Option<Vec<u8>> {
+        let url = event["request"]["url"].as_str()?;
+        let url = url.split('#').next().unwrap_or(url);
+        if event["resourceType"] != "Script"
+            || event["request"]["method"] != "GET"
+            || !self.pages.may_load(&self.shared, "GET", url)
+        {
+            return None;
+        }
+        let state = self.shared.scan_dedup();
+        if let Some(kept) = state.other_host_scripts.lock().get(url) {
+            return kept.clone();
+        }
+        let (scheme, rest) = url.split_once("://")?;
+        let https = scheme == "https";
+        if !https && scheme != "http" {
+            return None;
+        }
+        let (authority, path) = match rest.find(['/', '?']) {
+            Some(at) if rest[at..].starts_with('/') => (&rest[..at], rest[at..].to_string()),
+            Some(at) => (&rest[..at], format!("/{}", &rest[at..])),
+            None => (rest, "/".to_string()),
+        };
+        let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
+        let template = util::parse_http(self.template.as_bytes()).headers;
+        let agent = util::get_header(&template, "User-Agent");
+        let raw = format!(
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: {}\r\nAccept: */*\r\nOrigin: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            agent.as_deref().unwrap_or("Mozilla/5.0"),
+            self.origin,
+        );
+        let ctx = net::SendContext::capture().for_browser(std::time::Duration::from_secs(30));
+        self.sent += 1;
+        let up = crate::scan_send::exchange_one_with(
+            &self.shared,
+            &ctx,
+            https,
+            &host,
+            port,
+            raw.as_bytes(),
+        );
+        self.shared.scan.bump_progress();
+        let mut kept = state.other_host_scripts.lock();
+        let bytes: usize = kept.values().flatten().map(Vec::len).sum();
+        if bytes < DOM_MAX_KEPT_SCRIPTS {
+            kept.insert(url.to_string(), up.resp.clone());
+        }
+        up.resp
+    }
+
     fn reply(&mut self, event: &serde_json::Value) -> (&'static str, serde_json::Value) {
         let id = &event["requestId"];
         let blocked = || {
@@ -2201,9 +2261,14 @@ impl DomRoute {
         let method = req["method"].as_str().unwrap_or("");
         if self.shared.scan.run().stop.load(Ordering::SeqCst)
             || self.sent >= DOM_MAX_REQUESTS_PER_PROBE
-            || !same_origin(url, &self.origin)
-            || !matches!(method, "GET" | "HEAD")
         {
+            return blocked();
+        }
+        if !same_origin(url, &self.origin) {
+            let script = self.script_of_another_host(event);
+            return script.map_or_else(blocked, |answer| self.fulfil(event, &answer));
+        }
+        if !matches!(method, "GET" | "HEAD") {
             return blocked();
         }
         let Some(path) = crate::scan_send::same_origin_path(
@@ -2302,11 +2367,19 @@ impl DomRoute {
             raw.as_bytes(),
         );
         self.shared.scan.bump_progress();
-        let Some(response) = response else {
-            return blocked();
-        };
-        let response_complete = dom_complete_navigation_response(&response);
-        let response = webprobe_codec::codec::normalize_response(&response);
+        response.map_or_else(blocked, |answer| self.fulfil(event, &answer))
+    }
+
+    /// Give the browser `response` as the answer to the request of `event`.
+    fn fulfil(
+        &mut self,
+        event: &serde_json::Value,
+        response: &[u8],
+    ) -> (&'static str, serde_json::Value) {
+        let id = &event["requestId"];
+        let url = event["request"]["url"].as_str().unwrap_or("");
+        let response_complete = dom_complete_navigation_response(response);
+        let response = webprobe_codec::codec::normalize_response(response);
         let parsed = util::parse_http(&response);
         let status = parsed
             .first
@@ -3798,7 +3871,7 @@ fn crawl_in<P: CrawlPage>(
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura, any_certificate)
         .map_err(|e| e.to_string())?;
-    let confine = Arc::new(confine);
+    let confine = Arc::new(confine.with_rules(page_rules(shared, start_url)));
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
@@ -3816,7 +3889,7 @@ fn crawl_in<P: CrawlPage>(
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
         // The crawl's proxy sets the header; this is for the pages' scripts.
-        let agent = user_agent(shared);
+        let agent = crate::scan_config::crawl_agent(shared);
         if !agent.is_empty() {
             let _ = cdp.call(
                 "Network.setUserAgentOverride",
@@ -5764,6 +5837,7 @@ fn dom_probe_with_binary(
         sent: 0,
         document_url: url.split('#').next().unwrap_or(url).into(),
         document_response: None,
+        pages: page_rules(shared, url),
     });
     cdp.call("Page.enable", serde_json::json!({}))?;
     cdp.call("Network.enable", serde_json::json!({}))?;
@@ -5919,6 +5993,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: String::new(),
             document_response: None,
+            pages: Default::default(),
         };
         let calls = std::sync::atomic::AtomicUsize::new(0);
         submit_dom_stored_variant(&mut route, "", || {
@@ -6095,6 +6170,68 @@ mod dom_route_tests {
     }
 
     #[test]
+    fn a_page_gets_scripts_of_other_hosts_when_allowed_once_and_without_the_session() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = [0; 4096];
+            let n = stream.read(&mut raw).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 3\r\nConnection: close\r\n\r\n1+1")
+                .unwrap();
+            String::from_utf8_lossy(&raw[..n]).into_owned()
+        });
+        let shared = Shared::new();
+        let route = |other_hosts| DomRoute {
+            shared: shared.clone(),
+            origin: "http://target.test".into(),
+            host: "target.test".into(),
+            port: 80,
+            https: false,
+            template: "GET / HTTP/1.1\r\nCookie: sid=1\r\nUser-Agent: Acme\r\n\r\n".into(),
+            sent: 0,
+            document_url: String::new(),
+            document_response: None,
+            pages: crate::crawl_confine::PageRules {
+                other_hosts,
+                ..Default::default()
+            },
+        };
+        let asks = |kind: &str, method: &str| {
+            serde_json::json!({"requestId": "r", "resourceType": kind, "request": {
+                "url": format!("http://127.0.0.1:{port}/lib.js?v=2"), "method": method, "headers": {}
+            }})
+        };
+        assert_eq!(
+            route(false).reply(&asks("Script", "GET")).0,
+            "Fetch.failRequest"
+        );
+        for (kind, method) in [("XHR", "GET"), ("Document", "GET"), ("Script", "POST")] {
+            assert_eq!(
+                route(true).reply(&asks(kind, method)).0,
+                "Fetch.failRequest"
+            );
+        }
+        // The server answers one request; the second probe gets the kept one.
+        for sent in [1, 0] {
+            let mut route = route(true);
+            let (method, params) = route.reply(&asks("Script", "GET"));
+            assert_eq!(method, "Fetch.fulfillRequest");
+            assert_eq!(params["body"], "MSsx");
+            assert_eq!(route.sent, sent);
+        }
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("GET /lib.js?v=2 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(request.contains("User-Agent: Acme\r\n"), "{request}");
+        assert!(!request.contains("Cookie"), "{request}");
+    }
+
+    #[test]
     fn dom_retained_head_drops_unfulfilled_oversized_upstream_headers() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -6117,6 +6254,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: url.clone(),
             document_response: None,
+            pages: Default::default(),
         };
         let (method, params) = route.reply(&serde_json::json!({"requestId":"head",
             "resourceType":"Document","request":{"url":url,"method":"GET","headers":{}}}));
@@ -6959,6 +7097,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: String::new(),
             document_response: None,
+            pages: Default::default(),
         };
         for (method, url) in [
             ("POST", "http://127.0.0.1:1/"),

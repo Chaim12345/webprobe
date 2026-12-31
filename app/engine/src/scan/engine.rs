@@ -1485,7 +1485,12 @@ fn crawl_run(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool, craw
         let as_visitor = signs_in && !audit_only && !covered && next <= start_urls.len();
         if let Some(creds) = &login
             && logged_in.insert(crate::crawl::origin_key(url))
-            && let Some(landing) = crate::crawl_login::log_in(shared, url, creds)
+            && let Some(landing) = crate::crawl_login::log_in(
+                shared,
+                url,
+                creds,
+                &crate::scan_config::crawl_agent(shared),
+            )
             && !starts.contains(&landing)
         {
             starts.push(landing);
@@ -2646,7 +2651,8 @@ fn audit_items(
                 "Scanner: the login session was lost during an item's audit; logging in again and auditing the item once more",
                 &[],
             );
-            crate::crawl_login::sign_in_again(shared, &again, &creds);
+            let agent = crate::scan_config::crawl_agent(shared);
+            crate::crawl_login::sign_in_again(shared, &again, &creds, &agent);
             let mut retry = again;
             crate::crawl_login::refresh(shared, &mut retry);
             crate::tasks::ItemErrors::begin(shared);

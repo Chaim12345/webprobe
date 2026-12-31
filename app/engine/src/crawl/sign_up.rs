@@ -398,7 +398,8 @@ pub(crate) fn sign_up(
         })?;
     let scope = Arc::new(CrawlScope::of(shared, start_url));
     let confine = crate::crawl_confine::Confine::new(shared, start_url, true, true)
-        .map_err(|_| NotMade::NoForm)?;
+        .map_err(|_| NotMade::NoForm)?
+        .with_rules(super::page_rules(shared, start_url));
     std::thread::scope(|threads| {
         threads.spawn(|| confine.serve());
         // The page goes first, so no tunnel it holds keeps the proxy's scope

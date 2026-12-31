@@ -690,6 +690,15 @@ pub fn end_run(shared: &crate::net::Shared) {
     slot.lock().remove(&shared.scan.current_task());
 }
 
+/// The User-Agent the running scan's crawl is to send, fit for a header line;
+/// empty for the crawl's own.
+pub(crate) fn crawl_agent(shared: &crate::net::Shared) -> String {
+    let config = run_config(shared);
+    let agent = config.lock().crawl.user_agent.clone();
+    let agent: String = agent.chars().filter(|c| !c.is_control()).collect();
+    agent.trim().to_string()
+}
+
 /// The scan configuration a scan reads: the running task's own copy, else
 /// the shared one ([`shared_config`], which Settings edits).
 pub fn run_config(
@@ -1763,6 +1772,9 @@ mod tests {
             sitemap: true,
             api_definitions: false,
             self_register: false,
+            submit_forms: false,
+            other_hosts: true,
+            user_agent: "Acme test".into(),
             max_minutes: 10,
             max_requests: 500,
             engine: "Lightpanda".into(),

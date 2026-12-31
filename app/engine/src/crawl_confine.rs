@@ -146,6 +146,32 @@ impl Answers {
     }
 }
 
+/// What the pages of a crawl may do beyond the target, and as whom they ask.
+#[derive(Default)]
+pub struct PageRules {
+    /// The User-Agent of the requests; empty for the browser's own.
+    pub agent: String,
+    /// The pages may load what they need from any host.
+    pub other_hosts: bool,
+    /// Whether a URL must not be requested at all.
+    pub refuses: Option<Box<dyn Fn(&str) -> bool + Send + Sync>>,
+}
+
+impl PageRules {
+    /// Whether a page is given `url` of a host that is not the target. A host
+    /// the target scope does not name gets only requests that read.
+    pub fn may_load(&self, shared: &crate::net::Shared, method: &str, url: &str) -> bool {
+        if self.refuses.as_ref().is_some_and(|refuses| refuses(url)) {
+            return false;
+        }
+        let named = {
+            let scope = shared.scope.lock();
+            scope.has_includes() && scope.in_scope(url)
+        };
+        named || self.other_hosts && matches!(method, "GET" | "HEAD" | "OPTIONS")
+    }
+}
+
 /// The proxy for one crawl. [`Confine::serve`] runs until [`Confine::stop`].
 pub struct Confine {
     shared: Arc<crate::net::Shared>,
@@ -158,9 +184,7 @@ pub struct Confine {
     any_port: bool,
     /// The browser accepts a certificate of ours, so its TLS is opened here.
     opens_tls: bool,
-    scope: crate::crawl::CrawlScope,
-    /// The pages may load what they need from any host.
-    other_hosts: bool,
+    pages: PageRules,
     /// The hosts that were refused.
     turned_away: Mutex<std::collections::BTreeSet<String>>,
     stop: AtomicBool,
@@ -230,8 +254,7 @@ impl Confine {
             allow,
             any_port,
             opens_tls,
-            scope: crate::crawl::CrawlScope::of(shared, start_url),
-            other_hosts: (crate::scan_config::run_config(shared).lock().crawl).other_hosts,
+            pages: PageRules::default(),
             turned_away: Mutex::default(),
             stop: AtomicBool::new(false),
             reached: AtomicBool::new(false),
@@ -240,6 +263,12 @@ impl Confine {
             answers: Mutex::default(),
             redirects: Mutex::new(Vec::new()),
         })
+    }
+
+    /// This proxy with `pages` for what the browser's pages may do.
+    pub fn with_rules(mut self, pages: PageRules) -> Confine {
+        self.pages = pages;
+        self
     }
 
     pub fn port(&self) -> u16 {
@@ -289,7 +318,7 @@ impl Confine {
             scope.has_includes() && scope.may_include_host(host, port)
         };
         // Inside a tunnel nothing could be looked at.
-        if self.opens_tls && (self.other_hosts || named()) {
+        if self.opens_tls && (self.pages.other_hosts || named()) {
             return true;
         }
         let mut turned_away = self.turned_away.lock();
@@ -300,8 +329,7 @@ impl Confine {
     }
 
     /// Whether `req` to a host that is not the target is sent: a file or data
-    /// for a page, not a page itself. A host the target scope does not name
-    /// gets only requests that read.
+    /// for a page, not a page itself, see [`PageRules::may_load`].
     fn may_fetch(&self, https: bool, authority: &str, req: &[u8]) -> bool {
         let headers = util::parse_http(req).headers;
         let page = util::get_header(&headers, "Sec-Fetch-Dest").map_or_else(
@@ -309,14 +337,7 @@ impl Confine {
             |dest| dest == "document",
         );
         let Forwarded { method, url, .. } = forwarded(https, authority, req);
-        if page || self.scope.refuses(&url) {
-            return false;
-        }
-        let named = {
-            let scope = self.shared.scope.lock();
-            scope.has_includes() && scope.in_scope(&url)
-        };
-        named || self.other_hosts && matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        !page && self.pages.may_load(&self.shared, &method, &url)
     }
 
     /// The hosts the pages asked for and were refused.
@@ -469,7 +490,9 @@ impl Confine {
         authority: &str,
         req: &[u8],
     ) -> bool {
-        let req = &crate::crawl::with_user_agent(&self.shared, req.to_vec());
+        let own = (!self.pages.agent.is_empty())
+            .then(|| util::replace_or_add_header(req, "User-Agent", &self.pages.agent));
+        let req = own.as_deref().unwrap_or(req);
         // What another host answers is for the page, not for the crawl.
         let target = self.admits(authority);
         if !target && !self.may_fetch(https, authority, req) {
@@ -824,13 +847,22 @@ mod tests {
     /// of `requests` ("METHOD" and a header), whether that host saw them, and
     /// what the crawl's proxy tells afterwards.
     fn from_another_host(
-        allow: impl Fn(&Arc<crate::net::Shared>),
+        other_hosts: bool,
+        in_scope: bool,
         requests: &[(&str, &str)],
     ) -> (Vec<bool>, Vec<String>, usize) {
         let shared = crate::net::Shared::in_memory();
-        allow(&shared);
+        if in_scope {
+            let mut scope = shared.scope.lock();
+            scope.push(crate::net::ScopeRule::include("127.0.0.1", false));
+        }
         let (other, port) = origin();
-        let confine = Confine::new(&shared, "http://target.test/", false, true).unwrap();
+        let confine = Confine::new(&shared, "http://target.test/", false, true)
+            .unwrap()
+            .with_rules(PageRules {
+                other_hosts,
+                ..PageRules::default()
+            });
         let proxy = confine.port();
         let sent = std::thread::scope(|s| {
             s.spawn(|| confine.serve());
@@ -873,24 +905,16 @@ mod tests {
         let all = [SCRIPT, SENDS, PAGE, OLD_PAGE];
         let refused = vec!["127.0.0.1".to_string()];
         assert_eq!(
-            from_another_host(|_| {}, &all),
+            from_another_host(false, false, &all),
             (vec![false; 4], refused, 0)
         );
-        let any = |shared: &Arc<crate::net::Shared>| {
-            let config = crate::scan_config::shared_config(shared);
-            config.lock().crawl.other_hosts = true;
-        };
         assert_eq!(
-            from_another_host(any, &all),
+            from_another_host(true, false, &all),
             (vec![true, false, false, false], vec![], 0)
         );
         // A host the target scope names is part of the test.
-        let named = |shared: &Arc<crate::net::Shared>| {
-            let mut scope = shared.scope.lock();
-            scope.push(crate::net::ScopeRule::include("127.0.0.1", false));
-        };
         assert_eq!(
-            from_another_host(named, &all),
+            from_another_host(false, true, &all),
             (vec![true, true, false, false], vec![], 0)
         );
     }

@@ -153,7 +153,7 @@ impl Shared {
 
     /// [`Shared::log`] at most once a minute for the same text: for what is
     /// said of every request, which would push everything else off the log.
-    pub(super) fn log_seldom(&self, msg: &str) {
+    pub(crate) fn log_seldom(&self, msg: &str) {
         let slot: SeldomLines = self.tool_state.get_or_insert();
         {
             let mut lines = slot.lock();
