@@ -15,7 +15,10 @@
 //! otherwise a small built-in list is used. Custom list files can be added.
 //!
 //! Safety: discovery only runs when the user presses Start; it is bounded by a
-//! request cap, a fixed thread count and a stop flag. Soft-404 handling: made-up
+//! request cap, a fixed thread count and a stop flag. What the results teach
+//! during the run is capped too ([`MAX_LEARNED_NAMES`],
+//! [`MAX_LEARNED_EXTENSIONS`]), and every path it adds is asked for once.
+//! Soft-404 handling: made-up
 //! names are asked for in every directory, per kind of name (extension, no
 //! extension, directory, dot file), and once more for each result with random
 //! letters added to its name; answers like those are not reported
@@ -24,7 +27,7 @@
 //! The engine lives here so the desktop dialog, `webprobe-headless discover`
 //! and the agent API run the same code.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -70,6 +73,25 @@ pub struct DiscoveryConfig {
     pub test_variants: bool,
     /// "Test numbers next to the number in a discovered file's name".
     pub test_numbers: bool,
+    /// "Names observed in use on target site": the names of the site map, and
+    /// the folders it knows under the start directory, are used (#2459).
+    pub test_observed_names: bool,
+    /// "Learn names of results and try them in every folder as the run goes"
+    /// (#2459), at most [`MAX_LEARNED_NAMES`] of them.
+    pub learn_names: bool,
+    /// "Test all extensions observed on the site, except:" (#2459): the
+    /// extensions of the site map and of this run's results, without those in
+    /// [`Self::extensions_except`], at most [`MAX_LEARNED_EXTENSIONS`].
+    pub test_observed_extensions: bool,
+    /// Extensions left out of the observed ones: an image, a font or a style
+    /// sheet costs a request per name in every folder and is no entry point.
+    pub extensions_except: Vec<String>,
+    /// Extensions seen on the site before the run, from its site map: the run
+    /// adds the extensions of its own results to these.
+    pub observed_extensions: Vec<String>,
+    /// Folders under the start directory that the site map knows: they are
+    /// walked as well as named (#2459).
+    pub known_dirs: Vec<String>,
     pub case: CaseMode,
     /// "Number of discovery threads:". Default 50, feroxbuster's; at most
     /// [`MAX_THREADS`].
@@ -127,6 +149,18 @@ impl Default for DiscoveryConfig {
                 .collect(),
             test_variants: true,
             test_numbers: true,
+            test_observed_names: true,
+            learn_names: true,
+            test_observed_extensions: true,
+            extensions_except: [
+                "png", "jpg", "jpeg", "gif", "svg", "ico", "bmp", "css", "woff", "woff2", "ttf",
+                "eot", "map",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            observed_extensions: Vec::new(),
+            known_dirs: Vec::new(),
             case: CaseMode::AutoDetect,
             threads: 50,
             max_requests: 0,
@@ -453,6 +487,26 @@ pub fn encode_word(w: &str) -> String {
 
 /// Candidates for one directory: (path, is_dir).
 pub fn candidates(dir: &str, cfg: &DiscoveryConfig, case_insensitive: bool) -> Vec<(String, bool)> {
+    candidates_of(
+        dir,
+        cfg,
+        &cfg.dir_words,
+        &cfg.file_words,
+        &cfg.extensions,
+        case_insensitive,
+    )
+}
+
+/// Candidates for one directory from these directory names, file names and
+/// extensions: (path, is_dir).
+fn candidates_of(
+    dir: &str,
+    cfg: &DiscoveryConfig,
+    dir_words: &[String],
+    file_words: &[String],
+    extensions: &[String],
+    case_insensitive: bool,
+) -> Vec<(String, bool)> {
     let norm = |w: &str| {
         encode_word(&if case_insensitive {
             w.to_lowercase()
@@ -465,7 +519,7 @@ pub fn candidates(dir: &str, cfg: &DiscoveryConfig, case_insensitive: bool) -> V
     if cfg.mode == DiscoverMode::DirectoriesOnly
         || (cfg.mode == DiscoverMode::FilesAndDirectories && cfg.slash_probe)
     {
-        for w in &cfg.dir_words {
+        for w in dir_words {
             let p = format!("{dir}{}/", norm(w.trim_matches('/')));
             if seen.insert(p.clone()) {
                 out.push((p, true));
@@ -473,12 +527,12 @@ pub fn candidates(dir: &str, cfg: &DiscoveryConfig, case_insensitive: bool) -> V
         }
     }
     if cfg.mode != DiscoverMode::DirectoriesOnly {
-        for w in &cfg.file_words {
+        for w in file_words {
             let w = norm(w.trim_start_matches('/'));
             if cfg.test_no_extension && seen.insert(format!("{dir}{w}")) {
                 out.push((format!("{dir}{w}"), false));
             }
-            for e in &cfg.extensions {
+            for e in extensions {
                 let p = format!("{dir}{w}.{}", e.trim_start_matches('.'));
                 if seen.insert(p.clone()) {
                     out.push((p, false));
@@ -562,6 +616,240 @@ pub fn numbered_variants(path: &str) -> Option<Numbered> {
     })
 }
 
+/// Most names one run learns from its results, and most extensions (#2459):
+/// a site can show thousands of names, and every one of them costs a request
+/// in every folder.
+pub const MAX_LEARNED_NAMES: usize = 200;
+pub const MAX_LEARNED_EXTENSIONS: usize = 20;
+
+/// How much of what the run learned one folder has been given (#2459).
+#[derive(Clone, Copy, Default)]
+struct Given {
+    files: usize,
+    dirs: usize,
+    extensions: usize,
+}
+
+/// The names and extensions a run learns from its results, and what each
+/// folder it walked has been given of them: a folder walked before gets only
+/// what was learned since, and both lists are capped, so the run ends.
+#[derive(Default)]
+struct Learned {
+    files: Vec<String>,
+    dirs: Vec<String>,
+    extensions: Vec<String>,
+    known_files: BTreeSet<String>,
+    known_dirs: BTreeSet<String>,
+    known_extensions: BTreeSet<String>,
+    given: HashMap<String, Given>,
+    names_on: bool,
+    extensions_on: bool,
+}
+
+impl Learned {
+    /// What the words in use, the extensions in use and the site map's
+    /// extensions already cover stays as it is.
+    fn new(cfg: &DiscoveryConfig) -> Self {
+        let mut learned = Self {
+            known_files: cfg.file_words.iter().cloned().collect(),
+            known_dirs: cfg.dir_words.iter().cloned().collect(),
+            names_on: cfg.learn_names,
+            extensions_on: cfg.test_observed_extensions,
+            ..Default::default()
+        };
+        learned.known_extensions = cfg
+            .extensions
+            .iter()
+            .chain(&cfg.extensions_except)
+            .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
+            .collect();
+        for e in &cfg.observed_extensions {
+            learned.extension(e);
+        }
+        learned
+    }
+
+    /// The extensions in use: the configured ones and those learned.
+    fn extensions_in_use(&self, cfg: &DiscoveryConfig) -> Vec<String> {
+        cfg.extensions
+            .iter()
+            .chain(&self.extensions)
+            .cloned()
+            .collect()
+    }
+
+    /// Add an extension, if it is wanted and new.
+    fn extension(&mut self, ext: &str) {
+        if !self.extensions_on || self.extensions.len() >= MAX_LEARNED_EXTENSIONS {
+            return;
+        }
+        let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+        if ext.is_empty() || !self.known_extensions.insert(ext.clone()) {
+            return;
+        }
+        self.extensions.push(ext);
+    }
+
+    /// Take in a result: its name, and its extension. Only results come here,
+    /// never a "not found" answer.
+    fn learn(&mut self, path: &str, is_dir: bool) {
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        if name.is_empty() {
+            return;
+        }
+        if is_dir {
+            if self.names_on
+                && self.dirs.len() < MAX_LEARNED_NAMES
+                && self.known_dirs.insert(name.to_string())
+            {
+                self.dirs.push(name.to_string());
+            }
+            return;
+        }
+        if let Some(ext) = extension_of(name) {
+            self.extension(&ext);
+        }
+        // The stem is what the word lists hold: the part before the first dot.
+        let stem = name.split('.').next().unwrap_or(name);
+        if self.names_on
+            && !stem.is_empty()
+            && self.files.len() < MAX_LEARNED_NAMES
+            && self.known_files.insert(stem.to_string())
+        {
+            self.files.push(stem.to_string());
+        }
+    }
+
+    /// The paths `dir` has yet to be given: all of what was learned, for a
+    /// folder the run has not walked, and what was learned since it last was
+    /// for one it has. A new name comes with every extension in use, a new
+    /// extension with every name the folder has.
+    fn catch_up(
+        &mut self,
+        dir: &str,
+        cfg: &DiscoveryConfig,
+        extensions: &[String],
+        case_insensitive: bool,
+    ) -> Vec<(String, bool)> {
+        let before = self.given.get(dir).copied().unwrap_or_default();
+        let files = self.files[before.files..].to_vec();
+        let dirs = self.dirs[before.dirs..].to_vec();
+        let new_extensions = self.extensions[before.extensions..].to_vec();
+        let mut out = Vec::new();
+        if !(files.is_empty() && dirs.is_empty() && new_extensions.is_empty()) {
+            out.extend(candidates_of(
+                dir,
+                cfg,
+                &dirs,
+                &files,
+                extensions,
+                case_insensitive,
+            ));
+            if !new_extensions.is_empty() {
+                let mut names = cfg.file_words.clone();
+                names.extend(self.files.iter().cloned());
+                out.extend(candidates_of(
+                    dir,
+                    cfg,
+                    &[],
+                    &names,
+                    &new_extensions,
+                    case_insensitive,
+                ));
+            }
+        }
+        self.given.insert(
+            dir.to_string(),
+            Given {
+                files: self.files.len(),
+                dirs: self.dirs.len(),
+                extensions: self.extensions.len(),
+            },
+        );
+        out
+    }
+}
+
+/// What the site map shows for an origin (#2459).
+#[derive(Debug, Default, PartialEq)]
+pub struct Observed {
+    /// File stems, as the file word list takes them.
+    pub files: Vec<String>,
+    /// Directory names, as the directory word list takes them.
+    pub dirs: Vec<String>,
+    /// Extensions, without the dot and in lower case, the most used first.
+    pub extensions: Vec<String>,
+    /// Folders under the start directory, with their slash.
+    pub folders: Vec<String>,
+}
+
+/// Read the site map for [`Observed`]: the proxy history and the crawl items
+/// of `origin`, for the options that use what the site shows (#2459).
+pub fn observed_on_site(shared: &crate::net::Shared, origin: &str, start_dir: &str) -> Observed {
+    use webprobe_session::history::Which;
+    let mut entries = shared
+        .history
+        .select(Which::Proxied, |e| crate::net::history_host_is(e, origin));
+    entries.extend(
+        shared
+            .crawl
+            .items
+            .select(Which::All, |e| crate::net::history_host_is(e, origin)),
+    );
+    let (files, dirs) = observed_names(&entries, origin);
+    let mut extensions: BTreeMap<String, usize> = BTreeMap::new();
+    let mut folders = BTreeSet::new();
+    // What the site does not have says nothing about it.
+    for e in entries.iter().filter(|e| e.status != "404") {
+        let path = e.path.split(['?', '#']).next().unwrap_or("");
+        if let Some(ext) = extension_of(path.rsplit('/').next().unwrap_or("")) {
+            *extensions.entry(ext).or_default() += 1;
+        }
+        folders.extend(folders_under(path, start_dir));
+    }
+    // A run takes the first of them only: the most used come first.
+    let mut extensions: Vec<(String, usize)> = extensions.into_iter().collect();
+    extensions.sort_by_key(|(_, uses)| std::cmp::Reverse(*uses));
+    Observed {
+        files,
+        dirs,
+        extensions: extensions.into_iter().map(|(ext, _)| ext).collect(),
+        folders: folders.into_iter().collect(),
+    }
+}
+
+/// The extension of a file name, in lower case. The end of a version (`v1.2`)
+/// or of a sentence is none.
+fn extension_of(name: &str) -> Option<String> {
+    let (_, ext) = name.rsplit_once('.')?;
+    let is_one = (1..=8).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ext.bytes().any(|b| b.is_ascii_alphabetic());
+    is_one.then(|| ext.to_ascii_lowercase())
+}
+
+/// The folders on the way to `path` that lie under `start_dir`, with their
+/// slash: "/app/x/y.php" under "/app/" gives "/app/x/".
+fn folders_under(path: &str, start_dir: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = start_dir.to_string();
+    if !start.starts_with('/') {
+        start.insert(0, '/');
+    }
+    if !start.ends_with('/') {
+        start.push('/');
+    }
+    if !path.starts_with(&start) {
+        return out;
+    }
+    let mut at = start.len();
+    while let Some(i) = path[at..].find('/') {
+        out.push(path[..=at + i].to_string());
+        at += i + 1;
+    }
+    out
+}
+
 pub(crate) fn random_name() -> String {
     letters(12)
 }
@@ -598,6 +886,9 @@ struct Hit {
     walk: Option<String>,
     /// A reported file: its variants are tried.
     is_file: bool,
+    /// A reported result, with whether it is a folder: what the run learns
+    /// from (#2459).
+    recorded: Option<bool>,
     links: Vec<String>,
 }
 
@@ -1136,15 +1427,37 @@ impl Run {
         // Linked entries (path, is_dir) for the next wave, and all so far.
         let mut linked: BTreeSet<(String, bool)> = BTreeSet::new();
         let mut linked_before: BTreeSet<String> = BTreeSet::new();
-        // Every name tried next to a number so far, and how many in each series.
-        let mut numbers_asked: BTreeSet<String> = BTreeSet::new();
+        // Every path the run plans or asks for, so none is asked twice, and
+        // how many neighbours each number series has had.
+        let mut asked: BTreeSet<String> = BTreeSet::new();
         let mut number_series: HashMap<(String, String, String), usize> = HashMap::new();
+        // What the results teach the run while it goes (#2459).
+        let mut learned = Learned::new(&self.cfg);
         // Case: Insensitive dedupes lower case from the start; AutoDetect
         // decides on the first discovered file.
         let mut case_insensitive = self.cfg.case == CaseMode::Insensitive;
         let mut case_known = self.cfg.case != CaseMode::AutoDetect;
         let depth_of = |dir: &str| dir.matches('/').count().saturating_sub(base_depth);
-        while (!queue.is_empty() || !linked.is_empty()) && !self.prog.stop.load(Ordering::SeqCst) {
+        // A folder the site map knows is walked, not only named (#2459).
+        if self.cfg.recurse && self.cfg.test_observed_names {
+            for dir in &self.cfg.known_dirs {
+                let dir = if dir.ends_with('/') {
+                    dir.clone()
+                } else {
+                    format!("{dir}/")
+                };
+                if dir.starts_with(&start) && depth_of(&dir) <= self.cfg.max_depth {
+                    queue.push(dir);
+                }
+            }
+        }
+        // Each folder is walked once and gets only what was learned since it
+        // last was, and the learned names and extensions are capped, so the
+        // catch-up adds a bounded amount of work and the run ends.
+        loop {
+            if self.prog.stop.load(Ordering::SeqCst) {
+                break;
+            }
             // One wave takes every queued directory at once, so a deep tree
             // is walked level by level with all threads busy (feroxbuster
             // scans directories concurrently too).
@@ -1156,18 +1469,25 @@ impl Run {
             *self.prog.current.lock() = match wave.as_slice() {
                 [one] => one.clone(),
                 [first, ..] => format!("{first} (+{} more)", wave.len() - 1),
-                [] => "linked files".into(),
+                [] => "names from results".into(),
             };
             let mut todo: Vec<(String, bool)> = wave
                 .iter()
                 .flat_map(|d| candidates(d, &self.cfg, case_insensitive))
                 .collect();
+            let extensions = learned.extensions_in_use(&self.cfg);
+            for dir in &visited {
+                todo.extend(learned.catch_up(dir, &self.cfg, &extensions, case_insensitive));
+            }
             todo.extend(std::mem::take(&mut linked));
+            let mut seen_todo = BTreeSet::new();
+            todo.retain(|(p, _)| seen_todo.insert(p.clone()) && asked.insert(p.clone()));
             if !self.steady.has_control() {
                 self.take_control(wave.first().unwrap_or(&start));
             }
-            let mut seen_todo = BTreeSet::new();
-            todo.retain(|(p, _)| seen_todo.insert(p.clone()));
+            if todo.is_empty() {
+                break;
+            }
             let mut hits = self.probe_all(&todo, |path, is_dir, sig, req, resp| {
                 let links = if self.cfg.extract_links {
                     extract_links(&resp, &self.host_header, path)
@@ -1187,11 +1507,13 @@ impl Run {
                     self.cfg.recurse && depth_of(d) < self.cfg.max_depth && !visited.contains(d)
                 });
                 let mut is_file = false;
+                let mut recorded = None;
                 // A filtered directory is still walked: the filters hide
                 // entries from the results, they do not prune the tree.
                 if passes_filters(sig, &self.cfg) {
                     if self.record(path, is_dir, sig, req, resp) {
                         is_file = !is_dir && walk.is_none();
+                        recorded = Some(is_dir);
                     } else {
                         walk = None;
                     }
@@ -1200,6 +1522,7 @@ impl Run {
                     path: path.to_string(),
                     walk,
                     is_file,
+                    recorded,
                     links,
                 })
             });
@@ -1208,6 +1531,9 @@ impl Run {
             let mut found_files = Vec::new();
             let mut links = Vec::new();
             for hit in hits {
+                if let Some(is_dir) = hit.recorded {
+                    learned.learn(&hit.path, is_dir);
+                }
                 links.extend(hit.links);
                 queue.extend(hit.walk);
                 if hit.is_file {
@@ -1255,6 +1581,7 @@ impl Run {
             let vars: Vec<(String, bool)> = found_files
                 .iter()
                 .flat_map(|f| variants(f, &self.cfg))
+                .filter(|p| asked.insert(p.clone()))
                 .map(|p| (p, false))
                 .collect();
             self.probe_all(&vars, |path, is_dir, sig, req, resp| {
@@ -1264,7 +1591,7 @@ impl Run {
                 None::<()>
             });
             if self.cfg.test_numbers {
-                self.follow_numbers(&found_files, &mut numbers_asked, &mut number_series);
+                self.follow_numbers(&found_files, &mut asked, &mut number_series);
             }
         }
         self.prog.queued_dirs.store(0, Ordering::SeqCst);
@@ -1672,6 +1999,69 @@ mod tests {
             .to_string()
     }
 
+    /// `results`, and the paths asked for, in order.
+    fn asked_and_found(
+        cfg: DiscoveryConfig,
+        site: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (Vec<String>, Vec<String>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let send: Sender = Arc::new(move |req: &[u8]| {
+            let path = path_of(req);
+            seen.lock().push(path.clone());
+            Ok(site(&path))
+        });
+        let prog = Arc::new(Progress::default());
+        let all: Admits = Arc::new(|_| true);
+        Run::new(cfg, "example.test".into(), send, all, prog.clone()).run();
+        let found = prog.found.lock().iter().map(|f| f.path.clone()).collect();
+        let asked = asked.lock().clone();
+        (asked, found)
+    }
+
+    /// How often `path` was asked for.
+    fn times(asked: &[String], path: &str) -> usize {
+        asked.iter().filter(|p| *p == path).count()
+    }
+
+    /// A name the run made up: twelve random letters, of its control request
+    /// and of the samples that show what a "not found" answer looks like.
+    fn made_up(path: &str) -> bool {
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        let stem = name.split('.').next().unwrap_or(name);
+        stem.len() == 12 && stem.bytes().all(|b| b.is_ascii_lowercase())
+    }
+
+    /// What the site map shows for a site that sent `/a/report.do`: the name,
+    /// the extension and the folder.
+    fn site_map_of_report() -> Observed {
+        let shared = crate::net::Shared::new();
+        shared.add_crawl_items([crate::net::HistEntry {
+            host: "site.test".into(),
+            port: 80,
+            path: "/a/report.do".into(),
+            status: "200".into(),
+            ..Default::default()
+        }]);
+        observed_on_site(&shared, "http://site.test", "/")
+    }
+
+    /// `cfg` for the tests here: one thread, no variants and no numbers, and
+    /// the options of #2459 as the test wants them.
+    fn learning_cfg(files: &[&str], dirs: &[&str], extensions: &[&str]) -> DiscoveryConfig {
+        DiscoveryConfig {
+            file_words: files.iter().map(|w| w.to_string()).collect(),
+            dir_words: dirs.iter().map(|w| w.to_string()).collect(),
+            extensions: extensions.iter().map(|e| e.to_string()).collect(),
+            test_no_extension: false,
+            test_variants: false,
+            test_numbers: false,
+            case: CaseMode::Sensitive,
+            threads: 1,
+            ..Default::default()
+        }
+    }
+
     /// #1852: one thread asks for `/admin`, then `/later`, in the same wave.
     /// The first is a result by the time the second is sent.
     #[test]
@@ -1966,5 +2356,156 @@ mod tests {
         let links = |c: &mut DiscoveryConfig| c.extract_links = true;
         let got = results(COMMON, site, links, Arc::new(|_| true));
         assert_eq!(got, ["/news.txt", "/old/deep/file.txt"]);
+    }
+
+    /// #2459: a run takes 20 extensions of the site map at most, so those the
+    /// site uses most come first, and what is no extension takes no place.
+    #[test]
+    fn the_extensions_a_site_uses_most_come_first() {
+        let shared = crate::net::Shared::new();
+        let paths = [
+            ("/api/v1.2", "200"),
+            ("/a.Do", "200"),
+            ("/b.do", "200"),
+            ("/c.asp", "200"),
+            ("/gone.old", "404"),
+            ("/x.y z", "200"),
+        ];
+        shared.add_crawl_items(paths.map(|(path, status)| crate::net::HistEntry {
+            host: "site.test".into(),
+            port: 80,
+            path: path.into(),
+            status: status.into(),
+            ..Default::default()
+        }));
+        let seen = observed_on_site(&shared, "http://site.test", "/");
+        assert_eq!(seen.extensions, ["do", "asp"]);
+    }
+
+    /// #2459: the site map shows `/a/report.do`, so the run tries the `.do`
+    /// extension its word list does not have, and searches the folder `/a/`
+    /// itself: the report in the other folder is found.
+    #[test]
+    fn the_site_map_teaches_an_extension_and_a_folder() {
+        let obs = site_map_of_report();
+        assert_eq!(obs.files, ["report"]);
+        assert_eq!(obs.extensions, ["do"]);
+        assert_eq!(obs.folders, ["/a/"]);
+        let mut cfg = learning_cfg(&["report"], &["b"], &[]);
+        cfg.observed_extensions = obs.extensions;
+        cfg.known_dirs = obs.folders;
+        let site = |p: &str| match p {
+            "/a/" | "/b/" | "/a/report.do" | "/b/report.do" => answer(200, "here"),
+            _ => answer(404, ""),
+        };
+        let (asked, found) = asked_and_found(cfg, site);
+        assert_eq!(found, ["/b/", "/a/report.do", "/b/report.do"]);
+        // The folder the site map knows was searched: the report in it was
+        // asked for, and neither report twice.
+        assert_eq!(times(&asked, "/a/report.do"), 1);
+        assert_eq!(times(&asked, "/b/report.do"), 1);
+    }
+
+    /// #2459: a name found in the last folder is tried in the first one,
+    /// which the run has walked already.
+    #[test]
+    fn a_name_found_in_the_last_folder_is_tried_in_the_first() {
+        let site = |p: &str| match p {
+            "/a/" => answer(200, "a"),
+            "/b/" => answer(200, "<a href='extra.do'>x</a>"),
+            "/b/extra.do" | "/a/extra.do" => answer(200, "found"),
+            _ => answer(404, ""),
+        };
+        let mut cfg = learning_cfg(&["index"], &["a", "b"], &["php"]);
+        cfg.extract_links = true;
+        let (asked, found) = asked_and_found(cfg, site);
+        assert_eq!(found, ["/a/", "/b/", "/b/extra.do", "/a/extra.do"]);
+        assert_eq!(times(&asked, "/a/extra.do"), 1);
+    }
+
+    /// #2459: with the option off, a name found in one folder is not tried in
+    /// the others.
+    #[test]
+    fn names_are_not_learned_when_turned_off() {
+        let site = |p: &str| match p {
+            "/a/" => answer(200, "a"),
+            "/b/" => answer(200, "<a href='extra.do'>x</a>"),
+            "/b/extra.do" | "/a/extra.do" => answer(200, "found"),
+            _ => answer(404, ""),
+        };
+        let mut cfg = learning_cfg(&["index"], &["a", "b"], &["php"]);
+        cfg.extract_links = true;
+        cfg.learn_names = false;
+        let (asked, found) = asked_and_found(cfg, site);
+        assert_eq!(found, ["/a/", "/b/", "/b/extra.do"]);
+        assert_eq!(times(&asked, "/a/extra.do"), 0);
+    }
+
+    /// #2459: an extension on the "except" list is not tried; without the
+    /// list the same run finds it.
+    #[test]
+    fn an_extension_on_the_except_list_is_not_asked_for() {
+        let site = |p: &str| match p {
+            "/index.do" => answer(200, "yes"),
+            _ => answer(404, ""),
+        };
+        let mut cfg = learning_cfg(&["index"], &[], &["php"]);
+        cfg.observed_extensions = vec!["do".into()];
+        cfg.extensions_except = vec!["do".into()];
+        let (asked, found) = asked_and_found(cfg, site);
+        assert_eq!(times(&asked, "/index.do"), 0);
+        assert!(found.is_empty(), "{found:?}");
+        let mut cfg = learning_cfg(&["index"], &[], &["php"]);
+        cfg.observed_extensions = vec!["do".into()];
+        let (asked, found) = asked_and_found(cfg, site);
+        assert_eq!(times(&asked, "/index.do"), 1);
+        assert_eq!(found, ["/index.do"]);
+    }
+
+    /// #2459: a name that is no result is not learned, so it is not tried in
+    /// the other folders.
+    #[test]
+    fn a_name_that_is_no_result_is_not_learned() {
+        let site = |p: &str| match p {
+            "/a/" => answer(200, "<a href='ghost.do'>x</a>"),
+            _ => answer(404, ""),
+        };
+        let mut cfg = learning_cfg(&["index"], &["a"], &["php"]);
+        cfg.extract_links = true;
+        let (asked, found) = asked_and_found(cfg, site);
+        assert_eq!(found, ["/a/"]);
+        assert_eq!(times(&asked, "/a/ghost.do"), 1);
+        assert_eq!(times(&asked, "/ghost.do"), 0);
+        assert_eq!(times(&asked, "/ghost.php"), 0);
+    }
+
+    /// #2459: a path is asked for once per run, though the site map's folder
+    /// is also a word and a link from the last folder names a path the word
+    /// list tried in the first.
+    #[test]
+    fn no_path_is_asked_for_twice() {
+        let site = |p: &str| match p {
+            "/a/" => answer(200, "<a href='/deep/'>x</a>"),
+            "/deep/" => answer(200, "<a href='/a/extra.php'>y</a>"),
+            _ => answer(404, ""),
+        };
+        let mut cfg = learning_cfg(&["extra"], &["a"], &["php"]);
+        cfg.extract_links = true;
+        cfg.known_dirs = vec!["/a/".into()];
+        let (asked, found) = asked_and_found(cfg, site);
+        assert_eq!(found, ["/a/", "/deep/"]);
+        assert_eq!(times(&asked, "/a/"), 1);
+        assert_eq!(times(&asked, "/a/extra.php"), 1);
+        // Only the run's own made-up probes are asked for more than once.
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for p in &asked {
+            *counts.entry(p.as_str()).or_default() += 1;
+        }
+        let twice: Vec<&&str> = counts
+            .iter()
+            .filter(|(_, n)| **n > 1)
+            .map(|(p, _)| p)
+            .collect();
+        assert!(twice.iter().all(|p| made_up(p)), "{twice:?}");
     }
 }

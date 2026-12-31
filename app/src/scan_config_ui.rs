@@ -6,6 +6,27 @@ use crate::theme;
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::scan::KB_ISSUE_TYPES;
 
+/// The switches of `scanner.audit_optimization`.
+fn optimization_switches(ui: &mut egui::Ui, o: &mut crate::scan_config::AuditOptimization) {
+    ui.checkbox(
+        &mut o.follow_redirections,
+        "Follow redirections where necessary",
+    );
+    ui.checkbox(
+        &mut o.consolidate_passive_issues,
+        "Consolidate frequently occurring passive issues",
+    );
+    ui.checkbox(
+        &mut o.skip_ineffective_checks,
+        "Skip checks unlikely to be effective due to insertion point's base value",
+    );
+    ui.checkbox(
+        &mut o.parallel_crawl_and_audit,
+        "Check pages passively while the crawl goes on",
+    )
+    .on_hover_text("The passive checks send nothing. With them beside the crawl the first issues are there within seconds. Off: nothing is checked before the whole crawl has ended.");
+}
+
 /// The scan configuration editor (crawl limits, issues reported, insertion
 /// point types, audit checks), used by Settings > Scanner and by the
 /// configuration library's New / Edit. `salt` keeps widget ids apart.
@@ -155,19 +176,7 @@ pub(crate) fn scan_config_editor(
     });
     ui.add_space(8.0);
     section(ui, "Audit optimization");
-    let o = &mut config.audit_optimization;
-    ui.checkbox(
-        &mut o.follow_redirections,
-        "Follow redirections where necessary",
-    );
-    ui.checkbox(
-        &mut o.consolidate_passive_issues,
-        "Consolidate frequently occurring passive issues",
-    );
-    ui.checkbox(
-        &mut o.skip_ineffective_checks,
-        "Skip checks unlikely to be effective due to insertion point's base value",
-    );
+    optimization_switches(ui, &mut config.audit_optimization);
     ui.checkbox(&mut config.maintain_session, "Maintain session")
         .on_hover_text("With an application login: each crawled item is audited with the current session, and when the session is lost during an item's audit the scan logs in again and audits the item once more. Costs one request per item.");
     ui.horizontal(|ui| {

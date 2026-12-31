@@ -79,6 +79,10 @@ pub fn specs() -> Vec<ToolSpec> {
                     "url": str_prop("start URL; discovery covers its directory, e.g. https://host/app/"),
                     "words": arr_prop("file and directory names to try (default: Burp's short lists or the built-in ones)", "string"),
                     "extensions": arr_prop("file extensions to try (default php, asp, aspx, jsp, html, txt, js, json, bak)", "string"),
+                    "observed_extensions": bool_prop("also try the extensions the site map and the results of this run show, except those in extensions_except (default true)"),
+                    "extensions_except": arr_prop("extensions to leave out of the observed ones (default png, jpg, jpeg, gif, svg, ico, bmp, css, woff, woff2, ttf, eot, map)", "string"),
+                    "observed_names": bool_prop("try the names of the site map, and walk the folders it knows under the start directory (default true)"),
+                    "learn_names": bool_prop("try the names of results in every folder as the run goes (default true)"),
                     "recurse": bool_prop("walk discovered directories (default true)"),
                     "max_depth": int_prop("directory depth limit (default 16)"),
                     "threads": int_prop("requests at once, 1-512 (default 50)"),
@@ -832,6 +836,10 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     if !exts.is_empty() {
         cfg.extensions = exts;
     }
+    let except = string_list(args.get("extensions_except"));
+    if !except.is_empty() {
+        cfg.extensions_except = except;
+    }
     let flag = |k: &str, d: bool| args.get(k).and_then(Value::as_bool).unwrap_or(d);
     let num = |k: &str, d: u64| as_u64(args.get(k)).unwrap_or(d) as usize;
     let nums = |k: &str| id_list(args.get(k));
@@ -846,6 +854,9 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     cfg.time_limit_secs = num("time_limit_seconds", default_limit) as u64;
     cfg.extract_links = flag("extract_links", true);
     cfg.slash_probe = !flag("one_request_per_word", false);
+    cfg.test_observed_names = flag("observed_names", true);
+    cfg.learn_names = flag("learn_names", true);
+    cfg.test_observed_extensions = flag("observed_extensions", true);
     cfg.match_status = nums("match_status").into_iter().map(|n| n as u16).collect();
     cfg.hide_status = nums("hide_status").into_iter().map(|n| n as u16).collect();
     cfg.hide_lengths = nums("hide_lengths")
@@ -853,6 +864,16 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         .map(|n| n as usize)
         .collect();
     let start_dir = cfg.start_dir.clone();
+    // The site map: its names, its extensions and its folders (#2459).
+    if cfg.test_observed_names || cfg.test_observed_extensions {
+        let obs = discovery::observed_on_site(ctx.shared, &origin, &start_dir);
+        if cfg.test_observed_names {
+            cfg.file_words.extend(obs.files);
+            cfg.dir_words.extend(obs.dirs);
+            cfg.known_dirs = obs.folders;
+        }
+        cfg.observed_extensions = obs.extensions;
+    }
     let prog = discovery::start(
         cfg,
         authority.to_string(),

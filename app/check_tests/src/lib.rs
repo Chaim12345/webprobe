@@ -38,6 +38,8 @@ mod discovered_pages_tests;
 #[cfg(test)]
 mod dom_route_tests;
 #[cfg(test)]
+mod early_passive_tests;
+#[cfg(test)]
 mod folder_copies_tests;
 #[cfg(test)]
 mod form_token_tests;
