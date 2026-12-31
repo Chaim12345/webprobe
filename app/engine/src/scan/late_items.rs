@@ -70,13 +70,14 @@ pub(super) fn crawl(
                     break 'starts;
                 }
                 memory.left = Some(left);
-                let (mut items, pages) = crawl_linked(shared, start, some, memory);
+                let (mut items, pages) =
+                    crawl_linked(shared, start, crate::crawled_pages::Way::Link, some, memory);
                 expanded.extend(pages);
                 if !items.is_empty() && items.iter().all(no_response) {
                     break 'starts;
                 }
                 let fetched = items.len();
-                expanded.extend(crate::crawl_forms::go_on(
+                expanded.extend(crate::crawl_hidden::go_on(
                     shared,
                     start,
                     &mut items,

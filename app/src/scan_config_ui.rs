@@ -49,6 +49,7 @@ pub(crate) fn scan_config_editor(
         ui.label("Maximum unique locations");
         ui.add(egui::DragValue::new(&mut config.crawl.max_locations).range(1..=100_000));
     });
+    hidden_links_row(ui, &mut config.crawl.hidden_links);
     ui.horizontal(|ui| {
         ui.label("Crawl strategy");
         egui::ComboBox::from_id_salt("crawl_strategy")
@@ -78,6 +79,11 @@ pub(crate) fn scan_config_editor(
     )
     .on_hover_text("Look for an OpenAPI or Swagger definition on each site, and request and audit the operations of one that is found. PUT, PATCH and DELETE operations are sent only with \"Send PUT, PATCH and DELETE requests\" on; otherwise the task's log names them.");
     ui.checkbox(
+        &mut config.crawl.pointer_elements,
+        "Click everything the mouse pointer shows as clickable",
+    )
+    .on_hover_text("The browser clicks buttons, menu items and whatever a script listens for a click on. With this it also clicks elements that only the pointer marks, on pages where one listener serves them all. The crawl takes longer.");
+    ui.checkbox(
         &mut config.crawl.other_hosts,
         "Load what pages need from other hosts",
     )
@@ -93,6 +99,11 @@ pub(crate) fn scan_config_editor(
         )
         .on_hover_text("Sent with the crawl's requests, and with the audit's requests made from them. For a client who wants to tell the test apart in the logs. A session handling rule that sets the header goes first.");
     });
+    ui.checkbox(
+        &mut config.crawl.login_failures,
+        "Try login forms with a made-up name",
+    )
+    .on_hover_text("Submit each login form with a random name and password, to see and audit what a failed login answers. Turn it off where failed logins raise an alarm or block the address. A given login is still used.");
     ui.checkbox(
         &mut config.crawl.self_register,
         "Sign up for an account when no login is given",
@@ -112,7 +123,7 @@ pub(crate) fn scan_config_editor(
         &mut config.crawl.extended_links,
         "Extended link discovery (WebProbe)",
     )
-    .on_hover_text("The static crawl also follows srcset and data-* attributes, endpoints quoted in scripts, source maps, URLs in JSON answers and well-known files such as security.txt and openapi.json (Katana style). Burp does not do this.");
+    .on_hover_text("The static crawl also follows srcset and data-* attributes, routes and endpoints named in scripts as it goes, source maps, URLs in JSON answers and well-known files such as security.txt and openapi.json (Katana style).");
     ui.horizontal(|ui| {
         ui.label("JavaScript crawl engine");
         const AUTO: &str = "Automatic (Obscura if installed, else Chromium)";
@@ -328,6 +339,15 @@ pub(crate) fn extra_checks(ui: &mut Ui, shared: &webprobe_core::net::Shared) {
     {
         shared.scan_cfg.extra_checks.store(on, Ordering::SeqCst);
     }
+}
+
+fn hidden_links_row(ui: &mut Ui, most: &mut usize) {
+    ui.horizontal(|ui| {
+        ui.label("Maximum hidden links to follow (0 = none)");
+        ui.add(egui::DragValue::new(most).range(0..=100_000));
+    })
+    .response
+    .on_hover_text("When the crawl has followed every link, it asks for the addresses that only comments and scripts name. Addresses that sign out or delete are left out.");
 }
 
 fn section(ui: &mut Ui, title: &str) {

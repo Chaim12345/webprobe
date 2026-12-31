@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use webprobe_crawl::crawl::further_buttons;
+use webprobe_crawl::crawl::{further_buttons, signs_in};
 use webprobe_crawl::page_forms::{PageForm, page_forms};
 use webprobe_support::diagnostics::{Field, Level};
 use webprobe_support::util;
@@ -36,7 +36,7 @@ fn is_page(e: &HistEntry) -> bool {
 /// page the browser \`opened\` had its forms submitted there, and what the run
 /// has \`audited\` is not requested again. Returns the pages whose links were
 /// followed.
-pub(crate) fn go_on(
+pub(crate) fn follow_pages(
     shared: &Arc<Shared>,
     start: &str,
     items: &mut Vec<HistEntry>,
@@ -82,7 +82,10 @@ pub(crate) fn go_on(
                     break;
                 }
                 let action = &form.spec.action;
-                if !same_origin(action, &origin) || !scope.follows(action) {
+                if !same_origin(action, &origin)
+                    || !scope.follows(action)
+                    || !limits.login_failures && signs_in(&form.spec)
+                {
                     continue;
                 }
                 let Some((target, raw)) = form.request(&origin, &at) else {
@@ -153,7 +156,7 @@ pub(crate) fn go_on(
             }
         }
         if !links.is_empty() && !ends(items.len()) {
-            let (found, followed) = crawl_linked(shared, start, &links, memory);
+            let (found, followed) = crawl_linked(shared, start, Way::Link, &links, memory);
             expanded.extend(followed);
             have.extend(found.iter().map(location));
             items.extend(found);
@@ -208,7 +211,7 @@ fn for_visitors(shared: &Arc<Shared>, page: &HistEntry, form: &PageForm) -> bool
     })
 }
 
-fn url_of(e: &HistEntry, path: &str) -> String {
+pub(crate) fn url_of(e: &HistEntry, path: &str) -> String {
     let service = webprobe_support::ext::HttpService::new(&e.host, e.port, e.https);
     format!("{}{path}", service.origin())
 }

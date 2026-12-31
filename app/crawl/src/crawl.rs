@@ -289,6 +289,37 @@ pub fn destructive(label: &str) -> bool {
         .any(|w| matches!(w, ["log" | "sign", "out" | "off"]))
 }
 
+/// What the address of a sign-up page or form says.
+pub const SIGN_UP_WORDS: [&str; 8] = [
+    "register",
+    "registration",
+    "signup",
+    "sign-up",
+    "sign_up",
+    "createaccount",
+    "create-account",
+    "/join",
+];
+
+/// Whether an address says that one signs up there.
+pub fn says_sign_up(address: &str) -> bool {
+    let address = address.to_ascii_lowercase();
+    SIGN_UP_WORDS.iter().any(|w| address.contains(w))
+}
+
+/// A form that signs someone in: one password and at most a name beside it,
+/// and no address that says it registers. The page may well: many a sign-up
+/// page has the login form in its header.
+pub fn signs_in(form: &FormSpec) -> bool {
+    let count = |kinds: &[&str]| {
+        let is = |f: &&FormField| kinds.iter().any(|k| f.kind.eq_ignore_ascii_case(k));
+        form.fields.iter().filter(is).count()
+    };
+    count(&["password"]) == 1
+        && count(&["text", "email", "tel"]) <= 1
+        && !says_sign_up(&form.action)
+}
+
 /// The submit buttons to use besides the first.
 pub fn further_buttons(f: &FormSpec) -> Vec<usize> {
     (1..f.buttons.len())

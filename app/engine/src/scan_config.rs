@@ -69,12 +69,21 @@ pub struct ProjectScanner {
     /// Sign up for an account when there is no session; on unless turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_self_register: Option<bool>,
+    /// Send made-up names to the login forms; on unless turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_login_failures: Option<bool>,
     /// The User-Agent of the crawl's requests; its own when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_user_agent: Option<String>,
     /// Let the crawled pages load what they need from other hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_other_hosts: Option<bool>,
+    /// How many addresses that only comments and scripts name are asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_hidden_links: Option<usize>,
+    /// Click whatever the mouse pointer shows as clickable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_pointer_elements: Option<bool>,
     /// Submit the forms the crawl finds; on unless turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_submit_forms: Option<bool>,
@@ -595,8 +604,11 @@ impl Default for ProjectScanner {
             crawl_robots: None,
             crawl_api_definitions: None,
             crawl_self_register: None,
+            crawl_login_failures: None,
             crawl_submit_forms: None,
             crawl_other_hosts: None,
+            crawl_pointer_elements: None,
+            crawl_hidden_links: None,
             crawl_user_agent: None,
             crawl_sitemap: None,
             crawl_engine: None,
@@ -944,6 +956,9 @@ pub struct CrawlLimits {
     /// session cookies given, make an account where the site has a sign-up
     /// form and crawl signed in with it.
     pub self_register: bool,
+    /// login_functions.trigger_login_failures: submit login forms too, with a
+    /// made-up name and password, to see what a failed login answers.
+    pub login_failures: bool,
     /// customization.submit_forms: submit the forms of the pages, filled in
     /// and as they are. Off, the crawl only follows links and clicks.
     pub submit_forms: bool,
@@ -952,6 +967,14 @@ pub struct CrawlLimits {
     /// scope. Burp's default is on. Here it is off, so that a scan reaches
     /// no host it was not given; the log names those that were refused.
     pub other_hosts: bool,
+    /// customization.request_speculative / maximum_speculative_links: how many
+    /// addresses that no link leads to, and that a comment or a script names,
+    /// the crawl asks for when it has done the rest. 0 for none.
+    pub hidden_links: usize,
+    /// customization.allow_all_pointer_cursor_elements: the browser clicks
+    /// every element the mouse pointer shows as clickable, not only controls
+    /// and what a script listens for a click on. Off, as in Burp.
+    pub pointer_elements: bool,
     /// customization.customize_user_agent / user_agent: the User-Agent of the
     /// crawl's requests, and so of the audit's that are made from them.
     /// Empty for the crawl's own.
@@ -1021,8 +1044,11 @@ impl Default for CrawlLimits {
             sitemap: true,
             api_definitions: true,
             self_register: true,
+            login_failures: true,
             submit_forms: true,
             other_hosts: false,
+            pointer_elements: false,
+            hidden_links: 1000,
             user_agent: String::new(),
             max_minutes: 150,
             max_requests: 0,
@@ -1264,8 +1290,11 @@ impl ScanConfig {
                 sitemap: s.crawl_sitemap.unwrap_or(d.sitemap),
                 api_definitions: s.crawl_api_definitions.unwrap_or(d.api_definitions),
                 self_register: s.crawl_self_register.unwrap_or(d.self_register),
+                login_failures: s.crawl_login_failures.unwrap_or(d.login_failures),
                 submit_forms: s.crawl_submit_forms.unwrap_or(d.submit_forms),
                 other_hosts: s.crawl_other_hosts.unwrap_or(d.other_hosts),
+                hidden_links: s.crawl_hidden_links.unwrap_or(d.hidden_links).min(100_000),
+                pointer_elements: s.crawl_pointer_elements.unwrap_or(d.pointer_elements),
                 user_agent: s.crawl_user_agent.clone().unwrap_or_default(),
                 max_minutes: s.crawl_max_minutes.unwrap_or(d.max_minutes),
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
@@ -1333,8 +1362,12 @@ impl ScanConfig {
         s.crawl_sitemap = Some(self.crawl.sitemap);
         s.crawl_api_definitions = Some(self.crawl.api_definitions).filter(|on| !on);
         s.crawl_self_register = Some(self.crawl.self_register).filter(|on| !on);
+        s.crawl_login_failures = Some(self.crawl.login_failures).filter(|on| !on);
         s.crawl_submit_forms = Some(self.crawl.submit_forms).filter(|on| !on);
         s.crawl_other_hosts = Some(self.crawl.other_hosts).filter(|on| *on);
+        let usual = CrawlLimits::default().hidden_links;
+        s.crawl_hidden_links = Some(self.crawl.hidden_links).filter(|n| *n != usual);
+        s.crawl_pointer_elements = Some(self.crawl.pointer_elements).filter(|on| *on);
         s.crawl_user_agent = Some(self.crawl.user_agent.clone()).filter(|a| !a.is_empty());
         s.crawl_engine = Some(self.crawl.engine.clone()).filter(|e| !e.is_empty());
         s.crawl_max_minutes = Some(self.crawl.max_minutes);
@@ -1442,11 +1475,15 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "parse_api_definitions": c.crawl.api_definitions,
                 "submit_forms": c.crawl.submit_forms,
                 "allow_out_of_scope_resources": c.crawl.other_hosts,
+                "allow_all_pointer_cursor_elements": c.crawl.pointer_elements,
+                "request_speculative": c.crawl.hidden_links > 0,
+                "maximum_speculative_links": c.crawl.hidden_links,
                 "customize_user_agent": !c.crawl.user_agent.is_empty(),
                 "user_agent": c.crawl.user_agent,
             },
             "login_functions": {
                 "attempt_to_self_register_a_user": c.crawl.self_register,
+                "trigger_login_failures": c.crawl.login_failures,
             },
             "crawl_project_option_overrides": c.crawl.timeouts.to_tree(),
             "error_handling": c.crawl.errors.to_tree(),
@@ -1786,8 +1823,11 @@ mod tests {
             sitemap: true,
             api_definitions: false,
             self_register: false,
+            login_failures: false,
             submit_forms: false,
             other_hosts: true,
+            pointer_elements: true,
+            hidden_links: 7,
             user_agent: "Acme test".into(),
             max_minutes: 10,
             max_requests: 500,
