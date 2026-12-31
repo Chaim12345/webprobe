@@ -20,6 +20,7 @@ pub mod collection_runs;
 pub mod collections;
 pub mod coordinator;
 pub mod crawled_ops;
+pub mod csrf_ops;
 pub mod cve_ops;
 pub mod fast_send;
 pub mod graph;

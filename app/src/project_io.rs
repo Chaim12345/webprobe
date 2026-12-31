@@ -796,6 +796,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             dock: Some(app.detail.dock_sel),
             split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
+            rep_arrangement: Some(app.repeater.arrangement.id().to_string()),
             map_split: Some(app.target.map_split),
             api_split: app.rops.api.response_share,
             site_map_tabs: Some(app.target.site_tabs),
@@ -1217,7 +1218,7 @@ pub(crate) fn apply_project_with(
                 // #972 review: a saved name that is not a valid server
                 // name is dropped and said, not sent as the host instead.
                 match r.sni.as_deref().map(str::trim) {
-                    Some(name) if net::sni_name_ok(name) => {
+                    Some(name) if net::sni_name_ok(name) || name == net::NO_SERVER_NAME => {
                         sni.insert(id, name.to_string());
                     }
                     Some(name) => app.shared.log(&format!(
@@ -1281,6 +1282,7 @@ pub(crate) fn apply_project_with(
                 }),
             })
             .collect();
+        net::made_tabs::fill_answers(&app.shared);
         app.repeater.bodies = bodies;
         app.repeater.sni = sni;
         app.rops.tab_options = tab_options;
@@ -1764,6 +1766,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     if let Some(v) = l.rep_split {
         app.repeater.split = v.clamp(0.15, 0.85);
+    }
+    if let Some(id) = &l.rep_arrangement {
+        use crate::tool_state::Arrangement;
+        app.repeater.arrangement = Arrangement::from_id(id).unwrap_or_default();
     }
     if let Some(v) = l.map_split {
         app.target.map_split = v.clamp(0.15, 0.85);

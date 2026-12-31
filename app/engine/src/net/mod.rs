@@ -348,7 +348,7 @@ pub use out_of_scope::{
 };
 #[cfg(any(test, feature = "test-support"))]
 mod sni_lab_tests;
-pub use sni::{effective_server_name_with, sni_name_ok};
+pub use sni::{NO_SERVER_NAME, config_naming, effective_server_name_with, sni_name_ok};
 #[cfg(any(test, feature = "test-support"))]
 pub use sni_lab_tests::{SniLog, tls_sni_lab};
 

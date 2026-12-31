@@ -102,8 +102,7 @@ fn connect(
             ctx.task_timeouts,
         )?;
         tcp.set_read_timeout(timeout).ok();
-        let name = super::sni::effective_server_name_with(to.host, ctx.sni.as_deref());
-        return super::legacy_tls::connect(shared, tcp, to.host, &name)
+        return super::legacy_tls::connect(shared, tcp, to.host, ctx.sni.as_deref())
             .map_err(|e| e.to_string().into());
     }
     let mut http1 = ctx.clone();

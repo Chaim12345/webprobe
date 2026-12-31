@@ -589,80 +589,6 @@ mod suite {
     }
 
     #[test]
-    fn csrf_poc_replays_the_body() {
-        let e = crate::net::HistEntry {
-            method: "POST".into(),
-            host: "h".into(),
-            port: 80,
-            path: "/change".into(),
-            req_raw: b"POST /change HTTP/1.1\r\nHost: h\r\n\r\nemail=a%40b.c&x=1"
-                .to_vec()
-                .into(),
-            ..Default::default()
-        };
-        let html = crate::ui::csrf_poc_html(&e);
-        assert!(
-            html.contains("action=\"http://h/change\"")
-                && html.contains("name=\"email\" value=\"a@b.c\""),
-            "{html}"
-        );
-    }
-
-    /// #1878: the page sends the message it was made from, or says what
-    /// differs; the body is not split at "&" whatever its type.
-    #[test]
-    fn a_csrf_page_follows_the_type_of_the_body() {
-        let page = |method: &str, kind: &str, body: &[u8]| {
-            let mut raw = format!("{method} /c HTTP/1.1\r\nHost: h\r\n").into_bytes();
-            if !kind.is_empty() {
-                raw.extend_from_slice(format!("Content-Type: {kind}\r\n").as_bytes());
-            }
-            raw.extend_from_slice(b"\r\n");
-            raw.extend_from_slice(body);
-            crate::ui::csrf_poc_html(&crate::net::HistEntry {
-                method: method.into(),
-                host: "h".into(),
-                port: 80,
-                path: "/c".into(),
-                req_raw: raw.into(),
-                ..Default::default()
-            })
-        };
-        let form = page("POST", "application/x-www-form-urlencoded", b"a=1+2%2B3&b");
-        assert!(form.contains("name=\"a\" value=\"1 2+3\""), "{form}");
-        assert!(form.contains("name=\"b\" value=\"\""), "{form}");
-        assert_eq!(form.matches("<!--").count(), 1, "{form}");
-        assert!(!form.contains("enctype"), "{form}");
-
-        let json = page("PUT", "application/json", br#"{"q":"a&b-->"}"#);
-        assert!(json.contains("enctype=\"text/plain\""), "{json}");
-        assert!(
-            json.contains("name=\"{&quot;q&quot;:&quot;a&amp;b--&gt;&quot;}\" value=\"\""),
-            "{json}"
-        );
-        // The method, the type and the added "=".
-        assert_eq!(json.matches("<!--").count(), 4, "{json}");
-
-        let multipart = b"--B\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\nx&y\r\n\
-            --B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\n\
-            Content-Type: image/png\r\n\r\n\xff\x00\r\n--B--\r\n";
-        let parts = page("POST", "multipart/form-data; boundary=B", multipart);
-        assert!(parts.contains("enctype=\"multipart/form-data\""), "{parts}");
-        assert!(parts.contains("name=\"n\" value=\"x&amp;y\""), "{parts}");
-        assert!(parts.contains("type=\"file\" name=\"f\""), "{parts}");
-        assert!(parts.contains("atob(\"/wA=\")"), "{parts}");
-        assert!(
-            parts.contains("new File([bytes], \"a.png\", { type: \"image/png\" })"),
-            "{parts}"
-        );
-        assert!(parts.contains("elements[1].files"), "{parts}");
-        assert_eq!(parts.matches("<!--").count(), 1, "{parts}");
-
-        let binary = page("POST", "application/octet-stream", b"\xff\xfe=");
-        assert!(binary.contains("not UTF-8 text"), "{binary}");
-    }
-
-    #[test]
     fn add_marker_wraps_the_selection() {
         assert_eq!(
             crate::ui::add_marker("q=apple", (2, 7)),
@@ -2140,6 +2066,9 @@ fn the_target_dialog_checks_host_port_and_sni() {
     d.sni_on = true;
     d.sni = "bad name".into();
     assert!(d.target().is_err());
+    // An empty name sends none.
+    d.sni = " ".into();
+    assert_eq!(d.target().unwrap().3.as_deref(), Some(net::NO_SERVER_NAME));
     d.sni = "front.test".into();
     assert_eq!(
         d.target(),
@@ -2641,7 +2570,15 @@ fn send_to_intruder_keeps_the_destination_and_the_host_header() {
     let curl = super::actions::curl_command_of(&e);
     assert!(curl.contains("$'http://127.0.0.1:8081/x'"), "{curl}");
     assert!(curl.contains("-H $'Host: other.test'"), "{curl}");
-    assert!(super::csrf_poc_html(&e).contains("action=\"http://127.0.0.1:8081/x\""));
+    super::actions::open_csrf_poc(&mut app, &e);
+    let poc = app.hist.csrf_poc.as_ref().expect("the CSRF PoC window");
+    assert!(
+        poc.page.contains("action=\"http://127.0.0.1:8081/x\""),
+        "{}",
+        poc.page
+    );
+    assert_eq!(poc.origin, "http://127.0.0.1:8081");
+    app.hist.csrf_poc = None;
 }
 
 /// #663: Send to Intruder opens a tab per request (the empty first tab is
@@ -4310,7 +4247,12 @@ mod dialog_key_tests {
             case(
                 "CSRF PoC generator",
                 Tab::Dashboard,
-                |a, _| a.hist.csrf_poc = Some("<html></html>".into()),
+                |a, _| {
+                    a.hist.csrf_poc = Some(crate::hist_view::CsrfPocWindow::new(
+                        "GET /x HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+                        "http://x".into(),
+                    ))
+                },
                 |a, _| a.hist.csrf_poc.is_some(),
             ),
             case(

@@ -21,7 +21,7 @@ pub(crate) use search_bar::{SearchBar, SearchFields, SearchKey};
 pub(crate) use settled::{settle, settled, typed, typing_ends};
 pub(crate) use severity_badge::{Severity, SeverityBadge};
 pub(crate) use split_button::SplitButton;
-pub(crate) use splitter::{hsplitter, vsplit_handle};
+pub(crate) use splitter::{hsplitter, row_split_handle, vsplit_handle};
 pub(crate) use task_card::TaskCard;
 pub(crate) use toggle_switch::ToggleSwitch;
 pub(crate) use underline_tabs::UnderlineTabs;

@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 use webprobe_session::history::Which;
 
-use crate::net::{HistRow, InterceptKind, RepTab, ScopeRule};
+use crate::net::{HistRow, InterceptKind, RepTab, ScopeRule, made_tabs};
 use crate::tasks::{self, TaskKind};
 
 use super::model::{ToolCall, ToolSpec};
@@ -386,7 +386,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "repeater_create",
-            "Create a Repeater tab with a raw request. Returns the tab id.",
+            "Create a Repeater tab with a raw request. Returns the tab id. When the history has an answer to exactly this request, the tab shows it (response_from_history is the item's id); otherwise the tab has no response until repeater_send sends it.",
             schema(
                 json!({
                     "name": str_prop("tab name"),
@@ -1824,8 +1824,7 @@ fn repeater_create(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         .map(str::to_string)
         .unwrap_or_else(|| format!("{host}:{port}"));
     let id = ctx.shared.rep.new_tab_id();
-    let mut tabs = ctx.shared.repeaters.lock();
-    tabs.push(RepTab {
+    let mut tab = RepTab {
         id,
         name: name.clone(),
         host: host.to_string(),
@@ -1838,8 +1837,17 @@ fn repeater_create(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         hist_pos: 0,
         response_sources: Vec::new(),
         ws: None,
-    });
-    ToolOutcome::ok(json!({"id": id, "name": name}).to_string())
+    };
+    let answer = made_tabs::answer_in_history(ctx.shared, &tab);
+    let answered_by = answer.as_ref().map(|(item, _)| *item);
+    if let Some((item, response)) = answer {
+        tab.response = Some(response);
+        tab.result_line = made_tabs::answered_by(item);
+    }
+    ctx.shared.repeaters.lock().push(tab);
+    ToolOutcome::ok(
+        json!({"id": id, "name": name, "response_from_history": answered_by}).to_string(),
+    )
 }
 
 fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {

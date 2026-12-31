@@ -32,6 +32,7 @@ mod intruder_tab;
 pub(crate) use intruder_tab::*;
 
 mod repeater;
+mod repeater_layout;
 pub(crate) use repeater::*;
 
 mod decoder;

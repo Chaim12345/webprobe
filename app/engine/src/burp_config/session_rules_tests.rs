@@ -594,3 +594,29 @@ fn an_action_of_the_library_is_read_by_its_name() {
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].contains("no macro") && notes[1].contains("skipped"));
 }
+
+/// In Burp's expression `.` stands for a line end too, in WebProbe's it does
+/// not: the import and the export both say so in the expression.
+#[test]
+fn an_expression_to_replace_means_the_same_after_import_and_export() {
+    for (burp, own) in [
+        ("k=.*", "(?s)k=.*"),
+        ("(?-s)X-Id: .*", "X-Id: .*"),
+        ("(?i)a.b", "(?s)(?i)a.b"),
+        ("v[0-9]", "v[0-9]"),
+    ] {
+        assert_eq!(by_line(burp), own);
+        assert_eq!(across_lines(own), burp);
+    }
+    let mut rule = SessionRule::new();
+    rule.action = MATCH_REPLACE.into();
+    rule.check = "X-Id: .*".into();
+    rule.value = "X-Id: 1".into();
+    for (regex, there) in [(true, "(?-s)X-Id: .*"), (false, "X-Id: .*")] {
+        rule.check_how.regex = regex;
+        let Ok(action) = action_json(&rule) else {
+            panic!("the rule has a form in Burp");
+        };
+        assert_eq!(action["match"], there);
+    }
+}

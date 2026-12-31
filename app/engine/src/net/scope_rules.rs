@@ -694,6 +694,7 @@ impl SessionCheck {
         let literal = (!self.regex).then(|| regex::escape(text));
         regex::bytes::RegexBuilder::new(literal.as_deref().unwrap_or(text))
             .case_insensitive(!self.case_sensitive)
+            .dot_matches_new_line(true)
             .build()
     }
 

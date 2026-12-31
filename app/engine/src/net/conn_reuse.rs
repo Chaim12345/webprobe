@@ -963,17 +963,17 @@ pub fn send_tls_inner(
                 webprobe_support::dns::read_timeout_ms_for(ctx.task_timeouts),
             ))
             .ok();
-            let server_name = super::sni::effective_server_name_with(host, ctx.sni.as_deref());
+            let sni = ctx.sni.as_deref();
             if super::legacy_tls::wanted(shared, host) {
                 // #1709: a host the user listed as speaking only old TLS.
-                super::legacy_tls::connect(shared, tcp, host, &server_name)
-                    .map_err(|e| e.to_string())?
+                super::legacy_tls::connect(shared, tcp, host, sni).map_err(|e| e.to_string())?
             } else {
+                let server_name = super::sni::effective_server_name_with(host, sni);
                 let name = rustls::pki_types::ServerName::try_from(server_name)
                     .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
-                let conn =
-                    rustls::ClientConnection::new(policy.config_with_choice(ctx_choice(ctx)), name)
-                        .map_err(|e| format!("configure upstream TLS: {e}"))?;
+                let offer = policy.config_with_choice(ctx_choice(ctx));
+                let conn = rustls::ClientConnection::new(super::config_naming(offer, sni), name)
+                    .map_err(|e| format!("configure upstream TLS: {e}"))?;
                 UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
             }
         }
@@ -1224,7 +1224,8 @@ pub fn new_tls_conn(
         host: host.to_string(),
         source,
     })?;
-    let conn = rustls::ClientConnection::new(policy.config_with_choice(ctx_choice(ctx)), name)
+    let offer = policy.config_with_choice(ctx_choice(ctx));
+    let conn = rustls::ClientConnection::new(super::config_naming(offer, ctx.sni.as_deref()), name)
         .map_err(|source| NetError::TlsConfig { source })?;
     Ok(UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(
         conn, tcp,

@@ -621,7 +621,8 @@ impl TargetDraft {
             .ok_or("Enter a port from 1 to 65535")?;
         let sni = if self.sni_on {
             let name = self.sni.trim();
-            if !webprobe_core::net::sni_name_ok(name) {
+            if !webprobe_core::net::sni_name_ok(name) && name != webprobe_core::net::NO_SERVER_NAME
+            {
                 return Err("The SNI name may hold only letters, digits, '.', '-' and '_'");
             }
             Some(name.to_string())
@@ -632,10 +633,48 @@ impl TargetDraft {
     }
 }
 
+/// How Repeater's request and response stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Arrangement {
+    #[default]
+    Columns,
+    Rows,
+    OneAtATime,
+}
+
+impl Arrangement {
+    pub(crate) const ALL: [Self; 3] = [Self::Columns, Self::Rows, Self::OneAtATime];
+
+    /// Its name in a project file.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Rows => "rows",
+            Self::OneAtATime => "one_at_a_time",
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
+
+/// One of Repeater's messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Pane {
+    #[default]
+    Request,
+    Response,
+}
+
 /// Repeater UI only. The separate repeater_ops::State also owns Intercept and
 /// WebSocket behavior and is deliberately not folded into this view state.
 pub struct RepeaterState {
+    /// The request's share of both panes.
     pub split: f32,
+    pub(crate) arrangement: Arrangement,
+    /// The pane that shows while one shows at a time.
+    pub(crate) front: Pane,
     pub req_pane: crate::msgpane::PaneState,
     pub resp_pane: crate::msgpane::PaneState,
     /// #972: "Configure target details" while open: the draft, for which
@@ -775,6 +814,8 @@ impl Default for RepeaterState {
     fn default() -> Self {
         Self {
             split: 0.5,
+            arrangement: Default::default(),
+            front: Default::default(),
             req_pane: crate::msgpane::PaneState {
                 view: 1,
                 ..Default::default()

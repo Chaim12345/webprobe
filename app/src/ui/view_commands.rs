@@ -2,7 +2,7 @@
 //! ([`crate::view_menu`]). With text selected, Decoder, Comparer and "Copy to
 //! file" take the selection.
 
-use super::{curl_command_of, entry_command, history_url, links_in_response};
+use super::{curl_command_of, entry_command, history_url, links_in_response, open_csrf_poc};
 use crate::feedback::{Level, toast};
 use crate::view_menu::{Asked, side_of};
 use crate::{App, net};
@@ -58,7 +58,7 @@ fn run(app: &mut App, ctx: &egui::Context, asked: &Asked) {
             let kind = webprobe_core::search::SearchKind::References;
             crate::search_view::locate(app, kind, history_url(e), String::new());
         }
-        "csrf_poc" => app.hist.csrf_poc = Some(super::csrf_poc_html(e)),
+        "csrf_poc" => open_csrf_poc(app, e),
         "guess_params" => (app.eng.guess).open_for(e.https, &e.host, e.port, &e.req_raw),
         "copy_url" => ctx.copy_text(history_url(e)),
         "copy_curl" => ctx.copy_text(curl_command_of(e)),

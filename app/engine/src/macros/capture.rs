@@ -65,7 +65,12 @@ impl Capture {
             Place::Expression(expression) if expression.is_empty() => return None,
             Place::Expression(expression) => {
                 let text = String::from_utf8_lossy(&response[from..]);
-                let found = regex::Regex::new(expression).ok()?.captures(&text)?;
+                // `.` stands for a line end too, as in Burp.
+                let expression = regex::RegexBuilder::new(expression)
+                    .dot_matches_new_line(true)
+                    .build()
+                    .ok()?;
+                let found = expression.captures(&text)?;
                 let value = found.get(1).or_else(|| found.get(0))?;
                 value.as_str().to_string()
             }
@@ -195,6 +200,13 @@ mod tests {
 
     const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nX-Token: hdr-5678\r\n\r\n\
         <a value=\"one\"><b sid='Ab%2B99'>X-Token: end";
+
+    #[test]
+    fn an_expression_reaches_over_a_line_end() {
+        let page = b"HTTP/1.1 200 OK\r\n\r\n<input name=token\n value='T-1'>";
+        let token = Capture::expression("t", "token.*?value='([^']*)'");
+        assert_eq!(token.find(page).as_deref(), Some("T-1"));
+    }
 
     fn between(start: Start, end: End) -> Capture {
         Capture {

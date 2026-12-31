@@ -303,6 +303,20 @@ pub(crate) fn curl_command_of(e: &net::HistEntry) -> String {
     crate::repeater_ops::curl_command(&e.req_raw, &history_url(e))
 }
 
+/// Engagement tools > Generate CSRF PoC: the window for an entry's request.
+/// Its page goes where the request was sent, which its Host header need not
+/// say (#1870); the window can change the request and make the page again.
+pub(crate) fn open_csrf_poc(app: &mut App, e: &net::HistEntry) {
+    let url = history_url(e);
+    let scheme = url.find("://").map_or(0, |at| at + 3);
+    let origin = match url[scheme..].find('/') {
+        Some(at) => url[..scheme + at].to_string(),
+        None => url,
+    };
+    let request = crate::reqfmt::request_for_tools(&e.req_raw);
+    app.hist.csrf_poc = Some(crate::hist_view::CsrfPocWindow::new(request, origin));
+}
+
 /// The item selected in Proxy history, which may still be open.
 fn selected_history_item(app: &App) -> Option<net::HistEntry> {
     let id = app.hist.sel?;

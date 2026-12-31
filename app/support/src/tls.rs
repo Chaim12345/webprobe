@@ -1037,6 +1037,10 @@ pub struct TlsNegotiation {
     pub tls_negotiation_behavior: String,
     /// Verify the server's certificate chain, name and validity.
     pub enforce_upstream_trust: bool,
+    /// Name no server in the handshake (no SNI extension). One of Burp's
+    /// user options, not of a project's, so it is left out while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disable_sni_extension: bool,
     /// #1709: hosts (exact, or `*.example.com`) reached through the legacy
     /// connector, which speaks TLS 1.0 to 1.2 with old cipher suites. Not
     /// one of Burp's keys, so it is left out of the JSON while empty.
@@ -1053,6 +1057,7 @@ impl Default for TlsNegotiation {
             enabled_protocols: Vec::new(),
             tls_negotiation_behavior: all_supported(),
             enforce_upstream_trust: false,
+            disable_sni_extension: false,
             legacy_tls_hosts: Vec::new(),
         }
     }
@@ -1221,6 +1226,7 @@ impl TlsNegotiation {
 
     fn finish(&self, config: &mut ClientConfig) {
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        config.enable_sni = !self.disable_sni_extension;
         if self.disable_ssl_session_resume {
             config.resumption = rustls::client::Resumption::disabled();
         }

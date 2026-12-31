@@ -12,6 +12,7 @@ pub mod child_env;
 pub mod compare;
 pub mod connections;
 pub mod copy_curl;
+pub mod csrf_poc;
 pub mod curl;
 pub mod dedup;
 pub mod diagnostics;

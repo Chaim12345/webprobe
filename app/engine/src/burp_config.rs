@@ -4056,11 +4056,40 @@ pub fn export_platform_auth(auth: &crate::net::platform_auth::PlatformAuth) -> V
     serde_json::to_value(auth).unwrap_or_default()
 }
 
+/// The one setting of `user_options.ssl` that is read: whether TLS
+/// connections name their server.
+const USER_SNI: &str = "disable_sni_extension";
+
+fn apply_user_tls(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    let negotiation = json.pointer("/user_options/ssl/negotiation");
+    let Some(off) = negotiation
+        .and_then(|section| section.get(USER_SNI))
+        .and_then(Value::as_bool)
+    else {
+        return;
+    };
+    let mut now = crate::net::tls_negotiation(shared);
+    now.disable_sni_extension = off;
+    if let Err(e) = crate::net::set_tls_negotiation(shared, now) {
+        notes.push(format!("ssl.negotiation.{USER_SNI}: {e}; not applied"));
+    }
+}
+
+/// Write that setting into a user options export.
+pub fn add_user_tls(
+    user_options: &mut Map<String, Value>,
+    negotiation: &webprobe_support::tls::TlsNegotiation,
+) {
+    let section = json!({USER_SNI: negotiation.disable_sni_extension});
+    user_options.insert("ssl".into(), json!({"negotiation": section}));
+}
+
 /// [`apply_connections`] for a whole user options file, straight into
 /// `shared`'s upstream routing. Nothing changes when the file has no
 /// `user_options.connections`.
 pub fn apply_user_connections(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
     apply_platform_auth_options(json, shared, notes);
+    apply_user_tls(json, shared, notes);
     let Some(conn) = json.pointer("/user_options/connections") else {
         return;
     };
@@ -4382,8 +4411,12 @@ fn note_unread_user_options(user_options: &Map<String, Value>, notes: &mut Vec<S
     for (key, value) in user_options {
         // `webprobe` (the desktop's own settings) is read by the desktop app.
         if !["misc", "connections", "webprobe"].contains(&key.as_str()) {
-            for path in setting_paths(value) {
-                unread(format!("{key}{path}"));
+            let read = format!("ssl.negotiation.{USER_SNI}");
+            let paths = setting_paths(value).into_iter();
+            for path in paths.map(|path| format!("{key}{path}")) {
+                if path != read {
+                    unread(path);
+                }
             }
         }
     }
@@ -6263,6 +6296,33 @@ mod tests {
                 .is_none()
         );
         assert_eq!(bad.len(), 1);
+    }
+
+    /// The server name switch is one of the user options; the rest of their
+    /// TLS section is named as unread.
+    #[test]
+    fn the_server_name_switch_is_a_user_option() {
+        let shared = Shared::in_memory();
+        let mut notes = Vec::new();
+        let file = json!({"user_options": {"ssl": {"negotiation": {
+            "disable_sni_extension": true, "other": 1
+        }}}});
+        apply_user_options(&file, &mut ApiConfig::default(), &mut notes);
+        apply_user_connections(&file, &shared, &mut notes);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("ssl.negotiation.other"), "{notes:?}");
+        let now = crate::net::tls_negotiation(&shared);
+        assert!(now.disable_sni_extension);
+        let mut out = Map::new();
+        add_user_tls(&mut out, &now);
+        assert_eq!(
+            out["ssl"]["negotiation"]["disable_sni_extension"],
+            json!(true)
+        );
+        // It is no project option, so a project's file has it only when on.
+        let mut project = json!({});
+        add_tls_negotiation_options(&mut project, &Default::default());
+        assert!(project["ssl"]["negotiation"].get(USER_SNI).is_none());
     }
 
     #[test]

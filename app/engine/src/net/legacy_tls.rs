@@ -52,16 +52,18 @@ pub fn hint(error: &str, host: &str) -> String {
     }
 }
 
-/// The TLS connection to a legacy host over `tcp`.
+/// The TLS connection to a legacy host over `tcp`; `sni` is the send's own
+/// server name, when it has one.
 #[cfg(feature = "legacy-tls")]
 pub fn connect(
     shared: &Shared,
     tcp: TcpStream,
     host: &str,
-    server_name: &str,
+    sni: Option<&str>,
 ) -> Result<UpstreamConn, NetError> {
     use openssl::ssl::{SslConnector, SslMethod, SslOptions, SslVerifyMode, SslVersion};
-    if super::tls_client::tls_negotiation(shared).enforce_upstream_trust {
+    let negotiation = super::tls_client::tls_negotiation(shared);
+    if negotiation.enforce_upstream_trust {
         return Err(NetError::Upstream(format!(
             "{host} is a legacy TLS host, and legacy TLS connections do not verify the server's certificate: turn off \"Verify upstream server certificates\" or take {host} off the legacy list"
         )));
@@ -83,9 +85,11 @@ pub fn connect(
     builder.set_options(SslOptions::from_bits_retain(0x4));
     let mut settings = builder.build().configure().map_err(config)?;
     settings.set_verify_hostname(false);
+    let server_name = super::sni::effective_server_name_with(host, sni);
     let is_ip = server_name.parse::<std::net::IpAddr>().is_ok();
-    settings.set_use_server_name_indication(!is_ip);
-    let stream = settings.connect(server_name, tcp).map_err(|e| {
+    let named = super::sni::names_server(!negotiation.disable_sni_extension, sni);
+    settings.set_use_server_name_indication(named && !is_ip);
+    let stream = settings.connect(&server_name, tcp).map_err(|e| {
         let e = e.to_string();
         let beyond = beyond_hint(&e);
         NetError::Upstream(format!("legacy TLS handshake with {host}: {e}{beyond}"))
@@ -185,7 +189,7 @@ pub fn connect(
     _shared: &Shared,
     _tcp: TcpStream,
     host: &str,
-    _server_name: &str,
+    _sni: Option<&str>,
 ) -> Result<UpstreamConn, NetError> {
     Err(NetError::Upstream(format!(
         "{host} is listed as a legacy TLS host, but this build has no legacy TLS support (build with --features legacy-tls)"

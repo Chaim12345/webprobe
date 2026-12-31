@@ -411,8 +411,11 @@ fn action_from(
         }
     } else if kind == MATCH_REPLACE_TYPE {
         rule.action = MATCH_REPLACE.into();
-        rule.check = text(action, "match").into();
         rule.check_how.regex = flag(action, "is_regex_match", false);
+        rule.check = match text(action, "match") {
+            expression if rule.check_how.regex => by_line(expression),
+            literal => literal.into(),
+        };
         rule.value = text(action, "replacement").into();
         let pattern = (rule.check.as_str(), rule.check_how.regex);
         if let Err(why) = webprobe_analysis::rules::edits_in_message(b"", pattern, &rule.value) {
@@ -841,6 +844,25 @@ fn put_run_macro(action: &mut Value, rule: &SessionRule) {
     }
 }
 
+/// An expression of Burp's to replace, in which `.` stands for a line end too,
+/// as WebProbe reads it, where it does not. One without `.` is as it was.
+fn by_line(expression: &str) -> String {
+    match expression.strip_prefix("(?-s)") {
+        Some(rest) => rest.into(),
+        None if !expression.contains('.') => expression.into(),
+        None => format!("(?s){expression}"),
+    }
+}
+
+/// The other way round of [`by_line`].
+fn across_lines(expression: &str) -> String {
+    match expression.strip_prefix("(?s)") {
+        Some(rest) => rest.into(),
+        None if !expression.contains('.') => expression.into(),
+        None => format!("(?-s){expression}"),
+    }
+}
+
 /// "check session" as `validate_session`.
 fn put_check(action: &mut Value, rule: &SessionRule) {
     let how = &rule.check_how;
@@ -933,7 +955,10 @@ fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
             "set_header"
         }
         MATCH_REPLACE => {
-            action["match"] = json!(rule.check);
+            action["match"] = match rule.check_how.regex {
+                true => json!(across_lines(&rule.check)),
+                false => json!(rule.check),
+            };
             action["is_regex_match"] = json!(rule.check_how.regex);
             action["replacement"] = json!(rule.value);
             MATCH_REPLACE_TYPE

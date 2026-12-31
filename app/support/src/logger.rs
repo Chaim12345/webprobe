@@ -266,6 +266,7 @@ impl CaptureSearch {
         }
         let re = regex::bytes::RegexBuilder::new(&self.term)
             .case_insensitive(!self.case_sensitive)
+            .dot_matches_new_line(true)
             .build()
             .ok();
         *last = Some((self.term.clone(), self.case_sensitive, re.clone()));

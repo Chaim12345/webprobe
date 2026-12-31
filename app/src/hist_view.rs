@@ -37,9 +37,9 @@ pub fn annotations_seen(
 }
 
 pub struct HistView {
-    /// History context-menu dialogs: the browser URL (title, url) and the CSRF PoC page.
+    /// History context-menu dialogs: the browser URL (title, url) and the CSRF PoC window.
     pub browser_url: Option<(String, String)>,
-    pub csrf_poc: Option<String>,
+    pub csrf_poc: Option<CsrfPocWindow>,
     /// Shared table state for proxy history (sort, filter, columns).
     pub table: table::TableState,
     /// Proxy HTTP history filter bar (B-01).
@@ -81,6 +81,50 @@ pub struct BuiltHistory {
     pub ids: std::collections::HashSet<u64>,
     pub truncated: bool,
     pub read_to: Cursor,
+}
+
+/// Engagement tools > Generate CSRF PoC: the request as the window edits it,
+/// the options, and the page made from them last.
+pub struct CsrfPocWindow {
+    /// The request, editable. A body that is not text comes back from
+    /// [`webprobe_core::util::restore_binary_body`] when the page is made.
+    pub request: String,
+    /// The origin the request's target is sent to, from the item it came from.
+    pub origin: String,
+    pub technique: webprobe_core::csrf_poc::Technique,
+    pub auto_submit: bool,
+    pub page: String,
+    pub warnings: Vec<String>,
+}
+
+impl CsrfPocWindow {
+    pub fn new(request: String, origin: String) -> CsrfPocWindow {
+        let mut window = CsrfPocWindow {
+            request,
+            origin,
+            technique: webprobe_core::csrf_poc::Technique::default(),
+            auto_submit: true,
+            page: String::new(),
+            warnings: Vec::new(),
+        };
+        window.generate();
+        window
+    }
+
+    /// The page again, from the request as the editor now holds it.
+    pub fn generate(&mut self) {
+        let request = webprobe_core::util::restore_binary_body(self.request.as_bytes());
+        let poc = webprobe_core::csrf_poc::generate(
+            &request,
+            &self.origin,
+            &webprobe_core::csrf_poc::Options {
+                technique: self.technique,
+                auto_submit: self.auto_submit,
+            },
+        );
+        self.page = poc.page;
+        self.warnings = poc.warnings;
+    }
 }
 
 impl HistView {

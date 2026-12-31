@@ -141,6 +141,11 @@ fn a_session_check_looks_only_where_it_is_told_to() {
     how.regex = true;
     assert!(how.finds("/Login.next", redirect).unwrap());
     assert!(how.finds("(", redirect).is_err());
+    // What is looked for can begin in one line and end in another.
+    let form = b"HTTP/1.1 200 OK\r\n\r\n<form>\n<input name=password>";
+    let mut across = only(false, true, false);
+    across.regex = true;
+    assert!(across.finds("<form.*password", form).unwrap());
     assert!(!how.finds("", redirect).unwrap());
 }
 

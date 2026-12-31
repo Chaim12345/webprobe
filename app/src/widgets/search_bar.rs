@@ -18,6 +18,8 @@ pub(crate) enum SearchKey {
 pub(crate) struct SearchFields<'a> {
     pub(crate) text: &'a mut String,
     pub(crate) case_sensitive: &'a mut bool,
+    /// The text is a regular expression.
+    pub(crate) regex: &'a mut bool,
     /// The current match, which the arrows step through.
     pub(crate) cur: &'a mut usize,
     /// Scroll the current match into view on the next frame.
@@ -71,6 +73,7 @@ impl<'a> SearchBar<'a> {
         let SearchFields {
             text,
             case_sensitive,
+            regex,
             cur,
             jump,
         } = fields;
@@ -92,6 +95,7 @@ impl<'a> SearchBar<'a> {
                 .config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
                 .ui(ui, |ui| {
                     ui.checkbox(case_sensitive, "Case sensitive");
+                    ui.checkbox(regex, "Regex");
                 });
             ui.add_space(2.0);
             if ui.add_enabled(highlights > 0, small("\u{2190}")).on_hover_text("Previous match").clicked() {
@@ -128,11 +132,12 @@ impl<'a> SearchBar<'a> {
                 step(true, cur, jump);
             }
             ui.add_space(8.0);
-            ui.label(
-                RichText::new(highlights_label(highlights))
-                    .size(12.0)
-                    .color(theme::ink_dim()),
-            );
+            let (said, ink) = if *regex && !text.is_empty() && regex::Regex::new(text).is_err() {
+                ("Invalid regex".to_string(), theme::bad())
+            } else {
+                (highlights_label(highlights), theme::ink_dim())
+            };
+            ui.label(RichText::new(said).size(12.0).color(ink));
         });
         if *cur >= highlights.max(1) {
             *cur = 0;
@@ -226,10 +231,12 @@ mod tests {
     /// to the following match and asks for it to be scrolled into view.
     #[test]
     fn next_from_the_focused_pane_steps_and_jumps() {
-        let (mut text, mut cs, mut cur, mut jump) = ("a".to_string(), false, 2, false);
+        let (mut text, mut cs, mut re, mut cur, mut jump) =
+            ("a".to_string(), false, false, 2, false);
         let fields = SearchFields {
             text: &mut text,
             case_sensitive: &mut cs,
+            regex: &mut re,
             cur: &mut cur,
             jump: &mut jump,
         };
@@ -245,10 +252,11 @@ mod tests {
     /// pointer elsewhere, the closure is never asked.
     #[test]
     fn a_pane_without_the_keyboard_leaves_the_hotkey() {
-        let (mut text, mut cs, mut cur, mut jump) = (String::new(), false, 1, false);
+        let (mut text, mut cs, mut re, mut cur, mut jump) = (String::new(), false, false, 1, false);
         let fields = SearchFields {
             text: &mut text,
             case_sensitive: &mut cs,
+            regex: &mut re,
             cur: &mut cur,
             jump: &mut jump,
         };

@@ -83,7 +83,7 @@ fn ask(
         tcp.set_read_timeout(read_timeout).ok();
         if super::legacy_tls::wanted(shared, host) {
             // #1709: a host listed as speaking only old TLS.
-            super::legacy_tls::connect(shared, tcp, host, host).map_err(|e| other(e.to_string()))?
+            super::legacy_tls::connect(shared, tcp, host, None).map_err(|e| other(e.to_string()))?
         } else {
             let name = rustls::pki_types::ServerName::try_from(host.to_string())
                 .map_err(|e| other(format!("invalid TLS name {host}: {e}")))?;

@@ -541,6 +541,7 @@ pub fn restore_tls_negotiation(
     let reduced = webprobe_support::tls::TlsNegotiation {
         enforce_upstream_trust: settings.enforce_upstream_trust,
         disable_ssl_session_resume: settings.disable_ssl_session_resume,
+        disable_sni_extension: settings.disable_sni_extension,
         ..Default::default()
     };
     let roots = shared.egress.tls_roots.lock().clone();

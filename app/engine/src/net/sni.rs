@@ -26,6 +26,36 @@ pub fn effective_server_name_with(host: &str, sni: Option<&str>) -> String {
         .unwrap_or_else(|| host.to_string())
 }
 
+/// The override that names no server at all, whatever the settings say.
+pub const NO_SERVER_NAME: &str = "";
+
+/// Whether a handshake names its server: `setting`, unless the send has an
+/// override of its own.
+pub(super) fn names_server(setting: bool, sni: Option<&str>) -> bool {
+    match sni {
+        Some(NO_SERVER_NAME) => false,
+        Some(name) => setting || sni_name_ok(name),
+        None => setting,
+    }
+}
+
+/// `config` for a send with this override. One that differs from the
+/// settings resumes no session: the server would leave out its certificate,
+/// or go on as the site another send had named.
+pub fn config_naming(
+    config: std::sync::Arc<rustls::ClientConfig>,
+    sni: Option<&str>,
+) -> std::sync::Arc<rustls::ClientConfig> {
+    let named = names_server(config.enable_sni, sni);
+    if named == config.enable_sni {
+        return config;
+    }
+    let mut own = (*config).clone();
+    own.enable_sni = named;
+    own.resumption = rustls::client::Resumption::disabled();
+    std::sync::Arc::new(own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +115,63 @@ mod tests {
         );
         // A context captured afterwards carries no name of its own.
         assert_eq!(SendContext::capture().sni, None);
+    }
+
+    /// The setting leaves the name out of every handshake but one with a
+    /// name of its own, and a send can leave it out by itself. Neither
+    /// takes a connection that was made the other way.
+    #[test]
+    fn a_handshake_can_name_no_server() {
+        let shared = Shared::new();
+        crate::scan_config::set_keep_alive(&shared, true);
+        let (port, log) = tls_sni_lab(&shared);
+        let send = |sni: Option<&str>| {
+            let ctx = SendContext::capture().with_sni(sni.map(str::to_string));
+            let request = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+            let up = send_tls_raw_with(&shared, &ctx, "localhost", port, request, None);
+            assert!(up.resp.is_some(), "{:?}", up.error);
+            let seen = log.lock();
+            let (connection, name, _) = seen.last().unwrap();
+            (*connection, name.clone())
+        };
+        let host = Some("localhost".to_string());
+        assert_eq!(send(None), (0, host.clone()));
+        assert_eq!(send(Some(NO_SERVER_NAME)), (1, None));
+        assert_eq!(send(None), (0, host));
+        let off = |disable_sni_extension| webprobe_support::tls::TlsNegotiation {
+            disable_sni_extension,
+            ..Default::default()
+        };
+        crate::net::set_tls_negotiation(&shared, off(true)).unwrap();
+        assert_eq!(send(None), (2, None));
+        assert_eq!(send(None), (2, None));
+        assert_eq!(send(Some("a.test")), (3, Some("a.test".to_string())));
+        crate::net::set_tls_negotiation(&shared, off(false)).unwrap();
+        assert_ne!(send(None).1, None);
+    }
+
+    /// Without a name in the handshake the certificate is still checked
+    /// against the host that was asked for.
+    #[test]
+    fn the_certificate_is_checked_without_a_name_too() {
+        let shared = Shared::new();
+        let (port, log) = tls_sni_lab(&shared);
+        let ca = rustls::pki_types::CertificateDer::from(shared.mitm.ca_der().to_vec());
+        shared.egress.tls_roots.lock().add(ca).unwrap();
+        let settings = webprobe_support::tls::TlsNegotiation {
+            enforce_upstream_trust: true,
+            disable_sni_extension: true,
+            ..Default::default()
+        };
+        crate::net::set_tls_negotiation(&shared, settings).unwrap();
+        let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        let up = send_tls_raw(&shared, "localhost", port, request);
+        assert!(up.resp.is_some(), "{:?}", up.error);
+        assert_eq!(log.lock()[0].1, None);
+        // The lab's certificate is for localhost.
+        let up = send_tls_raw(&shared, "127.0.0.1", port, request);
+        assert!(up.resp.is_none());
+        assert_eq!(log.lock().len(), 1);
     }
 
     #[test]

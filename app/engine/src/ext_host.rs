@@ -538,7 +538,9 @@ impl SendOpts {
         };
         SendOpts {
             mode,
-            sni: msg["sni"].as_str().map(str::to_string),
+            sni: (msg["sni"].as_str())
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
             timeout_ms: msg["responseTimeoutMs"].as_u64(),
             verify_upstream: msg["verifyUpstreamTls"].as_bool().unwrap_or(false),
             redirect,

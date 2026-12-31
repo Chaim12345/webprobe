@@ -6,9 +6,9 @@ use eframe::egui;
 
 /// A draggable vertical divider at `x` between two side-by-side panes.
 /// `frac` is the left pane's share of `total` width, kept within
-/// 0.15..0.85. The handle is 6 px wide around `x`; it shows the resize
-/// cursor and an orange line while hovered or dragged. AccessKit sees a
-/// `Splitter` named `id`.
+/// 0.15..0.85; a double click makes the panes equal. The handle is 6 px wide
+/// around `x`; it shows a small grip, and the resize cursor and an orange
+/// line while hovered or dragged. AccessKit sees a `Splitter` named `id`.
 pub(crate) fn vsplit_handle(
     ui: &mut egui::Ui,
     id: &str,
@@ -18,14 +18,50 @@ pub(crate) fn vsplit_handle(
     total: f32,
 ) -> egui::Response {
     let rect = egui::Rect::from_x_y_ranges((x - 3.0)..=(x + 3.0), y);
-    let drag = ui.interact(rect, egui::Id::unique(("vsplit", id)), egui::Sense::drag());
-    if drag.dragged() && total > 0.0 {
-        *frac = (*frac + drag.drag_delta().x / total).clamp(0.15, 0.85);
+    share_handle(ui, id, rect, true, frac, total)
+}
+
+/// [`vsplit_handle`] at `y` between two panes one above the other.
+pub(crate) fn row_split_handle(
+    ui: &mut egui::Ui,
+    id: &str,
+    y: f32,
+    x: std::ops::RangeInclusive<f32>,
+    frac: &mut f32,
+    total: f32,
+) -> egui::Response {
+    let rect = egui::Rect::from_x_y_ranges(x, (y - 3.0)..=(y + 3.0));
+    share_handle(ui, id, rect, false, frac, total)
+}
+
+fn share_handle(
+    ui: &egui::Ui,
+    id: &str,
+    rect: egui::Rect,
+    vertical: bool,
+    frac: &mut f32,
+    total: f32,
+) -> egui::Response {
+    let sense = egui::Sense::click_and_drag();
+    let drag = ui.interact(rect, egui::Id::unique(("vsplit", id)), sense);
+    if drag.double_clicked() {
+        *frac = 0.5;
+    } else if drag.dragged() && total > 0.0 {
+        let by = drag.drag_delta();
+        let by = if vertical { by.x } else { by.y };
+        *frac = (*frac + by / total).clamp(0.15, 0.85);
     }
+    let (size, cursor) = match vertical {
+        true => (egui::vec2(4.0, 28.0), egui::CursorIcon::ResizeHorizontal),
+        false => (egui::vec2(28.0, 4.0), egui::CursorIcon::ResizeVertical),
+    };
     if drag.hovered() || drag.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        ui.ctx().set_cursor_icon(cursor);
         ui.painter()
-            .vline(x, rect.y_range(), egui::Stroke::new(2.0, theme::accent()));
+            .rect_filled(rect.shrink(2.0), 0.0, theme::accent());
+    } else {
+        let grip = egui::Rect::from_center_size(rect.center(), size);
+        ui.painter().rect_filled(grip, 2.0, theme::ink_faint());
     }
     drag.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Splitter, true, id));
     drag

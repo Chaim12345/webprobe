@@ -229,6 +229,25 @@ fn repeater_send_shows_a_request_with_its_own_answer() {
     assert!(tab.response.as_deref().unwrap().ends_with(b"no"));
 }
 
+/// A tab made of a request that was sent before shows what came back.
+#[test]
+fn a_new_repeater_tab_shows_the_answer_the_history_has() {
+    let shared = Shared::in_memory();
+    let port = server(0);
+    let origin = format!("http://127.0.0.1:{port}/");
+    let request = format!("GET /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let args = json!({"host": "127.0.0.1", "port": port, "request": request});
+    let before = answer(&shared, "repeater_create", args.clone());
+    assert!(before["response_from_history"].is_null(), "{before}");
+    let sent = call(&shared, 0, &[origin], "send_one", args.clone());
+    assert_eq!(sent["ok"], true, "{sent}");
+    let made = answer(&shared, "repeater_create", args);
+    assert!(made["response_from_history"].is_u64(), "{made}");
+    let tabs = shared.repeaters.lock();
+    let tab = tabs.last().unwrap();
+    assert!(tab.response.as_deref().unwrap().ends_with(b"no"));
+}
+
 /// The Target scope stops a send the call's origins allow: an error, and no
 /// request is counted.
 #[test]

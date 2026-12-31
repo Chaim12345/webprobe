@@ -494,6 +494,7 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.extend(super::jwt_ops::specs());
     specs.extend(super::viewstate_ops::specs());
     specs.extend(super::short_names_ops::specs());
+    specs.extend(super::csrf_ops::specs());
     specs.extend(super::cve_ops::specs());
     specs.extend(super::sensitive_ops::specs());
     specs.extend(super::suite::specs());
@@ -771,6 +772,9 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         return outcome;
     }
     if let Some(outcome) = super::short_names_ops::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::csrf_ops::execute(ctx, call) {
         return outcome;
     }
     if let Some(outcome) = super::sensitive_ops::execute(ctx, call) {

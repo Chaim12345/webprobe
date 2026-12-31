@@ -133,8 +133,13 @@ fn a_match_is_replaced_in_every_part_of_the_request() {
         sent(vec![groups], &request),
         post("/v1/a", FORM, "v1=1", "v1=k")
     );
-    // Upper and lower case differ; an empty or a broken pattern does nothing.
-    for (pattern, regex) in [("V1", false), ("", false), ("", true), ("(", true)] {
+    // Case does not count, as in the Proxy's rules.
+    assert_eq!(
+        sent(vec![replacing("V1", false, "w")], &request),
+        post("/w/a", FORM, "w=1", "k=w")
+    );
+    // An empty or a broken pattern does nothing.
+    for (pattern, regex) in [("", false), ("", true), ("(", true)] {
         assert_eq!(
             sent(vec![replacing(pattern, regex, "x")], &request),
             request

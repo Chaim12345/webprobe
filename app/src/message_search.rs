@@ -34,7 +34,8 @@ impl Exchange for Row {
 }
 
 /// The term as an expression over bytes, so that a message that is not text
-/// is searched as it is. `None` when the user's own expression is invalid.
+/// is searched as it is. `.` stands for a line end too: what is looked for
+/// can begin in one line and end in another. `None` when the user's own expression is invalid.
 pub fn term(text: &str, regex: bool, case_sensitive: bool) -> Option<regex::bytes::Regex> {
     let pattern = if regex {
         text.to_owned()
@@ -43,6 +44,7 @@ pub fn term(text: &str, regex: bool, case_sensitive: bool) -> Option<regex::byte
     };
     regex::bytes::RegexBuilder::new(&pattern)
         .case_insensitive(!case_sensitive)
+        .dot_matches_new_line(true)
         .build()
         .ok()
 }
@@ -150,6 +152,14 @@ mod tests {
     }
 
     const MESSAGES: usize = READ_ONE_BY_ONE + 500;
+
+    #[test]
+    fn an_expression_reaches_over_a_line_end() {
+        let page = b"<form>\n<input name=token>";
+        assert!(term("<FORM.*token", true, false).unwrap().is_match(page));
+        assert!(!term("<FORM.*token", true, true).unwrap().is_match(page));
+        assert!(!term("<form.*token", false, false).unwrap().is_match(page));
+    }
 
     fn hash(n: usize) -> BodyHash {
         let mut hash = [0; 32];

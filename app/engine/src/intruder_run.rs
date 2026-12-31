@@ -371,6 +371,7 @@ impl CaptureFilter {
         };
         regex::bytes::RegexBuilder::new(&source)
             .case_insensitive(!self.case_sensitive)
+            .dot_matches_new_line(true)
             .size_limit(1 << 20)
             .build()
             .map(Some)
