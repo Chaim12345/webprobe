@@ -700,7 +700,7 @@ pub(crate) fn smart_decode(state: &mut crate::tool_state::DecoderState, stage: u
     if let Some((from, to)) = part {
         bytes = bytes[from..to].to_vec();
     }
-    let layers = crate::decoder_ops::smart_layers(&String::from_utf8_lossy(&bytes));
+    let layers = crate::decoder_ops::smart_layers(&bytes);
     if layers.is_empty() {
         state.error = if bytes.is_empty() {
             "nothing to decode".into()
@@ -1005,6 +1005,32 @@ mod tests {
         smart_decode(&mut state, 2);
         assert_eq!(state.chain.len(), 2, "plain text has no layer");
         assert!(!state.error.is_empty());
+    }
+
+    /// Smart decode reads gzip in Base64: the gzip bytes are a stage of their
+    /// own, kept as bytes though they are not text.
+    #[test]
+    fn smart_decode_shows_gzip_as_a_stage_of_its_own() {
+        let b64 =
+            crate::decoder_ops::apply(crate::decoder_ops::Op::GzipEncode, "user=admin").unwrap();
+        let mut state = crate::tool_state::DecoderState {
+            input: b64.into_bytes(),
+            ..Default::default()
+        };
+        smart_decode(&mut state, 0);
+        let made: Vec<&str> = state
+            .chain
+            .iter()
+            .filter_map(|s| s.step.as_ref())
+            .map(step_label)
+            .collect();
+        assert_eq!(made, ["Base64 decode", "Base64 GZIP -> UTF-8"]);
+        assert!(state.chain[0].bytes.starts_with(&[0x1f, 0x8b, 0x08]));
+        assert!(
+            String::from_utf8(state.chain[0].bytes.clone()).is_err(),
+            "the gzip bytes are kept as they are"
+        );
+        assert_eq!(state.output, b"user=admin");
     }
 
     /// #2095: a project keeps what made a stage, without the key.

@@ -117,12 +117,21 @@ pub fn apply_bytes(op: Op, input: &[u8]) -> Result<Vec<u8>, DecodeError> {
         Op::AsciiHexDecode => ascii_hex_decode_bytes(&text()),
         Op::GzipEncode => Ok(gzip_compress(input).map(|c| util::b64_encode(&c).into_bytes())?),
         Op::GzipDecode => {
-            use base64::Engine;
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(text().trim())
-                .map_err(|e| format!("expected base64-encoded GZIP: {e}"))?;
-            Ok(gzip_decompress(&compressed)?)
+            // Smart decode's gzip layer hands the raw gzip bytes here; the
+            // menus hand the Base64 text that GZIP encode made.
+            let decoded;
+            let compressed: &[u8] = if input.starts_with(&GZIP_MARK) {
+                input
+            } else {
+                use base64::Engine;
+                decoded = base64::engine::general_purpose::STANDARD
+                    .decode(text().trim())
+                    .map_err(|e| format!("expected base64-encoded GZIP: {e}"))?;
+                &decoded
+            };
+            Ok(gzip_decompress(compressed)?)
         }
+        Op::SmartDecode => smart_decode_bytes(input),
         Op::Hash(spec) => Ok(hash_list::digest_hex(spec, input).map(String::into_bytes)?),
         Op::Md5 => Ok(md5_hex(input.to_vec()).into_bytes()),
         Op::Sha1 => Ok(sha1_hex(input.to_vec()).into_bytes()),
@@ -500,6 +509,9 @@ fn binary_decode(input: &str) -> Result<String, String> {
 }
 
 // ---------- GZIP ----------
+
+/// How gzip data begins: the two magic bytes and "deflate", the only method.
+const GZIP_MARK: [u8; 3] = [0x1f, 0x8b, 0x08];
 
 /// Largest output a GZIP decode may produce (a zip bomb must not grow without
 /// bound; matches the proxy codec's per-body cap of 64 MiB).
@@ -900,46 +912,69 @@ fn sha512_hex(input: &str) -> String {
 
 /// Undo the one encoding layer Smart Decode guesses at.
 ///
-/// Fixed order — URL, HTML, Base64, hex. An escape says what it is, so text with
+/// Fixed order — gzip, URL, HTML, Base64, hex. Raw gzip data says what it is,
+/// and is checked by unpacking it. An escape says what it is, so text with
 /// `%2F` or `&lt;` anywhere in it has a layer, as a query string or a page has
 /// (`a+b` alone is left as it is: the `+` may be a plus). Base64 and hex look like
 /// words, so these are accepted only when they re-encode to exactly the input and
-/// decode to valid, non-empty UTF-8, which rejects inputs such as `deadbeef`
-/// (valid hex, non-text bytes).
+/// decode to valid, non-empty UTF-8 or to gzip that unpacks, which rejects inputs
+/// such as `deadbeef` (valid hex, non-text bytes).
 fn smart_decode(input: &str) -> Result<String, String> {
+    let bytes = smart_decode_bytes(input.as_bytes()).map_err(|e| e.0)?;
+    String::from_utf8(bytes).map_err(|_| "the decoded bytes are not UTF-8 text".into())
+}
+
+/// [`smart_decode`] on bytes, for what a gzip layer holds.
+fn smart_decode_bytes(input: &[u8]) -> Result<Vec<u8>, DecodeError> {
     if input.is_empty() {
         return Err("nothing to decode".into());
     }
     // The reason never repeats the input: it may be a secret, and the message
     // goes to logs and terminals.
     smart_layer(input)
-        .map(|(_, text)| text)
-        .ok_or_else(|| "no decoder layer recognised".into())
+        .map(|(_, bytes)| bytes)
+        .ok_or_else(|| DecodeError("no decoder layer recognised".into()))
 }
 
 /// Whether `input` has a `%XX` and every `%` in it starts one, so that `100% of`
 /// is no encoding and `100%25 of` is.
-fn has_url_escape(input: &str) -> bool {
-    let mut parts = input.as_bytes().split(|&b| b == b'%').skip(1).peekable();
+fn has_url_escape(input: &[u8]) -> bool {
+    let mut parts = input.split(|&b| b == b'%').skip(1).peekable();
     parts.peek().is_some()
         && parts.all(|after| {
             (after.first_chunk::<2>()).is_some_and(|x| x.iter().all(u8::is_ascii_hexdigit))
         })
 }
 
+/// Whether `bytes` are text, or gzip that unpacks: what a layer may give.
+fn is_text_or_gzip(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&GZIP_MARK) {
+        return gzip_decompress(bytes).is_ok();
+    }
+    std::str::from_utf8(bytes).is_ok()
+}
+
 /// The layer Smart decode sees on the outside of `input`: the operation that
-/// undoes it, and the text inside.
-fn smart_layer(input: &str) -> Option<(Op, String)> {
+/// undoes it, and the bytes inside.
+fn smart_layer(input: &[u8]) -> Option<(Op, Vec<u8>)> {
+    if input.starts_with(&GZIP_MARK) {
+        // Damaged or cut-off data is no layer, and the limit Gzip decode holds
+        // to holds here too.
+        return Some((Op::GzipDecode, gzip_decompress(input).ok()?));
+    }
+
     if has_url_escape(input) {
-        return Some((Op::UrlDecode, url_decode(input)));
+        return Some((Op::UrlDecode, url_decode_bytes(input)));
     }
 
-    let html = util::html_decode(input);
-    if html != input {
-        return Some((Op::HtmlDecode, html));
+    // HTML decode reads text, and a byte that is not text has no entity in it.
+    let text = String::from_utf8_lossy(input);
+    let html = util::html_decode(&text);
+    if html != text.as_ref() {
+        return Some((Op::HtmlDecode, html.into_bytes()));
     }
 
-    let cleaned: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let cleaned: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let b64_shaped = !cleaned.is_empty()
         && cleaned.len().is_multiple_of(4)
         && cleaned
@@ -947,24 +982,24 @@ fn smart_layer(input: &str) -> Option<(Op, String)> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
     if b64_shaped
         && let Ok(bytes) = util::b64_decode(&cleaned)
-        && let Ok(text) = String::from_utf8(bytes.clone())
-        && !text.is_empty()
-        && text != input
+        && is_text_or_gzip(&bytes)
+        && !bytes.is_empty()
+        && bytes != text.as_bytes()
         && util::b64_encode(&bytes) == cleaned
     {
-        return Some((Op::Base64Decode, text));
+        return Some((Op::Base64Decode, bytes));
     }
 
-    if input.len() >= 2
-        && input.len().is_multiple_of(2)
-        && input.bytes().all(|b| b.is_ascii_hexdigit())
-        && let Ok(bytes) = util::hex_decode(input)
-        && let Ok(text) = String::from_utf8(bytes.clone())
-        && !text.is_empty()
-        && text != input
-        && util::hex_encode(&bytes) == input.to_ascii_lowercase()
+    if text.len() >= 2
+        && text.len().is_multiple_of(2)
+        && text.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Ok(bytes) = util::hex_decode(&text)
+        && is_text_or_gzip(&bytes)
+        && !bytes.is_empty()
+        && bytes != text.as_bytes()
+        && util::hex_encode(&bytes) == text.to_ascii_lowercase()
     {
-        return Some((Op::AsciiHexDecode, text));
+        return Some((Op::AsciiHexDecode, bytes));
     }
 
     None
@@ -974,38 +1009,42 @@ fn smart_layer(input: &str) -> Option<(Op, String)> {
 pub const MAX_LAYERS: usize = 8;
 
 /// Undo encoding layers one after the other, as long as Smart decode sees
-/// one: each with the operation that undid it and the text it gave. Empty
+/// one: each with the operation that undid it and the bytes it gave. Empty
 /// when there is none.
 ///
 /// The user asked for the first layer. The next ones are taken only when
 /// they cannot well be chance: a short word or a number that happens to be
 /// valid Base64 or hex is the text that was looked for.
-pub fn smart_layers(input: &str) -> Vec<(Op, String)> {
-    let mut layers: Vec<(Op, String)> = Vec::new();
+pub fn smart_layers(input: &[u8]) -> Vec<(Op, Vec<u8>)> {
+    let mut layers: Vec<(Op, Vec<u8>)> = Vec::new();
     while layers.len() < MAX_LAYERS {
-        let from = layers.last().map_or(input, |(_, text)| text.as_str());
-        let Some((op, text)) = smart_layer(from) else {
+        let from = layers.last().map_or(input, |(_, bytes)| bytes.as_slice());
+        let Some((op, bytes)) = smart_layer(from) else {
             break;
         };
-        if !layers.is_empty() && !is_sure(op, from, &text) {
+        if !layers.is_empty() && !is_sure(op, from, &bytes) {
             break;
         }
-        layers.push((op, text));
+        layers.push((op, bytes));
     }
     layers
 }
 
 /// Whether `op` on `from` undid an encoding and not a coincidence.
-fn is_sure(op: Op, from: &str, text: &str) -> bool {
+fn is_sure(op: Op, from: &[u8], made: &[u8]) -> bool {
+    // Gzip that unpacked is no chance, whatever it held.
     let readable = || {
-        text.chars()
-            .all(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
+        made.starts_with(&GZIP_MARK)
+            || std::str::from_utf8(made).is_ok_and(|text| {
+                text.chars()
+                    .all(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
+            })
     };
     match op {
         Op::Base64Decode => from.len() >= 8 && readable(),
-        Op::AsciiHexDecode => {
-            from.len() >= 8 && !from.bytes().all(|b| b.is_ascii_digit()) && readable()
-        }
+        Op::AsciiHexDecode => from.len() >= 8 && !from.iter().all(u8::is_ascii_digit) && readable(),
+        // It reads text: other bytes would not come through whole.
+        Op::HtmlDecode => std::str::from_utf8(from).is_ok(),
         _ => true,
     }
 }
@@ -1316,7 +1355,7 @@ mod tests {
     #[test]
     fn smart_layers_go_on_until_the_text() {
         let ops = |input: &str| {
-            smart_layers(input)
+            smart_layers(input.as_bytes())
                 .into_iter()
                 .map(|(op, _)| op)
                 .collect::<Vec<_>>()
@@ -1328,25 +1367,25 @@ mod tests {
         // Escapes such as \\x41 are not a layer Smart decode reads (#925).
         assert_eq!(ops(&input.unwrap()), [Op::UrlDecode, Op::Base64Decode]);
         let hex = util::hex_encode(b"user=admin");
-        let layers = smart_layers(&util::b64_encode(hex.as_bytes()));
+        let layers = smart_layers(util::b64_encode(hex.as_bytes()).as_bytes());
         assert_eq!(
             layers,
             [
-                (Op::Base64Decode, hex),
-                (Op::AsciiHexDecode, "user=admin".to_string())
+                (Op::Base64Decode, hex.into_bytes()),
+                (Op::AsciiHexDecode, b"user=admin".to_vec())
             ]
         );
-        assert!(smart_layers("plain text").is_empty());
-        assert!(smart_layers("").is_empty());
+        assert!(smart_layers(b"plain text").is_empty());
+        assert!(smart_layers(b"").is_empty());
     }
 
     #[test]
     fn smart_layers_stop_at_a_word_or_a_number() {
         // The number is valid hex of text, and the word valid Base64 of text.
         for inner in ["20262122", "SGVs"] {
-            assert!(smart_layer(inner).is_some(), "{inner}");
-            let layers = smart_layers(&util::b64_encode(inner.as_bytes()));
-            assert_eq!(layers, [(Op::Base64Decode, inner.to_string())]);
+            assert!(smart_layer(inner.as_bytes()).is_some(), "{inner}");
+            let layers = smart_layers(util::b64_encode(inner.as_bytes()).as_bytes());
+            assert_eq!(layers, [(Op::Base64Decode, inner.as_bytes().to_vec())]);
         }
     }
 
@@ -1356,7 +1395,99 @@ mod tests {
         for _ in 0..12 {
             text = text.replace('%', "%25").replace(' ', "%20");
         }
-        assert_eq!(smart_layers(&text).len(), MAX_LAYERS);
+        assert_eq!(smart_layers(text.as_bytes()).len(), MAX_LAYERS);
+    }
+
+    /// The operations of the layers of `input`.
+    fn smart_ops(input: &[u8]) -> Vec<Op> {
+        smart_layers(input).into_iter().map(|(op, _)| op).collect()
+    }
+
+    #[test]
+    fn smart_decode_reads_gzip_in_base64_hex_and_raw() {
+        let gz = gzip_compress(b"user=admin&id=7").unwrap();
+        let inside = b"user=admin&id=7".to_vec();
+        let b64 = util::b64_encode(&gz);
+        assert_eq!(
+            smart_layers(b64.as_bytes()),
+            [
+                (Op::Base64Decode, gz.clone()),
+                (Op::GzipDecode, inside.clone())
+            ]
+        );
+        let hex = util::hex_encode(&gz);
+        assert_eq!(
+            smart_layers(hex.as_bytes()),
+            [
+                (Op::AsciiHexDecode, gz.clone()),
+                (Op::GzipDecode, inside.clone())
+            ]
+        );
+        assert_eq!(smart_layers(&gz), [(Op::GzipDecode, inside)]);
+        // One layer is all the text API undoes: the gzip bytes are not text.
+        assert!(apply(Op::SmartDecode, &b64).is_err());
+    }
+
+    #[test]
+    fn smart_decode_reads_gzip_under_url_encoding_and_gzip_of_encoded_text() {
+        let gz = gzip_compress(b"user=admin").unwrap();
+        let b64 = util::b64_encode(&gz);
+        // Base64 of gzip, URL-encoded once more.
+        assert_eq!(
+            smart_ops(url_encode(&b64).as_bytes()),
+            [Op::UrlDecode, Op::Base64Decode, Op::GzipDecode]
+        );
+        // What the gzip holds is a layer of its own.
+        let inner = gzip_compress(b"a%20b%26c").unwrap();
+        assert_eq!(
+            smart_layers(util::b64_encode(&inner).as_bytes()),
+            [
+                (Op::Base64Decode, inner),
+                (Op::GzipDecode, b"a%20b%26c".to_vec()),
+                (Op::UrlDecode, b"a b&c".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn smart_decode_refuses_base64_of_random_bytes() {
+        // Not text, and not gzip either.
+        let bytes = [0x00, 0xfe, 0x10, 0x80, 0x01, 0xff];
+        assert!(smart_layers(util::b64_encode(&bytes).as_bytes()).is_empty());
+    }
+
+    /// A byte that is not text goes through the layer that is read as it is.
+    #[test]
+    fn smart_decode_keeps_bytes_that_are_not_text() {
+        let mut bytes = vec![0xff];
+        bytes.extend_from_slice(b"%41");
+        assert_eq!(smart_layers(&bytes), [(Op::UrlDecode, vec![0xff, b'A'])]);
+    }
+
+    /// HTML decode reads text only: a picture in gzip is not changed by it.
+    #[test]
+    fn smart_decode_does_not_change_binary_data_inside_gzip() {
+        let picture = b"\x89PNG\xff&lt;\xfe".to_vec();
+        let gz = gzip_compress(&picture).unwrap();
+        assert_eq!(smart_layers(&gz), [(Op::GzipDecode, picture)]);
+    }
+
+    #[test]
+    fn smart_decode_refuses_gzip_that_is_damaged_or_cut_off() {
+        let mut damaged = gzip_compress(b"payload").unwrap();
+        let last = damaged.len() - 8;
+        damaged[last] ^= 1;
+        assert!(smart_layers(&damaged).is_empty());
+        assert!(smart_layers(util::b64_encode(&damaged).as_bytes()).is_empty());
+        let whole = gzip_compress(b"payload").unwrap();
+        assert!(smart_layers(&whole[..whole.len() - 4]).is_empty());
+    }
+
+    #[test]
+    fn smart_decode_refuses_gzip_over_the_size_limit() {
+        let big = gzip_compress(&vec![0; MAX_GZIP_DECODE as usize + 1]).unwrap();
+        assert!(smart_layers(&big).is_empty());
+        assert!(smart_layers(util::b64_encode(&big).as_bytes()).is_empty());
     }
 
     #[test]
