@@ -945,11 +945,6 @@ pub fn csv_field(s: &str) -> String {
     webprobe_support::logger::csv_field(s)
 }
 
-/// Bash single-quoting.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// "Copy as curl command (bash)" for a request sent to `scheme://host:port`.
 pub fn curl_command(request: &[u8], https: bool, host: &str, port: u16) -> String {
     let parts = webprobe_support::util::parse_http(request);
@@ -968,25 +963,7 @@ pub fn curl_command(request: &[u8], https: bool, host: &str, port: u16) -> Strin
             if https { "https" } else { "http" }
         )
     };
-    let mut cmd = format!("curl -i -s -k -X {}", sh_quote(&parts.method));
-    for (k, v) in &parts.headers {
-        if k.eq_ignore_ascii_case("Content-Length") || k.eq_ignore_ascii_case("Connection") {
-            continue;
-        }
-        cmd.push_str(&format!(" -H {}", sh_quote(&format!("{k}: {v}"))));
-    }
-    let body = request
-        .get(parts.head_len.min(request.len())..)
-        .unwrap_or(&[]);
-    if !body.is_empty() {
-        cmd.push_str(&format!(
-            " --data-binary {}",
-            sh_quote(&String::from_utf8_lossy(body))
-        ));
-    }
-    cmd.push(' ');
-    cmd.push_str(&sh_quote(&url));
-    cmd
+    webprobe_support::copy_curl::command(request, &url, &["Content-Length", "Connection"])
 }
 
 /// Parse an Intruder target ("https://host:port") into (host, port, https).
@@ -2993,12 +2970,12 @@ mod tests {
         let req = b"POST /login?x=1 HTTP/1.1\r\nHost: example.test\r\nContent-Length: 9\r\nX-Q: it's\r\n\r\nuser=a&b";
         assert_eq!(
             curl_command(req, true, "example.test", 443),
-            "curl -i -s -k -X 'POST' -H 'Host: example.test' -H 'X-Q: it'\\''s' --data-binary 'user=a&b' 'https://example.test/login?x=1'"
+            "curl --path-as-is -i -s -k -X $'POST' \\\n    -H $'Host: example.test' -H $'X-Q: it\\'s' -H $'User-Agent:' -H $'Accept:' -H $'Content-Type:' \\\n    --data-binary $'user=a&b' \\\n    $'https://example.test/login?x=1'"
         );
         let get = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
         assert_eq!(
             curl_command(get, false, "127.0.0.1", 8000),
-            "curl -i -s -k -X 'GET' -H 'Host: h' 'http://127.0.0.1:8000/'"
+            "curl --path-as-is -i -s -k -X $'GET' \\\n    -H $'Host: h' -H $'User-Agent:' -H $'Accept:' \\\n    $'http://127.0.0.1:8000/'"
         );
         assert_eq!(
             parse_target("https://example.test"),

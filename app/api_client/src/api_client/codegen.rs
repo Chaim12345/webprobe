@@ -124,7 +124,7 @@ fn request(p: &Prepared) -> Request<'_> {
 pub fn generate(language: Language, p: &Prepared) -> String {
     let r = request(p);
     match language {
-        Language::Curl => curl(p, &r),
+        Language::Curl => curl(p),
         Language::Python => python(p, &r),
         Language::JavaScript => javascript(&r),
         Language::Go => go(&r),
@@ -135,17 +135,8 @@ pub fn generate(language: Language, p: &Prepared) -> String {
 
 // ---------------------------------------------------------------- curl
 
-fn curl(p: &Prepared, r: &Request<'_>) -> String {
-    let command = |raw: &[u8]| crate::intruder_run::curl_command(raw, p.https, &p.host, p.port);
-    if r.text().is_some() {
-        return command(&p.raw);
-    }
-    let head = &p.raw[..p.raw.len() - r.body.len()];
-    format!(
-        "# {BINARY_NOTE}\necho '{}' | base64 -d | {} --data-binary @-",
-        util::b64_encode(r.body),
-        command(head)
-    )
+fn curl(p: &Prepared) -> String {
+    crate::intruder_run::curl_command(&p.raw, p.https, &p.host, p.port)
 }
 
 // -------------------------------------------------------------- Python
@@ -516,9 +507,9 @@ mod tests {
             (
                 Language::Curl,
                 [
-                    "-X 'POST'",
-                    "-H 'X-Q: it'\\''s \"q\" \u{e9}'",
-                    "--data-binary 'o'\\''k\n\"\u{e9}\" $x'",
+                    "-X $'POST'",
+                    "-H $'X-Q: it\\'s \\\"q\\\" \\xc3\\xa9'",
+                    "--data-binary $'o\\'k\\x0a\\\"\\xc3\\xa9\\\" $x'",
                 ],
             ),
             (
@@ -575,12 +566,16 @@ mod tests {
         let p = prepared(b"PUT /f HTTP/1.1\r\nHost: api.test:8443\r\n\r\n\x00\xff\x01");
         for language in Language::ALL {
             let code = generate(language, &p);
+            assert_eq!(Language::parse(language.id()), Some(language));
+            if language == Language::Curl {
+                assert!(code.contains(r"printf -- '\x00\xff\x01'"), "{code}");
+                continue;
+            }
             assert!(
                 code.contains(&util::b64_encode(b"\x00\xff\x01")),
                 "{language:?}: {code}"
             );
             assert!(code.contains(BINARY_NOTE), "{language:?}: {code}");
-            assert_eq!(Language::parse(language.id()), Some(language));
         }
     }
 }
