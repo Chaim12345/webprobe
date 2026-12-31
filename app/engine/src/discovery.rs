@@ -27,7 +27,7 @@
 //! The engine lives here so the desktop dialog, `webprobe-headless discover`
 //! and the agent API run the same code.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -706,8 +706,8 @@ impl Learned {
             }
             return;
         }
-        if let Some((_, ext)) = name.rsplit_once('.') {
-            self.extension(ext);
+        if let Some(ext) = extension_of(name) {
+            self.extension(&ext);
         }
         // The stem is what the word lists hold: the part before the first dot.
         let stem = name.split('.').next().unwrap_or(name);
@@ -777,7 +777,7 @@ pub struct Observed {
     pub files: Vec<String>,
     /// Directory names, as the directory word list takes them.
     pub dirs: Vec<String>,
-    /// Extensions, without the dot and in lower case.
+    /// Extensions, without the dot and in lower case, the most used first.
     pub extensions: Vec<String>,
     /// Folders under the start directory, with their slash.
     pub folders: Vec<String>,
@@ -797,21 +797,35 @@ pub fn observed_on_site(shared: &crate::net::Shared, origin: &str, start_dir: &s
             .select(Which::All, |e| crate::net::history_host_is(e, origin)),
     );
     let (files, dirs) = observed_names(&entries, origin);
-    let mut extensions = BTreeSet::new();
+    let mut extensions: BTreeMap<String, usize> = BTreeMap::new();
     let mut folders = BTreeSet::new();
-    for e in &entries {
+    // What the site does not have says nothing about it.
+    for e in entries.iter().filter(|e| e.status != "404") {
         let path = e.path.split(['?', '#']).next().unwrap_or("");
-        if let Some((_, ext)) = path.rsplit('/').next().unwrap_or("").rsplit_once('.') {
-            extensions.insert(ext.to_ascii_lowercase());
+        if let Some(ext) = extension_of(path.rsplit('/').next().unwrap_or("")) {
+            *extensions.entry(ext).or_default() += 1;
         }
         folders.extend(folders_under(path, start_dir));
     }
+    // A run takes the first of them only: the most used come first.
+    let mut extensions: Vec<(String, usize)> = extensions.into_iter().collect();
+    extensions.sort_by_key(|(_, uses)| std::cmp::Reverse(*uses));
     Observed {
         files,
         dirs,
-        extensions: extensions.into_iter().collect(),
+        extensions: extensions.into_iter().map(|(ext, _)| ext).collect(),
         folders: folders.into_iter().collect(),
     }
+}
+
+/// The extension of a file name, in lower case. The end of a version (`v1.2`)
+/// or of a sentence is none.
+fn extension_of(name: &str) -> Option<String> {
+    let (_, ext) = name.rsplit_once('.')?;
+    let is_one = (1..=8).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ext.bytes().any(|b| b.is_ascii_alphabetic());
+    is_one.then(|| ext.to_ascii_lowercase())
 }
 
 /// The folders on the way to `path` that lie under `start_dir`, with their
@@ -2342,6 +2356,30 @@ mod tests {
         let links = |c: &mut DiscoveryConfig| c.extract_links = true;
         let got = results(COMMON, site, links, Arc::new(|_| true));
         assert_eq!(got, ["/news.txt", "/old/deep/file.txt"]);
+    }
+
+    /// #2459: a run takes 20 extensions of the site map at most, so those the
+    /// site uses most come first, and what is no extension takes no place.
+    #[test]
+    fn the_extensions_a_site_uses_most_come_first() {
+        let shared = crate::net::Shared::new();
+        let paths = [
+            ("/api/v1.2", "200"),
+            ("/a.Do", "200"),
+            ("/b.do", "200"),
+            ("/c.asp", "200"),
+            ("/gone.old", "404"),
+            ("/x.y z", "200"),
+        ];
+        shared.add_crawl_items(paths.map(|(path, status)| crate::net::HistEntry {
+            host: "site.test".into(),
+            port: 80,
+            path: path.into(),
+            status: status.into(),
+            ..Default::default()
+        }));
+        let seen = observed_on_site(&shared, "http://site.test", "/");
+        assert_eq!(seen.extensions, ["do", "asp"]);
     }
 
     /// #2459: the site map shows `/a/report.do`, so the run tries the `.do`

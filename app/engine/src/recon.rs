@@ -288,6 +288,8 @@ pub fn quick_discover(
         extensions: Vec::new(),
         test_variants: false,
         test_numbers: false,
+        learn_names: false,
+        test_observed_extensions: false,
         max_requests,
         ..Default::default()
     };
@@ -302,6 +304,8 @@ pub fn quick_discover(
         dir_words: dirs,
         test_variants: false,
         test_numbers: false,
+        learn_names: false,
+        test_observed_extensions: false,
         max_depth: 2,
         max_requests,
         ..Default::default()

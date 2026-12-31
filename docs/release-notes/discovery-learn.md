@@ -6,7 +6,9 @@ itself shows. It now learns from the site as it goes.
 - **Observed extensions.** The extensions of the site map and of this run's
   results are tried with every name, as well as the fixed list. Images, fonts
   and style sheets are left out by default (`png`, `jpg`, `css`, `woff2` and
-  so on); the desktop dialog and `--extensions-except` change that list.
+  so on); the desktop dialog and `--extensions-except` change that list. Of the
+  site map's extensions the most used come first, and a version number such as
+  `v1.2` counts as none.
 - **Names found during the run.** The name of each result is tried in every
   folder, the folders the run has walked already included. A folder that was
   walked before gets only the names and extensions that are new to it.
