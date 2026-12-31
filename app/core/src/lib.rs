@@ -59,6 +59,7 @@ pub use webprobe_engine::iis_short_names;
 pub use webprobe_engine::js_recon;
 pub use webprobe_engine::jwt_editor;
 pub use webprobe_engine::jwt_keys;
+pub use webprobe_engine::load_probe;
 pub use webprobe_engine::log_expr;
 pub use webprobe_engine::logger_export;
 pub use webprobe_engine::mr_script;
