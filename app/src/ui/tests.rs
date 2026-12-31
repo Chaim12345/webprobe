@@ -2140,6 +2140,9 @@ fn the_target_dialog_checks_host_port_and_sni() {
     d.sni_on = true;
     d.sni = "bad name".into();
     assert!(d.target().is_err());
+    // An empty name sends none.
+    d.sni = " ".into();
+    assert_eq!(d.target().unwrap().3.as_deref(), Some(net::NO_SERVER_NAME));
     d.sni = "front.test".into();
     assert_eq!(
         d.target(),

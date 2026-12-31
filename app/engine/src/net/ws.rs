@@ -1245,7 +1245,7 @@ fn connect_upgrade(
     let tcp = connect_tls_target(config, host, port)?;
     if super::legacy_tls::wanted(shared, host) {
         // #1709: a host listed as speaking only old TLS.
-        return super::legacy_tls::connect(shared, tcp, host, host).map_err(|e| broken(&e));
+        return super::legacy_tls::connect(shared, tcp, host, None).map_err(|e| broken(&e));
     }
     let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| broken(&e))?;
     let conn = rustls::ClientConnection::new(super::upgrade_tls_config(shared, host), name)

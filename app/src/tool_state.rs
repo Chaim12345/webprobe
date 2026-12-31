@@ -621,7 +621,8 @@ impl TargetDraft {
             .ok_or("Enter a port from 1 to 65535")?;
         let sni = if self.sni_on {
             let name = self.sni.trim();
-            if !webprobe_core::net::sni_name_ok(name) {
+            if !webprobe_core::net::sni_name_ok(name) && name != webprobe_core::net::NO_SERVER_NAME
+            {
                 return Err("The SNI name may hold only letters, digits, '.', '-' and '_'");
             }
             Some(name.to_string())
@@ -635,7 +636,11 @@ impl TargetDraft {
 /// Repeater UI only. The separate repeater_ops::State also owns Intercept and
 /// WebSocket behavior and is deliberately not folded into this view state.
 pub struct RepeaterState {
+    /// The request's share of both panes.
     pub split: f32,
+    pub(crate) arrangement: crate::ui::repeater_layout::Arrangement,
+    /// The pane that shows while one shows at a time.
+    pub(crate) front: crate::ui::repeater_layout::Pane,
     pub req_pane: crate::msgpane::PaneState,
     pub resp_pane: crate::msgpane::PaneState,
     /// #972: "Configure target details" while open: the draft, for which
@@ -775,6 +780,8 @@ impl Default for RepeaterState {
     fn default() -> Self {
         Self {
             split: 0.5,
+            arrangement: Default::default(),
+            front: Default::default(),
             req_pane: crate::msgpane::PaneState {
                 view: 1,
                 ..Default::default()

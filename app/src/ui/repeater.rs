@@ -302,6 +302,8 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(6.0);
+            repeater_layout::buttons(ui, &mut app.repeater.arrangement);
+            ui.add_space(6.0);
             let _ = ui
                 .add(
                     egui::Button::new(RichText::new(theme::icon::QUESTION).size(15.0)).frame(false),
@@ -333,346 +335,44 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         egui::Stroke::new(1.0, theme::line()),
     );
 
-    let (resp, shown) = {
+    let resp = {
         let reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-        (reps[i].response.clone(), (reps[i].id, reps[i].hist_pos))
+        reps[i].response.clone()
     };
-    // A streaming response shows in the tab before its request is in the
-    // tab's history: until then the heads are the request before's.
-    let interim = (!busy)
-        .then(|| net::interim::of_sent(&app.shared, shown.0, shown.1))
-        .flatten();
     let status_h = 26.0;
     let body_h = (ui.available_height() - status_h).max(120.0);
-    let dock_w = 32.0;
     // #1205: Repeater's rail adds Custom actions, kept as dock value 3 (2 is
     // "collapsed" for every rail).
-    let side_w = if app.detail.dock_sel < 2 || app.detail.dock_sel == 3 {
-        330.0
-    } else {
-        0.0
-    };
+    let side = app.detail.dock_sel < 2 || app.detail.dock_sel == 3;
+    let room = repeater_layout::fit(app.repeater.arrangement, ui.available_width(), side);
     let mut rep_action: Option<crate::repeater_ops::RepAction> = None;
-    // Request | response divider: draggable (Burp's split pane), kept in
-    // the project layout as a fraction of the two panes' width.
-    let panes_w = (ui.available_width() - side_w - dock_w).max(400.0);
-    let req_w = (panes_w * app.repeater.split).clamp(200.0, panes_w - 200.0);
-    let panes_top = ui.cursor().min;
     ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| {
+        // Clipped: whatever a cell holds, it cannot push the next one out.
         let mut sb = egui_extras::StripBuilder::new(ui)
-            .size(egui_extras::Size::exact(req_w))
-            .size(egui_extras::Size::remainder().at_least(200.0));
-        if side_w > 0.0 {
-            sb = sb.size(egui_extras::Size::exact(side_w));
+            .clip(true)
+            .size(egui_extras::Size::remainder());
+        if room.side {
+            sb = sb.size(egui_extras::Size::exact(repeater_layout::SIDE_WIDTH));
         }
-        sb.size(egui_extras::Size::exact(dock_w))
+        sb.size(egui_extras::Size::exact(repeater_layout::DOCK_WIDTH))
             .horizontal(|mut strip| {
                 strip.cell(|ui| {
-                    // E-06 "Paste URL as request" lands here before the editor
-                    // could take the paste.
-                    crate::repeater_ops::poll_paste_url(app, ui);
-                    let i = app
-                        .repeater
-                        .sel
-                        .min(app.shared.repeaters.lock().len().saturating_sub(1));
-                    let (tab_id, mut text, has_resp) = {
-                        let reps = app.shared.repeaters.lock();
-                        (
-                            reps[i].id,
-                            reps[i].request.clone(),
-                            reps[i].response.is_some(),
-                        )
-                    };
-                    // AR-09: the Hex tab and Send use this tab's own bytes.
-                    app.repeater.sync_body(tab_id, &text);
-                    app.repeater.req_pane.live_url_encode = app.rops.url_encode_live;
-                    // E-03: Burp's request-editor context menu.
-                    let rops = &mut app.rops;
-                    let ext_shared = app.shared.clone();
-                    let rep_service = {
-                        let reps = app.shared.repeaters.lock();
-                        webprobe_core::ext_host::HttpService::new(
-                            &reps[i].host,
-                            reps[i].port,
-                            reps[i].https,
-                        )
-                    };
-                    // Requests extension actions/editors gave back for this tab
-                    // (they run off the UI thread and arrive on a later frame).
-                    let ext_target = format!("Repeater:{}", app.shared.repeaters.lock()[i].id);
-                    // The extensions' message editors have the message shown,
-                    // with its response once that is complete (#1769).
-                    let whole = resp.as_ref().filter(|_| !busy);
-                    let ext_edit = crate::ext_menu::take_edit(&ext_target).or_else(|| {
-                        let shown = crate::ext_follow::Shown {
-                            tool: "Repeater",
-                            target: ext_target.clone(),
-                            version: whole.map_or((0, 0), net::TabResponse::identity),
-                            text: Some(&text),
-                        };
-                        app.ext.follow.show(&ext_shared, ui.ctx(), shown, || {
-                            let request = crate::ext_follow::request_of(&text);
-                            let (response, service) = (whole.cloned(), rep_service.clone());
-                            move |_: &net::Shared| {
-                                let more = response.as_ref().map_or(0, |r| r.len());
-                                crate::ext_follow::fits(request.len(), more).then(|| {
-                                    webprobe_core::ext_host::MenuMessage {
-                                        request,
-                                        response: response.map(|r| r.to_vec()),
-                                        service,
-                                        ..Default::default()
-                                    }
-                                })
-                            }
-                        })
-                    });
-                    app.repeater.req_pane.editors = app.ext.follow.editors(false);
-                    // Extension hotkeys of the message editor, while its text
-                    // has the keyboard (as of the last frame). Asked before
-                    // the editor is drawn, so a hotkey is not also typed
-                    // into it (Ctrl+U deletes to the start of the line).
-                    // The selection is located as for the menu: by its
-                    // first occurrence in the request.
-                    if app.repeater.req_pane.focused {
-                        let current = &text;
-                        let sel = app.repeater.req_pane.sel.and_then(|(a, b)| {
-                            (a < b).then(|| current.chars().skip(a).take(b - a).collect::<String>())
-                        });
-                        crate::ext_menu::hotkeys(
-                            ui,
-                            &ext_shared,
-                            "HTTP_MESSAGE_EDITOR",
-                            Some(&ext_target),
-                            || {
-                                let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
-                                let raw = crlf(current);
-                                let (start, end) = sel
-                                    .as_deref()
-                                    .map(crlf)
-                                    .and_then(|s| raw.find(&s).map(|a| (a, a + s.len())))
-                                    .unwrap_or((0, 0));
-                                Some(webprobe_core::ext_host::MenuContext {
-                                    tool: "Repeater".into(),
-                                    invocation: "MESSAGE_EDITOR_REQUEST".into(),
-                                    messages: vec![webprobe_core::ext_host::MenuMessage {
-                                        request: raw.into_bytes(),
-                                        response: None,
-                                        service: rep_service.clone(),
-                                        ..Default::default()
-                                    }],
-                                    editor: Some(("REQUEST".into(), start, end, start)),
-                                    ..Default::default()
-                                })
-                            },
-                        );
-                    }
-                    let mut menu = |ui: &mut Ui, sel: Option<String>| {
-                        if let Some(a) = crate::repeater_ops::request_menu(
-                            ui,
-                            rops,
-                            sel.is_some(),
-                            sel.as_deref(),
-                            has_resp,
-                            !webprobe_core::tool_settings::get(&ext_shared).collaborator_off,
-                        ) {
-                            rep_action = Some(a);
+                    repeater_layout::panes(app, ui, room.arrangement, |app, ui, pane| match pane {
+                        repeater_layout::Pane::Request => {
+                            rep_action = request_pane(app, ui, resp.as_ref(), busy);
                         }
-                        // Montoya extensions' items, with the editor's selection
-                        // (located by its first occurrence in the request).
-                        let raw = ext_shared.repeaters.lock()[i]
-                            .request
-                            .replace("\r\n", "\n")
-                            .replace('\n', "\r\n")
-                            .into_bytes();
-                        let at = sel.as_deref().and_then(|s| {
-                            String::from_utf8_lossy(&raw)
-                                .find(&s.replace("\r\n", "\n").replace('\n', "\r\n"))
-                                .map(|a| (a, a + s.len()))
-                        });
-                        let (start, end) = at.unwrap_or((0, 0));
-                        let ctx = webprobe_core::ext_host::MenuContext {
-                            tool: "Repeater".into(),
-                            invocation: "MESSAGE_EDITOR_REQUEST".into(),
-                            messages: vec![webprobe_core::ext_host::MenuMessage {
-                                request: raw,
-                                response: None,
-                                service: rep_service.clone(),
-                                ..Default::default()
-                            }],
-                            editor: Some(("REQUEST".into(), start, end, start)),
-                            ..Default::default()
-                        };
-                        crate::ext_menu::submenu(ui, &ext_shared, &ctx, Some(&ext_target));
-                        crate::ext_menu::editor_items(
-                            ui,
-                            &ext_shared,
-                            &ctx.messages[0],
-                            "Repeater",
-                        );
-                    };
-                    if crate::msgpane::editable_pane_ex(
-                        ui,
-                        "rep_req",
-                        "Request",
-                        &mut text,
-                        &mut app.repeater.req_pane,
-                        body_h,
-                        Some(&mut menu),
-                    ) {
-                        app.repeater.capture_body(tab_id, &text);
-                        app.shared.repeaters.lock()[i].request = text;
-                    }
-                    if let Some(editor) = app.repeater.req_pane.editor_picked.take() {
-                        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
-                    }
-                    // An extension action that set the editor's request; a
-                    // binary body it gave is kept as bytes (AR-09).
-                    if let Some(raw) = ext_edit {
-                        let text = String::from_utf8_lossy(&raw).into_owned();
-                        util::remember_binary_body(&raw);
-                        app.repeater.capture_body(tab_id, &text);
-                        app.shared.repeaters.lock()[i].request = text;
-                    }
+                        repeater_layout::Pane::Response => {
+                            response_pane(app, ui, resp.as_ref(), busy);
+                        }
+                    });
                 });
-                strip.cell(|ui| {
-                    let r = ui.max_rect();
-                    ui.painter().vline(
-                        r.left(),
-                        r.y_range(),
-                        egui::Stroke::new(1.0, theme::line()),
-                    );
-                    let used = interim_line(ui, "rep_interim", interim.as_ref());
-                    app.repeater.resp_pane.stable = resp.as_ref().map(net::TabResponse::identity);
-                    let shared = &app.shared;
-                    let sel = app.repeater.sel;
-                    app.repeater.resp_pane.for_page(|| {
-                        let reps = shared.repeaters.lock();
-                        let r = reps.get(sel.min(reps.len().saturating_sub(1)))?;
-                        response_source(r)
-                    });
-                    if let Some(response) = &resp {
-                        offer_reflections(app, response);
-                        if busy {
-                            app.repeater.resp_pane.diff.offer_later();
-                        } else {
-                            offer_compare(app, response);
-                        }
-                    }
-                    app.repeater.resp_pane.editors = app.ext.follow.editors(true);
-                    // The exchange is copied only while a menu may be open.
-                    let asked = crate::dialog::popup_open(ui.ctx())
-                        || ui.input(|i| i.pointer.secondary_clicked());
-                    let entry = (asked.then(|| crate::repeater_ops::answered_entry(app))).flatten();
-                    let menu = entry.as_ref().map(|e| ViewMenu::new(app, "Repeater", || e.clone()));
-                    crate::view_menu::pane(menu.as_ref(), ui, "rep_resp", resp.as_deref(), &mut app.repeater.resp_pane, true, body_h - used, true);
-                    if let Some(menu) = menu {
-                        menu.finish(app, ui.ctx());
-                    }
-                    if let Some(editor) = app.repeater.resp_pane.editor_picked.take() {
-                        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
-                    }
-                });
-                if side_w > 0.0 {
-                    strip.cell(|ui| {
-                        let r = ui.max_rect();
-                        ui.painter().rect_filled(r, 0.0, theme::chrome());
-                        ui.painter().vline(
-                            r.left(),
-                            r.y_range(),
-                            egui::Stroke::new(1.0, theme::line()),
-                        );
-                        if app.detail.dock_sel == 3 {
-                            ui.add_space(6.0);
-                            egui::Frame::NONE
-                                .inner_margin(egui::Margin::symmetric(8, 0))
-                                .show(ui, |ui| {
-                                    use crate::custom_actions::{self, Intent};
-                                    let has_message = crate::repeater_ops::has_message(app);
-                                    let actions = app.bambdas.custom_actions();
-                                    let state = &mut app.rops.actions;
-                                    let asked =
-                                        custom_actions::panel(ui, state, &actions, has_message);
-                                    match asked {
-                                        Some(Intent::Run(n)) => {
-                                            let script = actions[n].clone();
-                                            match crate::repeater_ops::tab_exchange(app) {
-                                                Some(e) => app.rops.actions.start(&script, e),
-                                                None => feedback::toast(
-                                                    feedback::Level::Warn,
-                                                    "The Repeater tab has no request to run the action on",
-                                                ),
-                                            }
-                                        }
-                                        Some(Intent::NewAction) => {
-                                            app.bambdas.new_action();
-                                            app.tab = crate::ui::Tab::Extensions;
-                                            app.ext.sub = 4;
-                                        }
-                                        Some(Intent::Reload) => {
-                                            app.bambdas.refresh();
-                                        }
-                                        None => {}
-                                    }
-                                });
-                            return;
-                        }
-                        let req = {
-                            let reps = app.shared.repeaters.lock();
-                            let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-                            let r = &reps[i];
-                            app.detail.insp.tls = (r.https)
-                                .then(|| crate::net::tls_seen::last(&app.shared, &r.host, r.port))
-                                .flatten();
-                            r.request.clone()
-                        };
-                        let reqb = (!req.trim().is_empty()).then(|| req.into_bytes());
-                        if let Some(new) = crate::msgpane::inspector_ex(
-                            ui,
-                            "rep_insp",
-                            reqb.as_deref(),
-                            resp.as_deref(),
-                            &mut app.detail.insp,
-                            true,
-                        ) {
-                            let mut reps = app.shared.repeaters.lock();
-                            let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-                            reps[i].request = String::from_utf8_lossy(&new).into_owned();
-                        }
-                    });
+                if room.side {
+                    strip.cell(|ui| side_panel(app, ui, resp.as_ref()));
                 }
-                strip.cell(|ui| {
-                    let r = ui.max_rect();
-                    ui.painter().rect_filled(r, 0.0, theme::chrome());
-                    ui.painter().vline(
-                        r.left(),
-                        r.y_range(),
-                        egui::Stroke::new(1.0, theme::line()),
-                    );
-                    let active = match app.detail.dock_sel {
-                        3 => 2,
-                        2 => usize::MAX,
-                        v => v,
-                    };
-                    if let Some(i) = crate::msgpane::side_dock_of(
-                        ui,
-                        &["Inspector", "Notes", "Custom actions"],
-                        active,
-                    ) {
-                        let v = if i == 2 { 3 } else { i };
-                        app.detail.dock_sel = if app.detail.dock_sel == v { 2 } else { v };
-                    }
-                });
+                strip.cell(|ui| side_rail(app, ui));
             });
     });
-    crate::widgets::vsplit_handle(
-        ui,
-        "rep_split",
-        panes_top.x + req_w,
-        panes_top.y..=panes_top.y + body_h,
-        &mut app.repeater.split,
-        panes_w,
-    );
     if let Some(action) = rep_action {
         let ctx = ui.ctx().clone();
         run_repeater_action(app, &ctx, action);
@@ -699,6 +399,325 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(right).size(12.0).color(theme::ink_dim()));
         });
     });
+}
+
+/// The request's editor, with its menus and what extensions add to it.
+fn request_pane(
+    app: &mut App,
+    ui: &mut Ui,
+    resp: Option<&net::TabResponse>,
+    busy: bool,
+) -> Option<crate::repeater_ops::RepAction> {
+    let height = ui.available_height();
+    let mut action = None;
+    // E-06 "Paste URL as request" lands here before the editor
+    // could take the paste.
+    crate::repeater_ops::poll_paste_url(app, ui);
+    let i = app
+        .repeater
+        .sel
+        .min(app.shared.repeaters.lock().len().saturating_sub(1));
+    let (tab_id, mut text, has_resp) = {
+        let reps = app.shared.repeaters.lock();
+        (
+            reps[i].id,
+            reps[i].request.clone(),
+            reps[i].response.is_some(),
+        )
+    };
+    // AR-09: the Hex tab and Send use this tab's own bytes.
+    app.repeater.sync_body(tab_id, &text);
+    app.repeater.req_pane.live_url_encode = app.rops.url_encode_live;
+    // E-03: Burp's request-editor context menu.
+    let rops = &mut app.rops;
+    let ext_shared = app.shared.clone();
+    let rep_service = {
+        let reps = app.shared.repeaters.lock();
+        webprobe_core::ext_host::HttpService::new(&reps[i].host, reps[i].port, reps[i].https)
+    };
+    // Requests extension actions/editors gave back for this tab
+    // (they run off the UI thread and arrive on a later frame).
+    let ext_target = format!("Repeater:{}", app.shared.repeaters.lock()[i].id);
+    // The extensions' message editors have the message shown,
+    // with its response once that is complete (#1769).
+    let whole = resp.filter(|_| !busy);
+    let ext_edit = crate::ext_menu::take_edit(&ext_target).or_else(|| {
+        let shown = crate::ext_follow::Shown {
+            tool: "Repeater",
+            target: ext_target.clone(),
+            version: whole.map_or((0, 0), net::TabResponse::identity),
+            text: Some(&text),
+        };
+        app.ext.follow.show(&ext_shared, ui.ctx(), shown, || {
+            let request = crate::ext_follow::request_of(&text);
+            let (response, service) = (whole.cloned(), rep_service.clone());
+            move |_: &net::Shared| {
+                let more = response.as_ref().map_or(0, |r| r.len());
+                crate::ext_follow::fits(request.len(), more).then(|| {
+                    webprobe_core::ext_host::MenuMessage {
+                        request,
+                        response: response.map(|r| r.to_vec()),
+                        service,
+                        ..Default::default()
+                    }
+                })
+            }
+        })
+    });
+    app.repeater.req_pane.editors = app.ext.follow.editors(false);
+    // Extension hotkeys of the message editor, while its text
+    // has the keyboard (as of the last frame). Asked before
+    // the editor is drawn, so a hotkey is not also typed
+    // into it (Ctrl+U deletes to the start of the line).
+    // The selection is located as for the menu: by its
+    // first occurrence in the request.
+    if app.repeater.req_pane.focused {
+        let current = &text;
+        let sel = app.repeater.req_pane.sel.and_then(|(a, b)| {
+            (a < b).then(|| current.chars().skip(a).take(b - a).collect::<String>())
+        });
+        crate::ext_menu::hotkeys(
+            ui,
+            &ext_shared,
+            "HTTP_MESSAGE_EDITOR",
+            Some(&ext_target),
+            || {
+                let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+                let raw = crlf(current);
+                let (start, end) = sel
+                    .as_deref()
+                    .map(crlf)
+                    .and_then(|s| raw.find(&s).map(|a| (a, a + s.len())))
+                    .unwrap_or((0, 0));
+                Some(webprobe_core::ext_host::MenuContext {
+                    tool: "Repeater".into(),
+                    invocation: "MESSAGE_EDITOR_REQUEST".into(),
+                    messages: vec![webprobe_core::ext_host::MenuMessage {
+                        request: raw.into_bytes(),
+                        response: None,
+                        service: rep_service.clone(),
+                        ..Default::default()
+                    }],
+                    editor: Some(("REQUEST".into(), start, end, start)),
+                    ..Default::default()
+                })
+            },
+        );
+    }
+    let mut menu = |ui: &mut Ui, sel: Option<String>| {
+        if let Some(a) = crate::repeater_ops::request_menu(
+            ui,
+            rops,
+            sel.is_some(),
+            sel.as_deref(),
+            has_resp,
+            !webprobe_core::tool_settings::get(&ext_shared).collaborator_off,
+        ) {
+            action = Some(a);
+        }
+        // Montoya extensions' items, with the editor's selection
+        // (located by its first occurrence in the request).
+        let raw = ext_shared.repeaters.lock()[i]
+            .request
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n")
+            .into_bytes();
+        let at = sel.as_deref().and_then(|s| {
+            String::from_utf8_lossy(&raw)
+                .find(&s.replace("\r\n", "\n").replace('\n', "\r\n"))
+                .map(|a| (a, a + s.len()))
+        });
+        let (start, end) = at.unwrap_or((0, 0));
+        let ctx = webprobe_core::ext_host::MenuContext {
+            tool: "Repeater".into(),
+            invocation: "MESSAGE_EDITOR_REQUEST".into(),
+            messages: vec![webprobe_core::ext_host::MenuMessage {
+                request: raw,
+                response: None,
+                service: rep_service.clone(),
+                ..Default::default()
+            }],
+            editor: Some(("REQUEST".into(), start, end, start)),
+            ..Default::default()
+        };
+        crate::ext_menu::submenu(ui, &ext_shared, &ctx, Some(&ext_target));
+        crate::ext_menu::editor_items(ui, &ext_shared, &ctx.messages[0], "Repeater");
+    };
+    if crate::msgpane::editable_pane_ex(
+        ui,
+        "rep_req",
+        "Request",
+        &mut text,
+        &mut app.repeater.req_pane,
+        height,
+        Some(&mut menu),
+    ) {
+        app.repeater.capture_body(tab_id, &text);
+        app.shared.repeaters.lock()[i].request = text;
+    }
+    if let Some(editor) = app.repeater.req_pane.editor_picked.take() {
+        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
+    }
+    // An extension action that set the editor's request; a
+    // binary body it gave is kept as bytes (AR-09).
+    if let Some(raw) = ext_edit {
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        util::remember_binary_body(&raw);
+        app.repeater.capture_body(tab_id, &text);
+        app.shared.repeaters.lock()[i].request = text;
+    }
+    action
+}
+
+/// What an empty response pane says.
+const NO_RESPONSE: &str = "No response yet. Press Send to get one.";
+
+/// The response, or what of it has come so far.
+fn response_pane(app: &mut App, ui: &mut Ui, resp: Option<&net::TabResponse>, busy: bool) {
+    let height = ui.available_height();
+    let area = ui.available_rect_before_wrap();
+    let shown = {
+        let reps = app.shared.repeaters.lock();
+        let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+        (reps[i].id, reps[i].hist_pos)
+    };
+    // A streaming response shows in the tab before its request is in the
+    // tab's history: until then the heads are the request before's.
+    let interim = (!busy)
+        .then(|| net::interim::of_sent(&app.shared, shown.0, shown.1))
+        .flatten();
+    let used = interim_line(ui, "rep_interim", interim.as_ref());
+    app.repeater.resp_pane.stable = resp.map(net::TabResponse::identity);
+    let shared = &app.shared;
+    let sel = app.repeater.sel;
+    app.repeater.resp_pane.for_page(|| {
+        let reps = shared.repeaters.lock();
+        let r = reps.get(sel.min(reps.len().saturating_sub(1)))?;
+        response_source(r)
+    });
+    if let Some(response) = resp {
+        offer_reflections(app, response);
+        if busy {
+            app.repeater.resp_pane.diff.offer_later();
+        } else {
+            offer_compare(app, response);
+        }
+    }
+    app.repeater.resp_pane.editors = app.ext.follow.editors(true);
+    // The exchange is copied only while a menu may be open.
+    let asked = crate::dialog::popup_open(ui.ctx()) || ui.input(|i| i.pointer.secondary_clicked());
+    let entry = (asked.then(|| crate::repeater_ops::answered_entry(app))).flatten();
+    let menu = entry
+        .as_ref()
+        .map(|e| ViewMenu::new(app, "Repeater", || e.clone()));
+    crate::view_menu::pane(
+        menu.as_ref(),
+        ui,
+        "rep_resp",
+        resp.map(|r| &**r),
+        &mut app.repeater.resp_pane,
+        true,
+        height - used,
+        true,
+    );
+    if let Some(menu) = menu {
+        menu.finish(app, ui.ctx());
+    }
+    if let Some(editor) = app.repeater.resp_pane.editor_picked.take() {
+        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
+    }
+    if resp.is_none() && !busy {
+        ui.painter().text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            NO_RESPONSE,
+            egui::FontId::proportional(13.0),
+            theme::ink_dim(),
+        );
+    }
+}
+
+/// The Inspector, the notes or the custom actions, as the rail has it.
+fn side_panel(app: &mut App, ui: &mut Ui, resp: Option<&net::TabResponse>) {
+    let r = ui.max_rect();
+    ui.painter().rect_filled(r, 0.0, theme::chrome());
+    ui.painter()
+        .vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
+    if app.detail.dock_sel == 3 {
+        ui.add_space(6.0);
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(8, 0))
+            .show(ui, |ui| {
+                use crate::custom_actions::{self, Intent};
+                let has_message = crate::repeater_ops::has_message(app);
+                let actions = app.bambdas.custom_actions();
+                let state = &mut app.rops.actions;
+                let asked = custom_actions::panel(ui, state, &actions, has_message);
+                match asked {
+                    Some(Intent::Run(n)) => {
+                        let script = actions[n].clone();
+                        match crate::repeater_ops::tab_exchange(app) {
+                            Some(e) => app.rops.actions.start(&script, e),
+                            None => feedback::toast(
+                                feedback::Level::Warn,
+                                "The Repeater tab has no request to run the action on",
+                            ),
+                        }
+                    }
+                    Some(Intent::NewAction) => {
+                        app.bambdas.new_action();
+                        app.tab = crate::ui::Tab::Extensions;
+                        app.ext.sub = 4;
+                    }
+                    Some(Intent::Reload) => {
+                        app.bambdas.refresh();
+                    }
+                    None => {}
+                }
+            });
+        return;
+    }
+    let req = {
+        let reps = app.shared.repeaters.lock();
+        let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+        let r = &reps[i];
+        app.detail.insp.tls = (r.https)
+            .then(|| crate::net::tls_seen::last(&app.shared, &r.host, r.port))
+            .flatten();
+        r.request.clone()
+    };
+    let reqb = (!req.trim().is_empty()).then(|| req.into_bytes());
+    if let Some(new) = crate::msgpane::inspector_ex(
+        ui,
+        "rep_insp",
+        reqb.as_deref(),
+        resp.map(|r| &**r),
+        &mut app.detail.insp,
+        true,
+    ) {
+        let mut reps = app.shared.repeaters.lock();
+        let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+        reps[i].request = String::from_utf8_lossy(&new).into_owned();
+    }
+}
+
+/// The rail that opens and closes the side panel.
+fn side_rail(app: &mut App, ui: &mut Ui) {
+    let r = ui.max_rect();
+    ui.painter().rect_filled(r, 0.0, theme::chrome());
+    ui.painter()
+        .vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
+    let active = match app.detail.dock_sel {
+        3 => 2,
+        2 => usize::MAX,
+        v => v,
+    };
+    if let Some(i) =
+        crate::msgpane::side_dock_of(ui, &["Inspector", "Notes", "Custom actions"], active)
+    {
+        let v = if i == 2 { 3 } else { i };
+        app.detail.dock_sel = if app.detail.dock_sel == v { 2 } else { v };
+    }
 }
 
 /// The toolbar's "Target: ..." for a tab: its target, or "Not specified".
@@ -812,7 +831,10 @@ fn target_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.end_row();
                 if draft.https && draft.sni_on {
                     ui.label("SNI:");
-                    ui.text_edit_singleline(&mut draft.sni);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.sni)
+                            .hint_text("empty: send no server name"),
+                    );
                     ui.end_row();
                 }
             });
@@ -923,6 +945,8 @@ pub(crate) fn repeater_send(app: &mut App) {
 /// Send the tab with id `tab_id` (the selected one, or the one whose target
 /// the dialog just set, whatever is selected now).
 pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
+    // Where one pane shows at a time: the answer is what is waited for.
+    app.repeater.front = repeater_layout::Pane::Response;
     // #1871: the shortcut and the menu come here too. The answer on its way
     // would be lost without a word.
     if app.shared.rep.is_sending(tab_id) {

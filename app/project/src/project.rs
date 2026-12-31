@@ -2785,6 +2785,9 @@ pub struct ProjectLayout {
     /// Repeater request|response split (request share of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rep_split: Option<f32>,
+    /// How Repeater's request and response stand, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rep_arrangement: Option<String>,
     /// Site map tree | contents split (tree share of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_split: Option<f32>,
@@ -6434,6 +6437,7 @@ mod tests {
                 dock: Some(1),
                 split_detail: Some(300.0),
                 rep_split: Some(0.4),
+                rep_arrangement: Some("rows".into()),
                 map_split: Some(0.3),
                 api_split: Some(0.6),
                 site_map_tabs: Some(true),

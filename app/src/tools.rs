@@ -1145,6 +1145,13 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
         &mut now.disable_ssl_session_resume,
         "Disable TLS session resume",
     );
+    ui.checkbox(
+        &mut now.disable_sni_extension,
+        "Do not send the server name (SNI)",
+    )
+    .on_hover_text(
+        "Shows which site and certificate a server answers with when no name is asked for.",
+    );
     for line in now.unsupported() {
         ui.label(
             RichText::new(line)
@@ -2320,6 +2327,10 @@ pub(crate) fn save_user_options(app: &mut App, path: &str) {
         .and_then(serde_json::Value::as_object_mut)
     {
         user.insert("connections".to_string(), connections);
+        webprobe_core::burp_config::add_user_tls(
+            user,
+            &webprobe_core::net::tls_negotiation(&app.shared),
+        );
         crate::ui_prefs::with(|p| crate::editor_options::put(user, &p.editor));
         user.insert("webprobe".to_string(), crate::ui_prefs::user_options_json());
     }

@@ -82,8 +82,7 @@ impl Wire {
                 ctx.task_timeouts,
             )
             .map_err(|e| failed(e.to_string()))?;
-            let name = net::effective_server_name_with(host, None);
-            net::legacy_tls::connect(shared, tcp, host, &name).map_err(|e| failed(e.to_string()))?
+            net::legacy_tls::connect(shared, tcp, host, None).map_err(|e| failed(e.to_string()))?
         } else {
             let policy = EffectiveTlsPolicy::capture(shared, host);
             net::new_tls_conn(&policy, &config, &ctx, host, *port)

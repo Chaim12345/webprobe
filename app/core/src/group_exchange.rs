@@ -131,8 +131,7 @@ pub(crate) fn open_conn(
         if http2 {
             return Err(ConnectError::NoHttp2);
         }
-        let server = net::effective_server_name_with(host, sni);
-        return net::legacy_tls::connect(shared, tcp, host, &server)
+        return net::legacy_tls::connect(shared, tcp, host, sni)
             .map_err(|e| ConnectError::Handshake(e.to_string()));
     }
     let mut cfg = (*net::tls_client_config_base(shared, host)).clone();
@@ -148,7 +147,8 @@ pub(crate) fn open_conn(
             host: host.to_string(),
             reason: e.to_string(),
         })?;
-    let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name)
+    let cfg = net::config_naming(std::sync::Arc::new(cfg), sni);
+    let conn = rustls::ClientConnection::new(cfg, name)
         .map_err(|e| ConnectError::TlsConfig(e.to_string()))?;
     let mut tls = rustls::StreamOwned::new(conn, tcp);
     while tls.conn.is_handshaking() {
@@ -306,5 +306,47 @@ mod legacy_tls_tests {
         let _ = conn.read_to_end(&mut resp);
         assert!(resp.ends_with(b"ok"), "{}", String::from_utf8_lossy(&resp));
         assert_eq!(versions.lock().last().map(String::as_str), Some("TLSv1"));
+    }
+}
+
+#[cfg(test)]
+mod server_name_tests {
+    use super::*;
+    use std::io::Read;
+
+    /// The handshake of a group's connection, over either protocol, names
+    /// the host, the tab's own name or none.
+    #[test]
+    fn a_group_connection_can_name_no_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hellos = std::thread::spawn(move || {
+            let mut hellos = Vec::new();
+            for _ in 0..6 {
+                let mut hello = vec![0; 4096];
+                let (mut client, _) = listener.accept().unwrap();
+                let n = client.read(&mut hello).unwrap();
+                hello.truncate(n);
+                hellos.push(hello);
+            }
+            hellos
+        });
+        let shared = Shared::in_memory();
+        for http2 in [false, true] {
+            for sni in [None, Some("front.test"), Some(net::NO_SERVER_NAME)] {
+                assert!(open_conn(&shared, "localhost", port, true, http2, sni).is_err());
+            }
+        }
+        let names: Vec<Vec<&str>> = (hellos.join().unwrap().iter())
+            .map(|hello| {
+                let has = |name: &&str| hello.windows(name.len()).any(|w| w == name.as_bytes());
+                ["localhost", "front.test"]
+                    .into_iter()
+                    .filter(has)
+                    .collect()
+            })
+            .collect();
+        let once = [vec!["localhost"], vec!["front.test"], vec![]];
+        assert_eq!(names, [once.clone(), once].concat());
     }
 }

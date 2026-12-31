@@ -333,6 +333,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Use all supported protocols and ciphers",
             "Verify upstream server certificates",
             "Disable TLS session resume",
+            "Do not send the server name (SNI)",
             "Legacy TLS hosts",
             "Server TLS certificates",
             "Store private keys in the project file (as a Burp project does)",
