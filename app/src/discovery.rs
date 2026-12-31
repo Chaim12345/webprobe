@@ -281,6 +281,7 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                         ui.checkbox(&mut d.cfg.test_variants, "Test these variant extensions on discovered files:");
                         ui.add(egui::TextEdit::singleline(&mut d.variants).desired_width(200.0));
                     });
+                    ui.checkbox(&mut d.cfg.test_numbers, "Test numbers next to the number in a discovered file's name");
                 });
                 egui::CollapsingHeader::new("Discovery engine").show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -448,6 +449,26 @@ mod tests {
         panic!("discovery did not finish");
     }
 
+    /// `send`, and every path it asks for is kept in `asked`.
+    fn recording(send: Sender, asked: Arc<std::sync::Mutex<Vec<String>>>) -> Sender {
+        Arc::new(move |req: &[u8]| {
+            let line = String::from_utf8_lossy(req).into_owned();
+            let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            asked.lock().unwrap().push(path);
+            send(req)
+        })
+    }
+
+    /// A run of one `png` word whose found names may have numbers next to
+    /// them: no variants, and not the bare word.
+    fn numbers_cfg(word: &str) -> DiscoveryConfig {
+        let mut c = cfg(&[word], &[]);
+        c.extensions = vec!["png".into()];
+        c.test_no_extension = false;
+        c.test_variants = false;
+        c
+    }
+
     fn cfg(files: &[&str], dirs: &[&str]) -> DiscoveryConfig {
         DiscoveryConfig {
             file_words: files.iter().map(|s| s.to_string()).collect(),
@@ -527,6 +548,7 @@ mod tests {
         let mut c = cfg(&["admin", "index", "missing"], &[]);
         c.head_first = true;
         c.test_variants = false;
+        c.test_numbers = false;
         let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
         wait(&p);
         let found = p.found.lock().clone();
@@ -559,6 +581,7 @@ mod tests {
         });
         let mut c = cfg(&["admin", "login"], &["secret"]);
         c.test_variants = false;
+        c.test_numbers = false;
         c.test_no_extension = false;
         c.hide_status = vec![403];
         c.hide_lengths = vec![5];
@@ -607,6 +630,7 @@ mod tests {
         let mut c = cfg(&["index"], &[]);
         c.start_dir = "/app/".into();
         c.test_variants = false;
+        c.test_numbers = false;
         c.extract_links = true;
         let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
         wait(&p);
@@ -680,6 +704,7 @@ mod tests {
         });
         let mut c = cfg(&["fu", "upload"], &[]);
         c.test_variants = false;
+        c.test_numbers = false;
         let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
         wait(&p);
         let paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
@@ -770,6 +795,128 @@ mod tests {
             "GET /admin/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
         )));
         assert_eq!(f.status, 200);
+    }
+
+    #[test]
+    fn the_numbers_next_to_a_found_number_are_tried_once_each() {
+        let port = serve(|p| match p {
+            "/img05.png" | "/img06.png" | "/img07.png" | "/img08.png" | "/img09.png" => {
+                (200, format!("photo {p}"))
+            }
+            _ => (404, "nope".into()),
+        });
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let p = start(
+            numbers_cfg("img07"),
+            format!("127.0.0.1:{port}"),
+            recording(tcp_sender(port), asked.clone()),
+        );
+        wait(&p);
+        let mut paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "/img05.png",
+                "/img06.png",
+                "/img07.png",
+                "/img08.png",
+                "/img09.png"
+            ]
+        );
+        // Each name of the series is asked for once. (The control request is
+        // asked again, to see that the server still answers as it did.)
+        let asked = asked.lock().unwrap().clone();
+        let mut names: Vec<&String> = asked.iter().filter(|p| p.ends_with(".png")).collect();
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "a name was asked twice: {asked:?}");
+    }
+
+    #[test]
+    fn a_page_for_every_name_gives_no_numbers() {
+        // Every name gets the same page (a single-page app), so `img07.png`
+        // is no result and its neighbours are not tried.
+        let port = serve(|_| (200, "<html>app shell</html>".into()));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let p = start(
+            numbers_cfg("img07"),
+            format!("127.0.0.1:{port}"),
+            recording(tcp_sender(port), asked.clone()),
+        );
+        wait(&p);
+        let found = p.found.lock().len();
+        assert_eq!(found, 0);
+        let asked = asked.lock().unwrap().clone();
+        assert!(asked.iter().any(|a| a == "/img07.png"), "{asked:?}");
+        assert!(!asked.iter().any(|a| a == "/img06.png"), "{asked:?}");
+    }
+
+    #[test]
+    fn one_series_of_numbers_stops_after_200_neighbours() {
+        /// `/shot` and digits and `.png`: a series that never ends.
+        fn photo(p: &str) -> (u16, String) {
+            let number = p.strip_prefix("/shot").and_then(|n| n.strip_suffix(".png"));
+            match number {
+                Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+                    (200, format!("photo {p}"))
+                }
+                _ => (404, "nope".into()),
+            }
+        }
+        let port = serve(photo);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let p = start(
+            numbers_cfg("shot07"),
+            format!("127.0.0.1:{port}"),
+            recording(tcp_sender(port), asked.clone()),
+        );
+        wait(&p);
+        let number_name = |path: &str| {
+            path.strip_prefix("/shot")
+                .and_then(|n| n.strip_suffix(".png"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let asked = asked.lock().unwrap().clone();
+        let mut neighbours: Vec<&String> = asked.iter().filter(|p| number_name(p)).collect();
+        neighbours.sort();
+        neighbours.dedup();
+        assert_eq!(
+            neighbours.len(),
+            MAX_NUMBER_NEIGHBOURS + 1,
+            "with the word list's own name"
+        );
+        assert_eq!(
+            p.found.lock().len(),
+            MAX_NUMBER_NEIGHBOURS + 1,
+            "every neighbour answers"
+        );
+    }
+
+    #[test]
+    fn numbers_are_not_tried_when_turned_off() {
+        let port = serve(|p| match p {
+            "/img05.png" | "/img06.png" | "/img07.png" | "/img08.png" | "/img09.png" => {
+                (200, format!("photo {p}"))
+            }
+            _ => (404, "nope".into()),
+        });
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut c = numbers_cfg("img07");
+        c.test_numbers = false;
+        let p = start(
+            c,
+            format!("127.0.0.1:{port}"),
+            recording(tcp_sender(port), asked.clone()),
+        );
+        wait(&p);
+        let paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
+        assert_eq!(paths, vec!["/img07.png"]);
+        let asked = asked.lock().unwrap().clone();
+        for neighbour in ["/img05.png", "/img06.png", "/img08.png", "/img09.png"] {
+            assert!(!asked.iter().any(|a| a == neighbour), "{asked:?}");
+        }
     }
 
     #[test]

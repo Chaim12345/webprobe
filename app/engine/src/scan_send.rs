@@ -525,6 +525,7 @@ mod exclusion_tests {
             dir_words: vec!["admin".into(), "static".into()],
             extensions: Vec::new(),
             test_variants: false,
+            test_numbers: false,
             max_depth: 1,
             ..Default::default()
         };
