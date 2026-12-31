@@ -428,6 +428,7 @@ impl Matcher {
         };
         regex::bytes::RegexBuilder::new(&pattern)
             .case_insensitive(!opts.case_sensitive)
+            .dot_matches_new_line(true)
             .build()
             .map(|re| Matcher { re })
             .map_err(|e| SearchError::BadRegex(e.to_string()))

@@ -2320,6 +2320,7 @@ pub(crate) fn save_user_options(app: &mut App, path: &str) {
         .and_then(serde_json::Value::as_object_mut)
     {
         user.insert("connections".to_string(), connections);
+        crate::ui_prefs::with(|p| crate::editor_options::put(user, &p.editor));
         user.insert("webprobe".to_string(), crate::ui_prefs::user_options_json());
     }
     for n in conn_notes {
@@ -2348,7 +2349,10 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
         .map_err(|e| e.to_string())
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string()));
     match loaded {
-        Ok(json) => {
+        Ok(mut json) => {
+            let mut editor = crate::ui_prefs::with(|p| p.editor.clone());
+            crate::editor_options::take(&mut json, &mut editor);
+            crate::ui_prefs::update(|p| p.editor = editor);
             let mut api = webprobe_core::burp_config::api_state(&app.shared)
                 .config
                 .lock()

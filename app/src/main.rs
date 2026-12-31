@@ -19,6 +19,7 @@ mod clipboard_history;
 mod compare_view;
 mod diag_state;
 mod disk_view;
+mod editor_options;
 mod file_chooser;
 mod gql_tab;
 mod graphql_ui;

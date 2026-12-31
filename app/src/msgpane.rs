@@ -46,8 +46,12 @@ pub struct PaneState {
     pub cur: usize,
     /// Scroll the current match into view on the next frame.
     pub jump: bool,
-    /// Search options (gear): case sensitive.
+    /// Search options (gear): case sensitive, and the text is an expression.
     pub case_sensitive: bool,
+    pub regex: bool,
+    /// The search text [`PaneState::look`] was last asked for, and how it is
+    /// read: every line that is drawn asks.
+    pub(crate) last_look: std::cell::RefCell<(String, Look)>,
     /// Last text selection in an editable pane, as char indices.
     pub sel: Option<(usize, usize)>,
     /// #1398: highlight ranges to paint, as byte ranges into the message
@@ -111,7 +115,7 @@ pub(crate) struct EditCache {
     text: Option<u64>,
     lines: usize,
     /// The search matches: how many, and of which search.
-    highlights: Option<(String, bool, usize)>,
+    highlights: Option<(String, Look, usize)>,
     /// The coloured text, ready to be laid out.
     laid: Option<(EditKey, LayoutJob)>,
 }
@@ -121,12 +125,26 @@ pub(crate) struct EditCache {
 struct EditKey {
     text: u64,
     search: String,
-    case_sensitive: bool,
+    look: Look,
     size: f32,
     colours: theme::EditorColours,
     palette: theme::Palette,
     /// `ui_prefs::editor_generation`.
     generation: u64,
+}
+
+impl PaneState {
+    /// How its search text is read.
+    fn look(&self) -> Look {
+        let mut kept = self.last_look.borrow_mut();
+        if (kept.0 != self.search)
+            || (kept.1.case_sensitive, kept.1.regex) != (self.case_sensitive, self.regex)
+        {
+            let look = Look::new(&self.search, self.case_sensitive, self.regex);
+            *kept = (self.search.clone(), look);
+        }
+        kept.1.clone()
+    }
 }
 
 impl Default for PaneState {
@@ -141,6 +159,8 @@ impl Default for PaneState {
             cur: 0,
             jump: false,
             case_sensitive: e.case_sensitive_search,
+            regex: e.regex_search,
+            last_look: Default::default(),
             sel: None,
             marks: Vec::new(),
             live_url_encode: false,
@@ -656,7 +676,7 @@ fn build_rows(
 #[derive(Debug)]
 struct HitIndex {
     search: String,
-    case_sensitive: bool,
+    look: Look,
     show_np: bool,
     /// Matches before each line, and the total at the end.
     before: Vec<u32>,
@@ -698,10 +718,10 @@ pub(crate) struct ViewCache {
     /// #1398 highlight ranges and where they fall in the lines.
     marks: Option<MarksCache>,
     /// (search, case sensitive, matches) of the Hex view.
-    hex_hits: Option<(String, bool, usize)>,
+    hex_hits: Option<(String, Look, usize)>,
     /// The Render view's text, its matches and its galley.
     render: Option<std::sync::Arc<str>>,
-    render_hits: Option<(String, bool, usize)>,
+    render_hits: Option<(String, Look, usize)>,
     render_galley: Option<(RenderParams, std::sync::Arc<egui::Galley>)>,
     /// The Render view's picture; `Some(None)` when it does not decode.
     render_image: Option<Option<egui::TextureHandle>>,
@@ -1008,7 +1028,7 @@ impl ViewCache {
         &mut self,
         lines: &Lines,
         search: &str,
-        case_sensitive: bool,
+        look: &Look,
         show_np: bool,
         work: &mut FrameWork,
     ) -> Option<std::sync::Arc<HitIndex>> {
@@ -1018,7 +1038,7 @@ impl ViewCache {
         }
         if let Some(h) = &self.hits
             && h.search == search
-            && h.case_sensitive == case_sensitive
+            && h.look == *look
             && h.show_np == show_np
         {
             return Some(h.clone());
@@ -1028,12 +1048,12 @@ impl ViewCache {
         for (_, line) in lines.iter() {
             before.push(n);
             work.searched += line.len();
-            n += match_ranges_cs(&shown_line(line, show_np), search, case_sensitive).len() as u32;
+            n += match_ranges_cs(&shown_line(line, show_np), search, look).len() as u32;
         }
         before.push(n);
         let h = std::sync::Arc::new(HitIndex {
             search: search.to_string(),
-            case_sensitive,
+            look: look.clone(),
             show_np,
             before,
         });
@@ -1066,7 +1086,7 @@ impl ViewCache {
         bytes: &[u8],
         digits: usize,
         search: &str,
-        case_sensitive: bool,
+        look: &Look,
         work: &mut FrameWork,
     ) -> usize {
         if search.is_empty() {
@@ -1075,7 +1095,7 @@ impl ViewCache {
         }
         if let Some((s, cs, n)) = &self.hex_hits
             && s == search
-            && *cs == case_sensitive
+            && *cs == *look
         {
             return *n;
         }
@@ -1083,11 +1103,9 @@ impl ViewCache {
         let n = bytes
             .chunks(16)
             .enumerate()
-            .map(|(i, chunk)| {
-                match_ranges_cs(&hex_row(i * 16, chunk, digits), search, case_sensitive).len()
-            })
+            .map(|(i, chunk)| match_ranges_cs(&hex_row(i * 16, chunk, digits), search, look).len())
             .sum();
-        self.hex_hits = Some((search.to_string(), case_sensitive, n));
+        self.hex_hits = Some((search.to_string(), look.clone(), n));
         n
     }
 
@@ -1109,7 +1127,7 @@ impl ViewCache {
         &mut self,
         shown: &str,
         search: &str,
-        case_sensitive: bool,
+        look: &Look,
         work: &mut FrameWork,
     ) -> usize {
         if search.is_empty() {
@@ -1118,13 +1136,13 @@ impl ViewCache {
         }
         if let Some((s, cs, n)) = &self.render_hits
             && s == search
-            && *cs == case_sensitive
+            && *cs == *look
         {
             return *n;
         }
         work.searched += shown.len();
-        let n = match_ranges_cs(shown, search, case_sensitive).len();
-        self.render_hits = Some((search.to_string(), case_sensitive, n));
+        let n = match_ranges_cs(shown, search, look).len();
+        self.render_hits = Some((search.to_string(), look.clone(), n));
         n
     }
 }
@@ -1242,9 +1260,14 @@ fn window_hits(
     suffix: &str,
     (a, b): (usize, usize),
     search: &str,
-    case_sensitive: bool,
+    look: &Look,
 ) -> Vec<(usize, usize)> {
-    let pad = search.len().saturating_sub(1);
+    // How much an expression matches is not known: enough for most.
+    let pad = if look.regex {
+        1024
+    } else {
+        search.len().saturating_sub(1)
+    };
     let shown_len = line.len() + suffix.len();
     let mut from = a.saturating_sub(pad);
     while from < line.len() && !line.is_char_boundary(from) {
@@ -1255,7 +1278,7 @@ fn window_hits(
         to += 1;
     }
     let window = shown_slice(line, suffix, from, to);
-    let found: Vec<(usize, usize)> = match_ranges_cs(&window, search, case_sensitive)
+    let found: Vec<(usize, usize)> = match_ranges_cs(&window, search, look)
         .into_iter()
         .map(|(s, e)| (s + from, e + from))
         .collect();
@@ -1394,12 +1417,50 @@ fn grpc_pretty(head: &str, bytes: &[u8]) -> Option<String> {
     Some(text.trim_end_matches('\n').to_string())
 }
 
-/// `match_ranges` with an explicit case-sensitivity switch.
-pub fn match_ranges_cs(hay: &str, needle: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+/// How the search text of a pane is read.
+#[derive(Clone, Debug, Default)]
+pub struct Look {
+    case_sensitive: bool,
+    /// The text is a regular expression.
+    regex: bool,
+    /// It, compiled; None when it is not a valid one.
+    expression: Option<std::sync::Arc<regex::Regex>>,
+}
+
+/// Of the same text, which is compared beside it.
+impl PartialEq for Look {
+    fn eq(&self, other: &Self) -> bool {
+        (self.case_sensitive, self.regex) == (other.case_sensitive, other.regex)
+    }
+}
+
+impl Look {
+    fn new(text: &str, case_sensitive: bool, regex: bool) -> Self {
+        let mut builder = regex::RegexBuilder::new(text);
+        builder.case_insensitive(!case_sensitive);
+        Look {
+            case_sensitive,
+            regex,
+            expression: regex
+                .then(|| builder.build().ok().map(std::sync::Arc::new))
+                .flatten(),
+        }
+    }
+}
+
+/// The places in `hay` that `needle` matches, read as `look` says.
+pub fn match_ranges_cs(hay: &str, needle: &str, look: &Look) -> Vec<(usize, usize)> {
     if needle.is_empty() {
         return Vec::new();
     }
-    let (h, n) = if case_sensitive {
+    if look.regex {
+        // What has no length cannot be shown.
+        let found = look.expression.iter().flat_map(|e| e.find_iter(hay));
+        return (found.filter(|m| !m.is_empty()))
+            .map(|m| (m.start(), m.end()))
+            .collect();
+    }
+    let (h, n) = if look.case_sensitive {
         (hay.to_string(), needle.to_string())
     } else {
         (hay.to_ascii_lowercase(), needle.to_ascii_lowercase())
@@ -1499,10 +1560,10 @@ fn line_job(
     font: &FontId,
     spans: &[(usize, usize, Color32)],
     search: &str,
-    cs: bool,
+    look: &Look,
     marks: &[(usize, usize)],
 ) -> LayoutJob {
-    let hits = match_ranges_cs(line, search, cs);
+    let hits = match_ranges_cs(line, search, look);
     let marks: Vec<Mark> = marks.iter().map(|m| (*m, Some(mark_bg()), None)).collect();
     let mut job = spans_job(line, font, spans, &hits, &marks);
     if line.is_empty() {
@@ -1601,13 +1662,7 @@ fn text_view(
         scale,
     };
     let rows = cache.rows(&lines, params, ui.ctx(), font, &mut st.work);
-    let hits = cache.hits(
-        &lines,
-        &st.search,
-        st.case_sensitive,
-        st.show_np,
-        &mut st.work,
-    );
+    let hits = cache.hits(&lines, &st.search, &st.look(), st.show_np, &mut st.work);
     // #1398: the message's highlight ranges, per line; none when the shown
     // lines are not its own bytes.
     let line_marks = if st.marks.is_empty() || st.show_np {
@@ -1794,7 +1849,7 @@ fn text_view(
         let shown = shown_line(&lines[line].1, st.show_np);
         st.work.searched += shown.len();
         let nth = st.cur - h.before[line] as usize;
-        if let Some(&(at, end)) = match_ranges_cs(&shown, &st.search, st.case_sensitive).get(nth) {
+        if let Some(&(at, end)) = match_ranges_cs(&shown, &st.search, &st.look()).get(nth) {
             let seg = rows.seg_at(line, at);
             let row = if st.wrap { seg } else { line };
             let seg_from = rows.seg_byte[seg] as usize;
@@ -1889,14 +1944,14 @@ fn text_view(
             } else if shown_len <= WHOLE_LINE_SEARCH {
                 if whole.as_ref().is_none_or(|(l, _)| *l != line) {
                     let shown = shown_line(text, st.show_np);
-                    whole = Some((line, match_ranges_cs(&shown, &st.search, st.case_sensitive)));
+                    whole = Some((line, match_ranges_cs(&shown, &st.search, &st.look())));
                 }
                 whole
                     .as_ref()
                     .map(|(_, found)| clip_ranges(found, a, b))
                     .unwrap_or_default()
             } else {
-                window_hits(text, suffix, (a, b), &st.search, st.case_sensitive)
+                window_hits(text, suffix, (a, b), &st.search, &st.look())
             };
             let mut seg_marks: Vec<Mark> = Vec::new();
             let mut mark = |s: usize, e: usize, back, ink| {
@@ -2008,7 +2063,7 @@ fn hex_view(
     for row in first..last {
         let from = row * 16;
         let text = hex_row(from, &bytes[from..(from + 16).min(bytes.len())], digits);
-        let found = match_ranges_cs(&text, &st.search, st.case_sensitive);
+        let found = match_ranges_cs(&text, &st.search, &st.look());
         let job = spans_job(&text, font, &[(0, text.len(), ec.text)], &found, &[]);
         st.work.jobs += 1;
         st.work.job_bytes += text.len();
@@ -2027,7 +2082,7 @@ fn hex_view(
         );
         row_ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
     }
-    cache.hex_hits(bytes, digits, &st.search, st.case_sensitive, &mut st.work)
+    cache.hex_hits(bytes, digits, &st.search, &st.look(), &mut st.work)
 }
 
 /// A layout job for `text`: `spans` give the text colour as (start, end,
@@ -2425,7 +2480,7 @@ pub fn message_pane_ex(
                     highlights = cache.render_hits(
                         &shown,
                         &st.search,
-                        st.case_sensitive,
+                        &st.look(),
                         &mut st.work,
                     );
                     // The galley is kept for this width and colour: the
@@ -2538,6 +2593,7 @@ fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
     let fields = crate::widgets::SearchFields {
         text: &mut st.search,
         case_sensitive: &mut st.case_sensitive,
+        regex: &mut st.regex,
         cur: &mut st.cur,
         jump: &mut st.jump,
     };
@@ -2657,11 +2713,11 @@ pub fn editable_pane_ex(
                 .max(40.0);
             let font = FontId::monospace(theme::mono_size());
             let highlights = match &st.edit.highlights {
-                Some((search, cs, n)) if *search == st.search && *cs == st.case_sensitive => *n,
+                Some((search, cs, n)) if *search == st.search && *cs == st.look() => *n,
                 _ => {
                     st.work.searched += text.len();
-                    let n = match_ranges_cs(text, &st.search, st.case_sensitive).len();
-                    st.edit.highlights = Some((st.search.clone(), st.case_sensitive, n));
+                    let n = match_ranges_cs(text, &st.search, &st.look()).len();
+                    st.edit.highlights = Some((st.search.clone(), st.look(), n));
                     n
                 }
             };
@@ -2718,7 +2774,7 @@ pub fn editable_pane_ex(
                             egui::Sense::hover(),
                         );
                         let search = st.search.clone();
-                        let cs = st.case_sensitive;
+                        let look = st.look();
                         let font2 = font.clone();
                         let palette = theme::drawn_palette();
                         let mut laid = st.edit.laid.take();
@@ -2730,7 +2786,7 @@ pub fn editable_pane_ex(
                                 let key = EditKey {
                                     text: egui::util::hash(s),
                                     search: search.clone(),
-                                    case_sensitive: cs,
+                                    look: look.clone(),
                                     size: font2.size,
                                     colours: ec,
                                     palette,
@@ -2763,7 +2819,7 @@ pub fn editable_pane_ex(
                                     let mut lj = if line.contains('\u{00A7}') {
                                         marker_line_job(line, &font2, &spans)
                                     } else {
-                                        line_job(line, &font2, &spans, &search, cs, &[])
+                                        line_job(line, &font2, &spans, &search, &look, &[])
                                     };
                                     if i > 0 {
                                         job.append(
@@ -3579,7 +3635,7 @@ mod tests {
         let font = FontId::monospace(12.0);
         let line = "user=bob&pass=x";
         let spans = line_spans(LineKind::Body, line);
-        let job = line_job(line, &font, &spans, "", false, &[(0, 8)]);
+        let job = line_job(line, &font, &spans, "", &Look::default(), &[(0, 8)]);
         let painted: Vec<(&str, bool)> = job
             .sections
             .iter()
@@ -4492,12 +4548,43 @@ mod tests {
         assert_eq!(shown_slice("abc", NP_SUFFIX, 0, 2), "ab");
     }
 
+    #[test]
+    fn a_pane_reads_its_search_text_anew_when_it_changes() {
+        let mut st = PaneState::default();
+        (st.search, st.regex, st.case_sensitive) = ("a.c".into(), true, false);
+        let found = |st: &PaneState| match_ranges_cs("abc A.C", &st.search, &st.look()).len();
+        assert_eq!(found(&st), 2);
+        st.case_sensitive = true;
+        assert_eq!(found(&st), 1);
+        st.search = "[A-Z]".into();
+        assert_eq!(found(&st), 2);
+        st.regex = false;
+        assert_eq!(found(&st), 0);
+    }
+
+    #[test]
+    fn a_pane_finds_an_expression_in_a_line() {
+        let line = "id=12; ID=345";
+        assert_eq!(
+            match_ranges_cs(line, r"id=\d+", &Look::new(r"id=\d+", false, true)),
+            [(0, 5), (7, 13)]
+        );
+        assert_eq!(
+            match_ranges_cs(line, r"id=\d+", &Look::new(r"id=\d+", true, true)),
+            [(0, 5)]
+        );
+        // Neither what is not valid nor what has no length is a match.
+        assert!(match_ranges_cs(line, "(", &Look::new("(", false, true)).is_empty());
+        assert!(match_ranges_cs(line, "x*", &Look::new("x*", false, true)).is_empty());
+        assert!(match_ranges_cs(line, r"id=\d+", &Look::default()).is_empty());
+    }
+
     /// #1693: the matches painted in a piece of a long line are the ones a
     /// search of the whole line finds there.
     #[test]
     fn a_piece_of_a_long_line_shows_the_matches_inside_it() {
         let line = "ab-\u{00e9}needle-".repeat(1000);
-        let whole = match_ranges_cs(&line, "NEEDLE", false);
+        let whole = match_ranges_cs(&line, "NEEDLE", &Look::default());
         assert_eq!(whole.len(), 1000);
         for (a, b) in [
             (0, 512),
@@ -4513,14 +4600,20 @@ mod tests {
                 b += 1;
             }
             assert_eq!(
-                window_hits(&line, "", (a, b), "NEEDLE", false),
+                window_hits(&line, "", (a, b), "NEEDLE", &Look::default()),
                 clip_ranges(&whole, a, b),
                 "{a}..{b}"
             );
         }
         // The suffix of the "\n" toggle can be found too.
         assert_eq!(
-            window_hits("abc", NP_SUFFIX, (0, 7), "c\\r", true),
+            window_hits(
+                "abc",
+                NP_SUFFIX,
+                (0, 7),
+                "c\\r",
+                &Look::new("c\\r", true, false)
+            ),
             [(2, 5)]
         );
     }

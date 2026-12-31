@@ -416,8 +416,9 @@ pub type MessageEdit = (Range<usize>, Vec<u8>);
 /// headers or the body, as in Burp's session rule action "Replace matching
 /// parts of the request") and what goes in the place of each, in order.
 /// Literal text and, with `is_regex`, an expression are read as in
-/// [`MrRule`], but over the whole message: as in Java, `.` stops at either
-/// byte of a line end.
+/// [`MrRule`], in any case, but over the whole message: `.` stops at either
+/// byte of a line end, so that `X-Id: .*` is one header and not the rest of
+/// the request. An expression that means more begins with `(?s)`.
 pub fn edits_in_message(
     message: &[u8],
     (pattern, is_regex): (&str, bool),
@@ -428,7 +429,12 @@ pub fn edits_in_message(
     }
     let build = |pattern: &str| {
         let mut builder = RegexBuilder::new(pattern);
-        builder.unicode(false).crlf(true).build().ok()
+        builder
+            .unicode(false)
+            .crlf(true)
+            .case_insensitive(true)
+            .build()
+            .ok()
     };
     let (regex, replacement) = if is_regex {
         let regex = build(pattern).ok_or("the expression to match is not valid")?;

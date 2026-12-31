@@ -343,6 +343,7 @@ pub fn message_editor_page(ui: &mut Ui) {
     });
     section(ui, "HTTP message search");
     ui.checkbox(&mut e.case_sensitive_search, "Case sensitive");
+    ui.checkbox(&mut e.regex_search, "Regex");
     ui.checkbox(
         &mut e.scroll_to_match,
         "Auto-scroll to match when text changes",

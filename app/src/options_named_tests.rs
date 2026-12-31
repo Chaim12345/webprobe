@@ -179,11 +179,14 @@ fn no_user_option_is_dropped_in_silence() {
         let shared = webprobe_core::net::Shared::in_memory();
         let mut api = webprobe_core::burp_config::ApiConfig::default();
         let mut notes = Vec::new();
-        webprobe_core::burp_config::apply_user_options(file, &mut api, &mut notes);
-        webprobe_core::burp_config::apply_user_connections(file, &shared, &mut notes);
+        let mut file = file.clone();
+        let mut editor = crate::ui_prefs::Editor::default();
+        crate::editor_options::take(&mut file, &mut editor);
+        webprobe_core::burp_config::apply_user_options(&file, &mut api, &mut notes);
+        webprobe_core::burp_config::apply_user_connections(&file, &shared, &mut notes);
         let app = App::new(shared);
         let api = webprobe_core::burp_config::export_user_options(&api);
-        (notes, json!([api, in_force(&app)]))
+        (notes, json!([api, editor, in_force(&app)]))
     });
     assert!(left.is_empty(), "{left:#?}");
 }

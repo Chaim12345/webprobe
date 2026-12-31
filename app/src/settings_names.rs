@@ -465,6 +465,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Hide decoded text on hover",
             "HTTP message search",
             "Case sensitive",
+            "Regex",
             "Auto-scroll to match when text changes",
             "Hide request headers",
             "Hide the following headers by default:",

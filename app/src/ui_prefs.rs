@@ -505,6 +505,7 @@ pub struct Editor {
     pub show_non_printing: bool,
     pub default_view: EditorView,
     pub case_sensitive_search: bool,
+    pub regex_search: bool,
     pub highlight_requests: bool,
     pub highlight_responses: bool,
     /// Resting on encoded text shows what it says.
@@ -529,6 +530,7 @@ impl Default for Editor {
             show_non_printing: false,
             default_view: EditorView::Pretty,
             case_sensitive_search: false,
+            regex_search: false,
             highlight_requests: true,
             highlight_responses: true,
             decode_on_hover: true,
