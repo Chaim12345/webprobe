@@ -50,6 +50,7 @@ pub mod jwt_editor;
 pub mod jwt_keys;
 pub mod keystore;
 pub mod live_active;
+pub mod load_probe;
 pub mod log_expr;
 pub mod logger_export;
 pub mod macros;
