@@ -390,6 +390,37 @@ webprobe-headless clickbandit --check response.txt  # can this saved response be
 `--check` reads a response as it came off the wire and says whether
 `X-Frame-Options` or a `frame-ancestors` policy stops other sites from framing
 the page. It ends with 0 when the page can be framed and with 2 when not.
+
+## CSRF PoC
+
+`webprobe-headless csrf-poc --request FILE` prints the page that makes a
+browser send a saved request again, as Engagement tools > Generate CSRF PoC
+does. It sends nothing: the page is text for the tester to open or host.
+
+```sh
+webprobe-headless csrf-poc --request change.txt > poc.html
+webprobe-headless csrf-poc --request change.txt --https --technique script
+webprobe-headless csrf-poc --request change.txt --no-auto-submit --json
+```
+
+The techniques are `automatic` (the default), `urlencoded`, `multipart`,
+`plaintext` and `script`. `automatic` uses the form that sends the body
+exactly, and the script where no form can. The script is a fetch with
+credentials `include` that sends the bytes of the body as they are. GET, HEAD and POST go without a pre-flight, with the type of the request
+where a form has it and `text/plain` otherwise. Any other method needs a server
+that lets other sites send it.
+
+What the page cannot reproduce is one line on the error output each, and a
+comment above the form in the page: a header or a method that needs a
+pre-flight, a Content-Type a form cannot send, a body the technique cannot send
+exactly, a method a form cannot send, and cookies that some browsers leave out
+of a script's request. With `--json` the page, the technique it uses,
+the auto-submit setting and the warnings are one JSON object.
+
+`--no-auto-submit` leaves the page with a button instead of submitting it as
+soon as it opens. A multipart request keeps its file fields: the page's script
+fills them in from the bytes of the request.
+
 ## Simulate manual testing
 
 `webprobe-headless simulate --project FILE` is Engagement tools > Simulate
@@ -1665,6 +1696,7 @@ optional `delay_ms` between them).
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
 | `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
 | `crawled_pages` | The pages a crawl loaded, newest first: address, title, how the crawl got there and the requests each made. `url` gives one page with all its requests and the steps to it; `dom` adds its DOM and `picture` its picture (JPEG, base64), which can show a signed-in session's data. Sends nothing. |
+| `csrf_poc` | An HTML page that makes a browser send a request again (a CSRF proof of concept), as a form of the technique asked for or as a fetch script that sends the exact bytes, with what it cannot reproduce. Sends nothing. |
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
 | `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
 | `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |

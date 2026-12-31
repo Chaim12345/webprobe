@@ -921,7 +921,7 @@ pub(crate) fn run_repeater_action(
                     app.eng.schedule.open_for(&request_url(&req, &service));
                 }
                 RepAction::GraphqlOperations => app.eng.graphql.open_for(Some(&e), ""),
-                _ => app.hist.csrf_poc = Some(crate::ui::csrf_poc_html(&e)),
+                _ => crate::ui::open_csrf_poc(app, &e),
             }
         }
         other => {

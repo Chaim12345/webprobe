@@ -3431,7 +3431,7 @@ pub(crate) fn run_site_menu(
     let cmd = match pick {
         RowPick::Tool(crate::engagement::Tool::CsrfPoc) => {
             return on_clicked(app, &clicked, |app, e| {
-                app.hist.csrf_poc = Some(csrf_poc_html(e));
+                open_csrf_poc(app, e);
             });
         }
         RowPick::Tool(crate::engagement::Tool::SmugglingProbe) => {
