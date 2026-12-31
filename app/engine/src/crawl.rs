@@ -3892,7 +3892,7 @@ fn crawl_in<P: CrawlPage>(
         let agent = crate::scan_config::crawl_agent(shared);
         if !agent.is_empty() {
             let _ = cdp.call(
-                "Network.setUserAgentOverride",
+                "Emulation.setUserAgentOverride",
                 serde_json::json!({"userAgent": agent}),
             );
         }

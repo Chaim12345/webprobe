@@ -146,6 +146,9 @@ impl Answers {
     }
 }
 
+/// Whether a URL must not be requested.
+type Refuses = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// What the pages of a crawl may do beyond the target, and as whom they ask.
 #[derive(Default)]
 pub struct PageRules {
@@ -154,7 +157,7 @@ pub struct PageRules {
     /// The pages may load what they need from any host.
     pub other_hosts: bool,
     /// Whether a URL must not be requested at all.
-    pub refuses: Option<Box<dyn Fn(&str) -> bool + Send + Sync>>,
+    pub refuses: Option<Refuses>,
 }
 
 impl PageRules {
