@@ -2067,8 +2067,9 @@ mod tests {
             ..Default::default()
         };
         let h = html_report(&issues, &o, "now");
-        assert!(h.contains("href=\"#1\""));
-        assert!(!h.contains("href=\"#1.1\""));
+        assert!(h.contains("<a href=\"#1\">1.&nbsp;"));
+        // The contents only: "Next" links to the part as well.
+        assert!(!h.contains("<a href=\"#1.1\">1.1.&nbsp;"));
         let o = ReportOptions {
             organization: Organization::BySeverity,
             toc_levels: 3,
