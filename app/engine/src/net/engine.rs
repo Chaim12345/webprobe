@@ -1092,7 +1092,7 @@ pub(super) fn serve_tunnel(
             }
         }
         if bypassed {
-            shared.log(&format!("TLS pass-through tunnel to {host}:{port}"));
+            shared.log_traffic(&format!("TLS pass-through tunnel to {host}:{port}"));
             relay_tunnel(&stream, &mut upstream);
             return;
         }
@@ -1324,7 +1324,7 @@ pub(super) fn serve_h2_client<S: ProxyIo>(
     if tls.get_ref().set_nonblocking_io(true).is_err() {
         return;
     }
-    shared.log(&format!("HTTP/2 client connection for {host}:{port}"));
+    shared.log_traffic(&format!("HTTP/2 client connection for {host}:{port}"));
     // One captured context for every stream: the same listener port, tool,
     // protocol choice and SNI the connection thread had (AR-04: the h2
     // stream threads no longer re-seed a single thread-local by hand).

@@ -7,7 +7,8 @@
 //! Event log window is the project-level view and shows them all.
 //!
 //! Kept beside the plain-text `Shared::events` lines (which existing
-//! readers and tests still use); both are filled by `Shared::log`.
+//! readers and tests still use); both are filled by `Shared::log`. What
+//! `Shared::log_traffic` says of all traffic is only here.
 
 use super::Shared;
 use std::collections::VecDeque;
@@ -120,7 +121,10 @@ pub(super) fn push_event(
         message: message.to_string(),
     });
     while log.rows.len() > EVENT_LOG_MAX {
-        log.rows.pop_front();
+        // What is said of all traffic goes first: it would push every error
+        // off the log.
+        let routine = log.rows.iter().position(|r| r.kind == EventType::Debug);
+        log.rows.remove(routine.unwrap_or(0));
     }
 }
 
@@ -133,6 +137,20 @@ crate::net::tool_slot!(
 );
 
 impl Shared {
+    /// What the proxy says of every exchange or connection: a Debug row,
+    /// and no text line.
+    pub(super) fn log_traffic(&self, msg: &str) {
+        let ts = webprobe_support::util::now_secs();
+        push_event(self, ts, EventType::Debug, "Proxy", None, msg);
+        if !self
+            .wakeup
+            .traffic_unseen
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.wake();
+        }
+    }
+
     /// [`Shared::log`] at most once a minute for the same text: for what is
     /// said of every request, which would push everything else off the log.
     pub(super) fn log_seldom(&self, msg: &str) {
@@ -260,6 +278,23 @@ mod tests {
         assert_eq!(classify_source("Save user options: 3"), "Suite");
         assert_eq!(source_of_code("scan.audit_ranges_unmatched"), "Scanner");
         assert_eq!(source_of_code("project.saved"), "Suite");
+    }
+
+    #[test]
+    fn traffic_does_not_push_an_error_off_the_log() {
+        let shared = Shared::in_memory();
+        shared.log("Proxy listener bind failed on x");
+        for k in 0..EVENT_LOG_MAX + 5 {
+            shared.log_traffic(&format!("Proxied GET a.test/{k} -> 200"));
+        }
+        shared.log("Task 3 ended: 2 issue(s)");
+        let rows = event_log_rows(&shared);
+        assert_eq!(rows.len(), EVENT_LOG_MAX);
+        assert_eq!(rows[0].message, "Proxy listener bind failed on x");
+        assert_eq!(rows[1].message, "Proxied GET a.test/7 -> 200");
+        assert_eq!(rows[1].kind, EventType::Debug);
+        assert_eq!(rows.last().unwrap().message, "Task 3 ended: 2 issue(s)");
+        assert_eq!(shared.events.lock().len(), 2);
     }
 
     #[test]

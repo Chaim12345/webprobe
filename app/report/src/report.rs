@@ -1151,13 +1151,14 @@ h2{font-size:15px;margin:18px 0 6px}\n\
 .BODH0{display:block;font-size:19px;font-weight:bold;margin-top:20px}.BODH1{display:block;font-size:16px;font-weight:bold;margin-top:16px}.BODH2{display:block;font-size:14px;font-weight:bold;margin-top:12px}\n\
 .summary_table{font-size:13px}.summary_table td{padding:2px 4px}\n\
 .rr_div{border:1px solid #c4c4c4;background:#f9f9f9;padding:8px;font-family:Consolas,Courier,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:600px;overflow:auto}\n\
+.rr_div mark{background:#ffd54a;color:inherit}\n\
 .PREVNEXT{font-size:12px}\n\
 a{color:#0d6eb8}\n\
 .brand{font-size:12px;font-weight:bold;letter-spacing:3px;color:#e8692c}\n\
 @media print{\n\
 body{background:#fff}\n\
 #container{width:auto;margin:0;padding:0;border:0}\n\
-.brand,.title h1,.sev_high,.sev_medium,.sev_low,.sev_information,.sev_false_positive,.bar{-webkit-print-color-adjust:exact;print-color-adjust:exact}\n\
+.brand,.title h1,.sev_high,.sev_medium,.sev_low,.sev_information,.sev_false_positive,.bar,.rr_div mark{-webkit-print-color-adjust:exact;print-color-adjust:exact}\n\
 h1,h2,.BODH0,.BODH1,.BODH2{page-break-after:avoid}\n\
 tr{page-break-inside:avoid}\n\
 .rr_div{max-height:none;overflow:visible;page-break-inside:avoid}\n\
@@ -1175,18 +1176,22 @@ const EXTRACT_AROUND: usize = 240;
 /// Places shown of one message.
 const EXTRACT_PLACES: usize = 4;
 
-/// The message as it appears in the report: lossy text, limited, and for
-/// "relevant extract" the head and the parts of the body around `proof`
-/// (#1815), or the start of the body.
-fn message_text(
+/// Places highlighted in one message.
+const HIGHLIGHTS: usize = 50;
+
+/// The message as it appears in the report: HTML of the lossy text, limited,
+/// with the parts in `marks` highlighted. A "relevant extract" is the head and
+/// the parts of the body around `proof` (#1815), or the start of the body.
+fn message_html(
     data: &[u8],
     mode: MessageMode,
     limit: Option<usize>,
+    marks: &[Range<usize>],
     proof: impl FnOnce(&[u8]) -> Vec<Range<usize>>,
 ) -> Option<String> {
     match mode {
         MessageMode::Omit => None,
-        MessageMode::Full => Some(String::from_utf8_lossy(limited(data, limit)).into_owned()),
+        MessageMode::Full => Some(marked_html(data, 0..limited(data, limit).len(), marks)),
         MessageMode::Extract => {
             let mut left = limit.filter(|n| *n > 0).unwrap_or(usize::MAX);
             let mut s = String::new();
@@ -1202,7 +1207,7 @@ fn message_text(
                 }
                 at = part.end.min(part.start.saturating_add(left));
                 left -= at - part.start;
-                s.push_str(&String::from_utf8_lossy(&data[part.start..at]));
+                s.push_str(&marked_html(data, part.start..at, marks));
             }
             if at < data.len() {
                 s.push_str(&more(data.len() - at));
@@ -1210,6 +1215,101 @@ fn message_text(
             Some(s)
         }
     }
+}
+
+/// `data[part]` as HTML, with `marks` (in order and apart) highlighted.
+fn marked_html(data: &[u8], part: Range<usize>, marks: &[Range<usize>]) -> String {
+    let html = |r: Range<usize>| html_encode(&String::from_utf8_lossy(&data[r]));
+    let mut out = String::new();
+    let mut at = part.start;
+    for mark in marks {
+        let (from, to) = (mark.start.max(at), mark.end.min(part.end));
+        if from < to {
+            out.push_str(&html(at..from));
+            out.push_str(&format!("<mark>{}</mark>", html(from..to)));
+            at = to;
+        }
+    }
+    out.push_str(&html(at..part.end));
+    out
+}
+
+/// What to highlight in a message: the parts marked by hand, or every place of
+/// the best words that are in it. In a request (`encoded`) a word is also found
+/// in its URL-encoded form. In order, none touching another.
+fn highlights(
+    data: &[u8],
+    marks: &[(usize, usize)],
+    words: &[Vec<String>],
+    encoded: bool,
+) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = (marks.iter())
+        .filter(|(a, b)| a < b && *b <= data.len())
+        .map(|&(a, b)| a..b)
+        .collect();
+    let decoded = (encoded && found.is_empty()).then(|| url_decoded(data));
+    for list in words {
+        if !found.is_empty() {
+            break;
+        }
+        for word in list {
+            let plain = places(data, word.as_bytes());
+            match &decoded {
+                Some((text, at)) if plain.is_empty() => found.extend(
+                    places(text, word.as_bytes())
+                        .into_iter()
+                        .map(|r| at[r.start]..at[r.end]),
+                ),
+                _ => found.extend(plain),
+            }
+        }
+    }
+    found.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for r in found {
+        match out.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// The first places of `word` in `data`.
+fn places(data: &[u8], word: &[u8]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while !word.is_empty()
+        && out.len() < HIGHLIGHTS
+        && let Some(at) = webprobe_core::util::find_sub(&data[from..], word)
+    {
+        out.push(from + at..from + at + word.len());
+        from += at + word.len();
+    }
+    out
+}
+
+/// `data` with `%XX` and `+` decoded, and where each byte of it began in
+/// `data`, with the end as a last entry.
+fn url_decoded(data: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
+    let (mut text, mut from) = (Vec::with_capacity(data.len()), Vec::new());
+    let mut at = 0;
+    while at < data.len() {
+        from.push(at);
+        let pair = (hex(data.get(at + 1)), hex(data.get(at + 2)));
+        match (data[at], pair) {
+            (b'%', (Some(high), Some(low))) => {
+                text.push((high * 16 + low) as u8);
+                at += 2;
+            }
+            (b'+', _) => text.push(b' '),
+            (b, _) => text.push(b),
+        }
+        at += 1;
+    }
+    from.push(data.len());
+    (text, from)
 }
 
 /// The parts of a message an extract shows, in order.
@@ -1470,22 +1570,25 @@ fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut Out<'_>) {
         } else {
             String::new()
         };
-        if let Some(t) = message_text(&request, o.requests, o.request_limit, |data| {
+        // Every value that was sent is in the request: only what the detail
+        // names stands out there.
+        let marks = highlights(&request, &ev.request_marks, &words[..1], true);
+        if let Some(t) = message_html(&request, o.requests, o.request_limit, &marks, |data| {
             proof_in(data, &ev.request_marks, &words)
         }) {
             out.push_str(&format!(
-                "<h2>Request{suffix}</h2>\n<div class=\"rr_div\">{}</div>\n",
-                html_encode(&t)
+                "<h2>Request{suffix}</h2>\n<div class=\"rr_div\">{t}</div>\n"
             ));
         }
         if let Some(t) = ev.response.as_ref().and_then(|r| {
-            message_text(&r.unread(), o.responses, o.response_limit, |data| {
+            let data = r.unread();
+            let marks = highlights(&data, &ev.response_marks, &words, false);
+            message_html(&data, o.responses, o.response_limit, &marks, |data| {
                 proof_in(data, &ev.response_marks, &words)
             })
         }) {
             out.push_str(&format!(
-                "<h2>Response{suffix}</h2>\n<div class=\"rr_div\">{}</div>\n",
-                html_encode(&t)
+                "<h2>Response{suffix}</h2>\n<div class=\"rr_div\">{t}</div>\n"
             ));
         }
     }
@@ -1535,13 +1638,31 @@ fn body_html(
             depth.min(2),
             html_encode(&s.title)
         ));
+        let mut link = |to: usize, text: &str| {
+            prefix[depth] = to;
+            let to = number(prefix);
+            out.push_str(&format!(
+                "<a class=\"PREVNEXT\" href=\"#{to}\">{text}</a>\n"
+            ));
+        };
+        if n > 0 {
+            link(n, "Previous");
+        }
+        if n + 1 < sections.len() {
+            link(n + 2, "Next");
+        }
+        prefix[depth] = n + 1;
         if s.instances > 1 {
             out.push_str(&format!(
                 "<span class=\"TEXT\">There are {} instances of this issue:<ul>\n",
                 s.instances
             ));
-            for c in &s.children {
-                out.push_str(&format!("<li>{}</li>\n", html_encode(&c.title)));
+            for (k, c) in s.children.iter().enumerate() {
+                out.push_str(&format!(
+                    "<li><a href=\"#{num}.{}\">{}</a></li>\n",
+                    k + 1,
+                    html_encode(&c.title)
+                ));
             }
             out.push_str("</ul></span>\n");
         }
@@ -1946,8 +2067,9 @@ mod tests {
             ..Default::default()
         };
         let h = html_report(&issues, &o, "now");
-        assert!(h.contains("href=\"#1\""));
-        assert!(!h.contains("href=\"#1.1\""));
+        assert!(h.contains("<a href=\"#1\">1.&nbsp;"));
+        // The contents only: "Next" links to the part as well.
+        assert!(!h.contains("<a href=\"#1.1\">1.1.&nbsp;"));
         let o = ReportOptions {
             organization: Organization::BySeverity,
             toc_levels: 3,
@@ -2029,11 +2151,68 @@ mod tests {
     }
 
     #[test]
+    fn the_proof_is_highlighted_in_the_messages() {
+        let mut is = rissue(1, 0, 0, "A", "/");
+        is.detail = Some("The payload <b>&lt;zq9 a+b&gt;</b> was submitted.".into());
+        is.evidence[0].request =
+            b"GET /?q=x%3czq9+a%2Bb%3Ey&token=abcdefgh1 HTTP/1.1\r\nHost: h\r\n\r\n".into();
+        is.evidence[0].response =
+            Some(b"HTTP/1.1 200 OK\r\nX: <zq9 a+b>\r\n\r\nabcdefgh1 <zq9 a+b>".into());
+        let page = |is: &ReportIssue, mode| {
+            let o = ReportOptions {
+                requests: mode,
+                responses: mode,
+                ..Default::default()
+            };
+            html_report(std::slice::from_ref(is), &o, "now")
+        };
+        for mode in [MessageMode::Extract, MessageMode::Full] {
+            let h = page(&is, mode);
+            assert!(h.contains("q=x<mark>%3czq9+a%2Bb%3E</mark>y"), "{h}");
+            assert!(h.contains("X: <mark>&lt;zq9 a+b&gt;</mark>"), "{h}");
+            assert!(h.contains("abcdefgh1 <mark>&lt;zq9 a+b&gt;</mark>"), "{h}");
+            assert_eq!(h.matches("<mark>").count(), 3, "{h}");
+        }
+        // Nothing the detail names is there: a value that came back.
+        is.detail = None;
+        let h = page(&is, MessageMode::Full);
+        assert!(h.contains("<mark>abcdefgh1</mark> &lt;zq9"), "{h}");
+        // What the user selected goes before both.
+        is.evidence[0].response_marks = vec![(9, 12), (12, 15), (4, 4), (0, 9999)];
+        let h = page(&is, MessageMode::Full);
+        assert!(h.contains("HTTP/1.1 <mark>200 OK</mark>"), "{h}");
+        assert_eq!(h.matches("<mark>").count(), 1, "{h}");
+    }
+
+    #[test]
+    fn instances_and_neighbours_are_linked() {
+        let issues = [
+            rissue(1, 0, 0, "A", "/1"),
+            rissue(2, 0, 0, "A", "/2"),
+            rissue(3, 1, 0, "B", "/3"),
+        ];
+        let h = html_report(&issues, &ReportOptions::default(), "now");
+        for link in [
+            "<li><a href=\"#1.2\">",
+            "href=\"#1.2\">Next",
+            "href=\"#1.1\">Previous",
+            "href=\"#2\">Next",
+            "href=\"#1\">Previous",
+        ] {
+            assert!(h.contains(link), "{link} is missing: {h}");
+        }
+        for at in ["1", "1.1", "1.2", "2"] {
+            assert!(h.contains(&format!("id=\"{at}\"")), "{at}: {h}");
+        }
+        assert_eq!(h.matches("PREVNEXT\"").count(), 4, "{h}");
+    }
+
+    #[test]
     fn a_limit_holds_for_what_an_extract_shows() {
         let data = [b"H: 1\r\n\r\n".as_slice(), &[b'x'; 5000]].concat();
         let place = 4000..4010;
         let text = |limit| {
-            message_text(&data, MessageMode::Extract, Some(limit), |_| {
+            message_html(&data, MessageMode::Extract, Some(limit), &[], |_| {
                 std::iter::once(place.clone()).collect()
             })
         };

@@ -316,8 +316,8 @@ impl Shared {
 
     /// Tell the front end that something it shows has changed.
     ///
-    /// Every proxied exchange wakes twice (its log line and its history
-    /// entry), so at thousands of requests per second the front end was
+    /// Every proxied exchange wakes twice (its line in the event log and its
+    /// history entry), so at thousands of requests per second the front end was
     /// asked to repaint thousands of times per second; each repaint rebuilt
     /// the UI and stalled the proxy threads on the locks the frame took.
     /// Calls inside [`WAKE_COALESCE_MS`] of the last delivered wake are

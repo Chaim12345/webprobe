@@ -26,7 +26,8 @@ impl Default for EventLogView {
     fn default() -> Self {
         EventLogView {
             table: table::TableState::sorted(),
-            types: [true; 4],
+            // Debug is what the proxy says of all traffic: shown when asked.
+            types: [true, true, true, false],
             sel: None,
             rows: Default::default(),
             rows_for: None,

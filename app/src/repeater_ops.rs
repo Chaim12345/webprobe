@@ -895,89 +895,9 @@ fn replace_in_request(app: &mut crate::App, tab: u64, sel: Option<(usize, usize)
 
 // ====================== E-03 Copy as curl ======================
 
-/// `bytes` as the format of bash's printf, in single quotes.
-fn bash_printf(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() + 8);
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'%' => out.push_str("%%"),
-            b'\'' => out.push_str("\\x27"),
-            32..=126 => out.push(b as char),
-            _ => out.push_str(&format!("\\x{b:02x}")),
-        }
-    }
-    out
-}
-
-/// Bash $'...' quoting as Burp's Zc2z.ZX writes it.
-fn bash_ansi_c(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() + 8);
-    for &b in bytes {
-        match b {
-            b'"' => out.push_str("\\\""),
-            b'\'' => out.push_str("\\'"),
-            b'\\' => out.push_str("\\\\"),
-            32..=126 => out.push(b as char),
-            _ => out.push_str(&format!("\\x{b:02x}")),
-        }
-    }
-    out
-}
-
-/// Burp's "Copy as curl command": every header except Cookie as -H, the
-/// cookies as -b, the body as --data-binary (--data-raw when it starts
-/// with '@', which curl would read as a file name), then the URL.
+/// Burp's "Copy as curl command".
 pub fn curl_command(req: &[u8], url: &str) -> String {
-    let parts = util::parse_http(req);
-    let mut out = String::from("curl --path-as-is -i -s -k ");
-    out.push_str(&format!(
-        "-X $'{}' \\\n    ",
-        bash_ansi_c(parts.method.as_bytes())
-    ));
-    let mut headers = String::new();
-    let mut cookies: Vec<String> = Vec::new();
-    for (k, v) in &parts.headers {
-        if k.eq_ignore_ascii_case("Cookie") {
-            cookies.extend(
-                v.split(';')
-                    .map(|c| c.trim().to_string())
-                    .filter(|c| !c.is_empty()),
-            );
-        } else {
-            headers.push_str(&format!(
-                "-H $'{}' ",
-                bash_ansi_c(format!("{k}: {v}").as_bytes())
-            ));
-        }
-    }
-    if !headers.is_empty() {
-        out.push_str(&headers);
-        out.push_str("\\\n    ");
-    }
-    if !cookies.is_empty() {
-        out.push_str(&format!(
-            "-b $'{}' \\\n    ",
-            bash_ansi_c(cookies.join("; ").as_bytes())
-        ));
-    }
-    let body = &req[parts.head_len.min(req.len())..];
-    if body.contains(&0) {
-        // An argument ends at a NUL byte, so curl reads this body from printf.
-        out.push_str(&format!(
-            "--data-binary @<(printf -- '{}') \\\n    ",
-            bash_printf(body)
-        ));
-    } else if !body.is_empty() {
-        let flag = if body[0] == b'@' {
-            "--data-raw"
-        } else {
-            "--data-binary"
-        };
-        out.push_str(&format!("{flag} $'{}' \\\n    ", bash_ansi_c(body)));
-    }
-    out.push_str(&format!("$'{}'", bash_ansi_c(url.as_bytes())));
-    out
+    webprobe_core::copy_curl::command(req, url, &[])
 }
 
 /// "Copy as curl command" for a tab's request text. The editor holds text, so
@@ -5359,27 +5279,6 @@ mod tests {
         assert_eq!(
             previous_request(&[r("a"), r("b"), r("c")]),
             Some(b"b".to_vec())
-        );
-    }
-
-    #[test]
-    fn curl_command_matches_burp_shape() {
-        let req = b"POST /a?b=1 HTTP/1.1\r\nHost: h.test\r\nCookie: s=1; t=2\r\nX-Q: it's\r\nContent-Length: 7\r\n\r\n{\"a\":1}";
-        let c = curl_command(req, "https://h.test/a?b=1");
-        assert_eq!(
-            c,
-            "curl --path-as-is -i -s -k -X $'POST' \\\n    -H $'Host: h.test' -H $'X-Q: it\\'s' -H $'Content-Length: 7' \\\n    -b $'s=1; t=2' \\\n    --data-binary $'{\\\"a\\\":1}' \\\n    $'https://h.test/a?b=1'"
-        );
-        let raw = curl_command(b"POST / HTTP/1.1\r\nHost: h\r\n\r\n@file\x01", "http://h/");
-        assert!(raw.contains("--data-raw $'@file\\x01'"), "{raw}");
-        // #1883: a NUL byte cannot be in an argument.
-        let nul = curl_command(
-            b"POST / HTTP/1.1\r\nHost: h\r\n\r\n5%\x00'\\\xff",
-            "http://h/",
-        );
-        assert!(
-            nul.contains(r"--data-binary @<(printf -- '5%%\x00\x27\\\xff') "),
-            "{nul}"
         );
     }
 
