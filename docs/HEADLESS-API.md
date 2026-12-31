@@ -253,6 +253,9 @@ to run when an upstream proxy is set for its host.
 | `--head` | off | Probe with HEAD, falling back to GET on 405, 501 or no answer; hits are fetched again with GET for evidence. |
 | `--match-status`, `--hide-status`, `--hide-length` | none | ffuf/feroxbuster-style filters; a hidden directory is still walked. |
 | `--files-only`, `--dirs-only`, `--no-variants`, `--no-numbers` | both, variants and numbers on | What is tried; variants are `.bak`, `.old`, `~` and so on for each file found, and numbers are the 10 above and 10 below the number in a found file's name (`img09.png` gives `img08.png` and `img10.png`). |
+| `--extensions-except LIST`, `--no-observed-extensions` | png,jpg,jpeg,gif,svg,ico,bmp,css,woff,woff2,ttf,eot,map; observed extensions on | Extensions the run learns from its results are tried with every name, except those in the list; `--extensions-except ""` to leave none out and try every one. |
+| `--no-learn-names` | names learned | A name found in one folder is tried in the others, folders walked before included, as the run goes (at most 200 names and 20 extensions a run). |
+| `--no-observed-names` | on | Names of an opened site map, and the folders it knows under the start directory, are used. `discover` has no site map, so this changes nothing there. |
 
 On the BurpSy lab (`raft-medium-directories`, 50 threads, depth 4, no
 extensions), `--one-request-per-word` found the same 21 entries as the

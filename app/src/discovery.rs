@@ -47,7 +47,7 @@ pub struct DiscoveryUi {
     pub long_files: bool,
     pub short_dirs: bool,
     pub long_dirs: bool,
-    pub observed_names: bool,
+    pub extensions_except: String,
     pub custom_files: String,
     pub custom_dirs: String,
     pub add_to_site_map: bool,
@@ -62,6 +62,7 @@ pub struct DiscoveryUi {
 impl Default for DiscoveryUi {
     fn default() -> Self {
         let cfg = DiscoveryConfig::default();
+        let except = cfg.extensions_except.join(",");
         Self {
             open: false,
             origin: String::new(),
@@ -77,7 +78,7 @@ impl Default for DiscoveryUi {
             long_files: false,
             short_dirs: true,
             long_dirs: false,
-            observed_names: true,
+            extensions_except: except,
             custom_files: String::new(),
             custom_dirs: String::new(),
             add_to_site_map: true,
@@ -167,15 +168,18 @@ fn start_from_ui(app: &mut crate::App) {
             }
         }
     }
-    let d_observed = d.observed_names;
     let origin = d.origin.clone();
-    if d_observed {
-        let seen = crate::site_index::site_entries(&app.shared, |e| {
-            crate::net::history_host_is(e, &origin)
-        });
-        let (f, dd) = observed_names(&seen, &origin);
-        files.extend(f);
-        dirs.extend(dd);
+    cfg.extensions_except = split_list(&d.extensions_except);
+    // What the site map shows: its names, its extensions and its folders
+    // (#2459).
+    if cfg.test_observed_names || cfg.test_observed_extensions {
+        let obs = observed_on_site(&app.shared, &origin, &cfg.start_dir);
+        if cfg.test_observed_names {
+            files.extend(obs.files);
+            dirs.extend(obs.dirs);
+            cfg.known_dirs = obs.folders;
+        }
+        cfg.observed_extensions = obs.extensions;
     }
     let d = &mut app.eng.discovery;
     cfg.file_words = files;
@@ -261,7 +265,7 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                     ui.checkbox(&mut d.long_files, "Built-in long file list");
                     ui.checkbox(&mut d.short_dirs, "Built-in short directory list");
                     ui.checkbox(&mut d.long_dirs, "Built-in long directory list");
-                    ui.checkbox(&mut d.observed_names, "Names observed in use on target site");
+                    ui.checkbox(&mut d.cfg.test_observed_names, "Names observed in use on target site");
                     ui.horizontal(|ui| {
                         ui.label("Custom file list:");
                         ui.add(egui::TextEdit::singleline(&mut d.custom_files).desired_width(320.0));
@@ -282,6 +286,11 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                         ui.add(egui::TextEdit::singleline(&mut d.variants).desired_width(200.0));
                     });
                     ui.checkbox(&mut d.cfg.test_numbers, "Test numbers next to the number in a discovered file's name");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut d.cfg.test_observed_extensions, "Test all extensions observed on the site, except:");
+                        ui.add(egui::TextEdit::singleline(&mut d.extensions_except).desired_width(240.0));
+                    });
+                    ui.checkbox(&mut d.cfg.learn_names, "Learn names of results and try them in every folder");
                 });
                 egui::CollapsingHeader::new("Discovery engine").show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -795,6 +804,50 @@ mod tests {
             "GET /admin/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
         )));
         assert_eq!(f.status, 200);
+    }
+
+    /// The site the site map knows sends `/a/report.do`: its extension and
+    /// its folder are used, so the report in the other folder is found, and
+    /// no path is asked for twice (#2459).
+    #[test]
+    fn the_site_map_teaches_an_extension_and_a_folder() {
+        fn handler(p: &str) -> (u16, String) {
+            match p {
+                "/a/" | "/b/" | "/a/report.do" | "/b/report.do" => (200, p.to_string()),
+                _ => (404, "nope".into()),
+            }
+        }
+        let port = serve(handler);
+        let origin = format!("http://127.0.0.1:{port}");
+        let shared = crate::net::Shared::in_memory();
+        shared.add_crawl_items([crate::net::HistEntry {
+            host: "127.0.0.1".into(),
+            port,
+            path: "/a/report.do".into(),
+            status: "200".into(),
+            ..Default::default()
+        }]);
+        let obs = observed_on_site(&shared, &origin, "/");
+        let mut c = cfg(&["report"], &["b"]);
+        c.extensions = Vec::new();
+        c.test_variants = false;
+        c.test_numbers = false;
+        c.observed_extensions = obs.extensions;
+        c.known_dirs = obs.folders;
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let p = start(
+            c,
+            format!("127.0.0.1:{port}"),
+            recording(tcp_sender(port), asked.clone()),
+        );
+        wait(&p);
+        let mut paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
+        paths.sort();
+        assert_eq!(paths, ["/a/report.do", "/b/", "/b/report.do"]);
+        let asked = asked.lock().unwrap().clone();
+        for path in ["/a/report.do", "/b/report.do"] {
+            assert_eq!(asked.iter().filter(|p| *p == path).count(), 1, "{asked:?}");
+        }
     }
 
     #[test]
