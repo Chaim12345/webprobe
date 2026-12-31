@@ -47,18 +47,14 @@ pub struct ScanRun {
     /// Scanner requests sent, by the task that was running (Burp's
     /// `Audit.requestCount()`).
     task_sends: Mutex<std::collections::HashMap<u64, usize>>,
-    /// While a caller collects (the REST API's scan task), issues raised by
-    /// the scan that owns this generation are copied here. The process-wide
-    /// issue list is shared with the live proxy audit and manual findings,
-    /// so a position in it does not say who raised an issue. A report from
-    /// any other generation is ignored, which keeps a desktop scan's issues
-    /// out of an API task.
-    collected: Mutex<Option<(u64, Vec<webprobe_support::issues::ScanIssue>)>>,
+    /// The issues each collected scan task raised, in the order it raised
+    /// them (the REST API reports a scan's own). The process-wide issue list
+    /// is shared with the live proxy audit and manual findings, and folds an
+    /// issue that is found again into the first one, so it does not say this.
+    collected: Mutex<std::collections::HashMap<u64, Vec<webprobe_support::issues::ScanIssue>>>,
     /// The bytes of the requests at extensions' insertion points that are
     /// not text (#633).
     pub binary_builds: Arc<webprobe_support::insertion::BinaryBuilds>,
-    /// Next collection generation. Zero is reserved for "not an API scan".
-    next_collect_gen: AtomicU64,
     /// Time-based probes run alone on their host (see [`crate::timing_gate`]).
     pub timing_gate: crate::timing_gate::TimingGate,
     /// The tasks of a replaced project (#1482): what they still report
@@ -408,55 +404,46 @@ impl ScanRun {
         run.total.fetch_max(done, Ordering::SeqCst);
     }
 
-    /// Start collecting one scan's issues and return its generation.
-    /// Drops an earlier set. Generation 0 is never issued: callers that are
-    /// not this collection (a desktop scan) pass 0 and `collect` ignores them.
-    pub fn begin_collect(&self) -> u64 {
-        let mut generation = self
-            .next_collect_gen
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1);
-        if generation == 0 {
-            generation = self
-                .next_collect_gen
-                .fetch_add(1, Ordering::SeqCst)
-                .wrapping_add(1);
-        }
-        *self.collected.lock() = Some((generation, Vec::new()));
-        generation
+    /// Keep what scan task `id` raises from now on, until
+    /// [`Self::forget_collected`].
+    pub fn collect_task(&self, id: u64) {
+        self.collected.lock().entry(id).or_default();
     }
 
-    /// Copy issues into the active collection when `generation` is the one
-    /// [`begin_collect`] returned and [`end_collect`] has not cleared it.
-    pub fn collect(&self, generation: u64, issues: &[webprobe_support::issues::ScanIssue]) {
-        if generation == 0 {
+    /// Issues the calling thread's scan raised: kept when its task is one
+    /// that is collected.
+    pub fn collect(&self, issues: &[webprobe_support::issues::ScanIssue]) {
+        if issues.is_empty() || self.collected.lock().is_empty() {
             return;
         }
-        if let Some((active, set)) = self.collected.lock().as_mut() {
-            if *active != generation {
-                return;
-            }
+        let Some(task) = self.owner() else { return };
+        if let Some(set) = self.collected.lock().get_mut(&task) {
             let room = MAX_COLLECTED.saturating_sub(set.len());
             set.extend(issues.iter().take(room).cloned());
         }
     }
 
-    /// What has been collected so far.
-    pub fn collected(&self) -> Vec<webprobe_support::issues::ScanIssue> {
-        self.collected
-            .lock()
-            .as_ref()
-            .map(|(_, issues)| issues.clone())
-            .unwrap_or_default()
+    /// How many issues collected task `id` has raised so far.
+    pub fn collected_count(&self, id: u64) -> usize {
+        self.collected.lock().get(&id).map_or(0, Vec::len)
     }
 
-    /// Stop collecting, clear the active generation, and hand over the set.
-    pub fn end_collect(&self) -> Vec<webprobe_support::issues::ScanIssue> {
-        self.collected
-            .lock()
-            .take()
-            .map(|(_, issues)| issues)
-            .unwrap_or_default()
+    /// At most `most` of the issues that collected task `id` raised, from the
+    /// one at `from` on. A place in this list never changes.
+    pub fn collected(
+        &self,
+        id: u64,
+        from: usize,
+        most: usize,
+    ) -> Vec<webprobe_support::issues::ScanIssue> {
+        let sets = self.collected.lock();
+        let of_task = sets.get(&id).into_iter().flatten();
+        of_task.skip(from).take(most).cloned().collect()
+    }
+
+    /// Drop what task `id` raised.
+    pub fn forget_collected(&self, id: u64) {
+        self.collected.lock().remove(&id);
     }
 
     pub fn record_dom(&self, mut record: DomScanRecord) {

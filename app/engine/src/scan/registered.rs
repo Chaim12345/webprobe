@@ -28,10 +28,10 @@ pub struct ActiveChecks {
     pub with_beside_checks: fn(&ScanCtx, &mut dyn FnMut()),
     /// The guard of a batch: dropping it waits for the checks that run beside.
     pub defer_beside_checks: fn(&Arc<Shared>) -> Box<dyn Any>,
-    pub sweep_retrievals: fn(&Arc<Shared>, u64),
-    pub run_stored_stage: fn(&Arc<Shared>, u64),
-    pub run_access_stage: fn(&Arc<Shared>, u64),
-    pub run_dom_stored_stage: fn(&Arc<Shared>, u64),
+    pub sweep_retrievals: fn(&Arc<Shared>),
+    pub run_stored_stage: fn(&Arc<Shared>),
+    pub run_access_stage: fn(&Arc<Shared>),
+    pub run_dom_stored_stage: fn(&Arc<Shared>),
 }
 
 /// One exchange audited: with which checks are on, the state kept across

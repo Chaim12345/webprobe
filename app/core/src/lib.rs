@@ -45,6 +45,7 @@ pub use webprobe_engine::crawl_login;
 pub use webprobe_engine::crawled_pages;
 pub use webprobe_engine::cve_list;
 pub use webprobe_engine::discovery;
+pub use webprobe_engine::exclusions;
 pub use webprobe_engine::ext_ai;
 pub use webprobe_engine::ext_calls;
 pub use webprobe_engine::ext_host;
@@ -143,6 +144,7 @@ pub use webprobe_upstream::ntlm;
 #[cfg(test)]
 mod request_reader_tests;
 pub mod rest_api;
+pub mod scan_request;
 pub use webprobe_engine::reflection;
 pub use webprobe_engine::resource_pool;
 pub use webprobe_engine::saved_items;

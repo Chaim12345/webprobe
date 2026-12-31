@@ -95,7 +95,6 @@ pub(super) fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
         item: 0,
         stored_report: false,
         http2_enabled: true,
-        collect_gen: 0,
         point: String::new(),
     }
 }

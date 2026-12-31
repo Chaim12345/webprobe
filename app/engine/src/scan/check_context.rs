@@ -80,10 +80,6 @@ pub struct ScanCtx {
     /// Project option `http.http2.enable_http2`, read once for this request.
     pub http2_enabled: bool,
     pub host_scope: Arc<crate::host_probe_state::AttemptScope>,
-    /// Generation from [`webprobe_scan_state::scan_run::ScanRun::begin_collect`] when this
-    /// scan belongs to a REST API task; 0 for every other scan. `report`
-    /// forwards it so another scan's issues cannot join the API collection.
-    pub collect_gen: u64,
     /// The short name of the insertion point being audited ("" outside a
     /// point audit). [`ScanCtx::report`] gives it to issues that name no
     /// point, so the Dashboard's Insertion point column is filled and the
@@ -119,7 +115,6 @@ impl ScanCtx {
         smtp: Vec<SmtpOob>,
         item: usize,
         host_scope: Arc<crate::host_probe_state::AttemptScope>,
-        collect_gen: u64,
     ) -> ScanCtx {
         let stored_report = crate::scan_config::run_config(&shared)
             .lock()
@@ -147,7 +142,6 @@ impl ScanCtx {
             stored_report,
             http2_enabled,
             host_scope,
-            collect_gen,
             point: String::new(),
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
@@ -642,7 +636,7 @@ impl ScanCtx {
             let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
-        self.shared.scan.collect(self.collect_gen, &issues);
+        self.shared.scan.collect(&issues);
         add_issues(&self.shared, issues);
     }
 

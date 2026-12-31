@@ -1,5 +1,6 @@
 //! R-15: Burp's REST API (resources/Documentation/rest-api): POST
-//! `/v0.1/scan` starts a crawl-and-audit of the given URLs, GET
+//! `/v0.1/scan` starts a crawl-and-audit of the given URLs as a task of the
+//! task queue (what it may ask for: `scan_request`), GET
 //! `/v0.1/scan/{task_id}` reports the task status and the issues it has
 //! found so far, and GET `/v0.1/knowledge_base/issue_definitions` lists
 //! the issue types WebProbe knows.
@@ -29,6 +30,8 @@ use crate::agent_access::{self, Connection};
 use crate::burp_config::ApiConfig;
 use crate::net;
 use crate::scan;
+use crate::scan_request::{self, Refusal};
+use crate::tasks::{self, TaskState};
 
 /// One issue definition for GET `/v0.1/knowledge_base/issue_definitions`.
 /// Carried as plain data so the core crate does not depend on
@@ -45,54 +48,28 @@ pub struct IssueDefinition {
     pub vulnerability_classifications: Option<String>,
 }
 
-/// One scan task started over the API.
-struct ApiTask {
-    /// `running`, `succeeded` or `failed` (Burp's scan_status words).
-    status: String,
-    /// The issues this task's scan raised, set when it finishes. While it
-    /// runs they are read from the scanner's live collection.
-    events: Option<Vec<scan::ScanIssue>>,
-    /// When the task started and finished (seconds), for the dashboard.
-    created: u64,
-    finished: Option<u64>,
-}
-
-/// The scans this API started, oldest first. Past [`MAX_API_TASKS`] the oldest
-/// goes, and its id is unknown from then on.
+/// The scan tasks this API started, oldest first. Past [`MAX_API_TASKS`] the
+/// oldest that has ended goes, and its id is unknown from then on.
 #[derive(Default)]
 struct ApiState {
-    tasks: std::collections::VecDeque<ApiTask>,
-    /// The id of the first one in `tasks`.
-    first: usize,
-}
-
-impl ApiState {
-    fn task(&mut self, id: usize) -> Option<&mut ApiTask> {
-        self.tasks.get_mut(id.checked_sub(self.first)?)
-    }
+    scans: std::collections::VecDeque<u64>,
 }
 
 const MAX_API_CLIENTS: usize = 32;
 const MAX_API_TASKS: usize = 256;
-const MAX_SCAN_URLS: usize = 1024;
-const MAX_SCAN_URL_LENGTH: usize = 8192;
 
-/// A place and an id for a new scan; none while one runs.
-fn reserve_task(state: &mut ApiState) -> Option<usize> {
-    if state.tasks.iter().any(|task| task.status == "running") {
-        return None;
+/// A place and a task id for a new scan; none when every place is taken by a
+/// scan that has not ended.
+fn reserve_task(shared: &net::Shared, state: &mut ApiState) -> Option<u64> {
+    if state.scans.len() >= MAX_API_TASKS {
+        let ended = |id: &u64| !tasks::state_of(shared, *id).is_some_and(|s| s.is_open());
+        let oldest = state.scans.iter().position(ended)?;
+        let id = state.scans.remove(oldest)?;
+        shared.scan.forget_collected(id);
     }
-    if state.tasks.len() >= MAX_API_TASKS {
-        state.tasks.pop_front();
-        state.first += 1;
-    }
-    let id = state.first + state.tasks.len();
-    state.tasks.push_back(ApiTask {
-        status: "running".to_string(),
-        events: None,
-        created: webprobe_support::util::now_secs(),
-        finished: None,
-    });
+    let id = tasks::reserve_ids(shared, 1);
+    shared.scan.collect_task(id);
+    state.scans.push_back(id);
     Some(id)
 }
 
@@ -397,7 +374,7 @@ fn handle(
     }
     match (request.method.as_str(), segments.as_slice()) {
         ("POST", ["v0.1", "scan"]) => start_scan(&mut stream, shared, state, &request.body),
-        ("GET", ["v0.1", "scan", id]) => scan_status(&mut stream, shared, state, id),
+        ("GET", ["v0.1", "scan", id]) => scan_status(&mut stream, shared, state, defs, id),
         ("GET", ["v0.1", "knowledge_base", "issue_definitions"]) => {
             respond(&mut stream, 200, "OK", issue_definitions(defs))
         }
@@ -415,7 +392,7 @@ fn handle(
             respond(&mut stream, 200, "OK", crate::openapi::document("/"))
         }
         ("GET", ["v0.1", "dashboard"]) => dashboard_shell(&mut stream),
-        ("GET", ["v0.1", "dashboard", "data"]) => dashboard_data(&mut stream, shared, state),
+        ("GET", ["v0.1", "dashboard", "data"]) => dashboard_data(&mut stream, shared),
         ("GET", ["v0.1", "dashboard", "issue", id]) => dashboard_issue(&mut stream, shared, id),
         _ => respond(
             &mut stream,
@@ -644,95 +621,45 @@ fn content_type_is_json(headers: &[(String, String)]) -> bool {
     saw
 }
 
+/// POST /v0.1/scan: queue the scan that is asked for. Scans run side by side,
+/// each with its own scope, configuration and session.
 fn start_scan(
     stream: &mut std::net::TcpStream,
     shared: &Arc<net::Shared>,
     state: &Arc<Mutex<ApiState>>,
     body: &[u8],
 ) {
-    let parsed: Result<Value, _> = serde_json::from_slice(body);
-    let urls: Vec<String> = parsed
-        .ok()
-        .and_then(|v| {
-            v.get("urls")?.as_array().map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
-    if urls.is_empty() {
-        return respond(
-            stream,
-            400,
-            "Bad Request",
-            json!({"error": "a non-empty `urls` array is required"}),
-        );
-    }
-    if urls.len() > MAX_SCAN_URLS || urls.iter().any(|url| url.len() > MAX_SCAN_URL_LENGTH) {
-        return respond(
-            stream,
-            413,
-            "Payload Too Large",
-            json!({
-                "error": format!(
-                    "scan accepts at most {MAX_SCAN_URLS} URLs, each no longer than {MAX_SCAN_URL_LENGTH} bytes"
-                )
-            }),
-        );
-    }
-    // A desktop scan holds the same scanner. Starting an API task then would
-    // wait for it and, without the generation check below, copy its issues.
-    if shared.scan.is_busy() {
+    let request = match scan_request::read(shared, body) {
+        Ok(request) => request,
+        Err(why) => {
+            let (code, reason) = match why {
+                Refusal::Bad(_) => (400, "Bad Request"),
+                Refusal::TooLarge => (413, "Payload Too Large"),
+            };
+            return respond(stream, code, reason, json!({"error": why.to_string()}));
+        }
+    };
+    let Some(id) = reserve_task(shared, &mut state.lock()) else {
         return respond(
             stream,
             409,
             "Conflict",
-            json!({"error": "a scan is already running"}),
+            json!({"error": format!("{MAX_API_TASKS} scans have not ended yet")}),
         );
-    }
-    let (id, generation) = {
-        let mut st = state.lock();
-        let Some(id) = reserve_task(&mut st) else {
-            return respond(
-                stream,
-                409,
-                "Conflict",
-                json!({"error": "a scan is already running"}),
-            );
-        };
-        if shared.scan.is_busy() {
-            st.tasks.pop_back();
-            return respond(
-                stream,
-                409,
-                "Conflict",
-                json!({"error": "a scan is already running"}),
-            );
-        }
-        let generation = shared.scan.begin_collect();
-        (id, generation)
     };
-    let shared2 = shared.clone();
-    let state2 = state.clone();
-    crate::util::spawn_named("rest-api-scan", move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scan::crawl_and_audit_collecting(&shared2, &urls, true, generation);
-            shared2.scan.wait_idle(None);
-        }));
-        let events = shared2.scan.end_collect();
-        let mut st = state2.lock();
-        if let Some(task) = st.task(id) {
-            task.events = Some(events);
-            task.finished = Some(webprobe_support::util::now_secs());
-            task.status = if result.is_ok() {
-                "succeeded".to_string()
-            } else {
-                "failed".to_string()
-            };
-        }
-    });
+    let paused = crate::tool_settings::get(shared).pause_new_tasks;
+    let (name, kind, settings) = (request.name, request.kind, request.settings);
+    tasks::enqueue_reserved(shared, id, name, kind, settings, paused);
+    let configurations = request.configurations.join(", ");
+    let label = (!configurations.is_empty()).then_some(configurations);
+    tasks::set_config_name(
+        shared,
+        id,
+        Some(label.unwrap_or_else(|| "Current scan settings".into())),
+    );
+    for line in request.not_applied {
+        shared.log_for_task(id, &format!("Scan configuration: {line}"));
+    }
     // Burp answers 201 with the task id in the Location header.
     let body = json!({"task_id": id.to_string()}).to_string();
     let head = format!(
@@ -743,60 +670,177 @@ fn start_scan(
     let _ = stream.write_all(body.as_bytes());
 }
 
+/// GET /v0.1/scan/{task_id}: how far a scan is and the issues it raised, from
+/// the one after `?after=` on and at most `?issue_events=` of them.
 fn scan_status(
     stream: &mut std::net::TcpStream,
     shared: &Arc<net::Shared>,
     state: &Arc<Mutex<ApiState>>,
+    defs: &[IssueDefinition],
     id: &str,
 ) {
-    let Ok(n) = id.parse::<usize>() else {
+    let (id, query) = id.split_once('?').unwrap_or((id, ""));
+    let id = (id.parse::<u64>().ok()).filter(|id| state.lock().scans.contains(id));
+    let Some(id) = id else {
         return respond(stream, 404, "Not Found", json!({"error": "unknown task"}));
     };
-    let mut st = state.lock();
-    let Some(task) = st.task(n) else {
-        return respond(stream, 404, "Not Found", json!({"error": "unknown task"}));
+    let Ok((from, most)) = page_asked(query) else {
+        return respond(
+            stream,
+            400,
+            "Bad Request",
+            json!({"error": "`after` is the id of an issue event, and `issue_events` a number"}),
+        );
     };
-    let status = task.status.clone();
-    // A finished task keeps its own set; the running one reads the
-    // scanner's live collection. Either way these are issues this scan
-    // raised, in order, so the index is a stable serial number.
-    let issues = task
-        .events
-        .clone()
-        .unwrap_or_else(|| shared.scan.collected());
-    drop(st);
-    let events: Vec<Value> = issues
-        .iter()
-        .enumerate()
-        .map(|(i, issue)| {
-            json!({"serial_number": i, "type": "issue_found", "issue": issue_json(issue)})
+    let events: Vec<Value> = (shared.scan.collected(id, from, most).iter())
+        .zip(from..)
+        .map(|(issue, n)| {
+            json!({
+                "id": n.to_string(),
+                "serial_number": n,
+                "type": "issue_found",
+                "issue": issue_json(issue, n, defs),
+            })
         })
         .collect();
+    let task = shared
+        .tasks
+        .lock()
+        .iter()
+        .find(|t| t.id == id)
+        .map(|t| t.listed());
+    let (status, message) = match &task {
+        None => ("failed", "The scan was removed from the task list."),
+        Some(task) => match task.state {
+            TaskState::Queued => ("initializing", "The scan waits to start."),
+            TaskState::Paused => ("paused", "The scan is paused."),
+            // How many items there are to audit is known when the crawl ends.
+            TaskState::Running if task.total.is_none() => ("crawling", ""),
+            TaskState::Running => ("auditing", ""),
+            TaskState::Finished => ("succeeded", ""),
+            TaskState::Cancelled => ("failed", "The scan was cancelled, or an error ended it."),
+        },
+    };
     respond(
         stream,
         200,
         "OK",
-        json!({"task_id": n.to_string(), "scan_status": status, "issue_events": events}),
+        json!({
+            "task_id": id.to_string(),
+            "scan_status": status,
+            "message": message,
+            "scan_metrics": scan_metrics(shared, id, task.as_ref()),
+            "issue_events": events,
+        }),
     )
 }
 
-/// Burp's issue object (legacy /v0.1 shape): the name, the capitalized
-/// severity and confidence, host, path and the numeric type index.
-fn issue_json(i: &scan::ScanIssue) -> Value {
-    let severity = match i.sev.as_str() {
-        "high" => "High",
-        "medium" => "Medium",
-        "low" => "Low",
-        _ => "Information",
+/// The first issue event that `query` asks for, and how many at most.
+fn page_asked(query: &str) -> Result<(usize, usize), std::num::ParseIntError> {
+    let (mut from, mut most) = (0, usize::MAX);
+    for (name, value) in query.split('&').filter_map(|part| part.split_once('=')) {
+        match name {
+            "after" => from = value.parse::<usize>()?.saturating_add(1),
+            "issue_events" => most = value.parse()?,
+            _ => {}
+        }
+    }
+    Ok((from, most))
+}
+
+/// What is known of a scan's progress, in Burp's words where it has one.
+fn scan_metrics(shared: &net::Shared, id: u64, task: Option<&tasks::ScanTask>) -> Value {
+    let (done, total) = task.map_or((0, 0), |t| (t.done, t.total.unwrap_or(0)));
+    let progress = match task.map(|t| t.state) {
+        Some(TaskState::Finished) => 100,
+        // Only the end of the scan is 100 %.
+        _ => (done * 100).checked_div(total).unwrap_or(0).min(99),
     };
+    let caption = match shared.scan.task_run(id) {
+        Some(run) if task.is_some_and(|t| t.state == TaskState::Running) => run.progress_text(),
+        _ => task.map_or("", |t| t.state.label()).to_string(),
+    };
+    let elapsed = task.map_or(0, |t| {
+        let end = t.finished.unwrap_or_else(webprobe_support::util::now_secs);
+        end.saturating_sub(t.created)
+    });
     json!({
-        "confidence": i.confidence,
-        "host": i.host,
-        "name": i.name,
-        "path": i.path,
-        "severity": severity,
-        "type_index": i.type_id,
+        "requests_made": shared.scan.sends_of(id),
+        "network_errors": task.map_or(0, |t| tasks::errors_of(shared, t)),
+        "audit_queue_items_completed": done,
+        "audit_queue_items_waiting": total.saturating_sub(done),
+        "issue_events": shared.scan.collected_count(id),
+        "crawl_and_audit_caption": caption,
+        "crawl_and_audit_progress": progress,
+        "total_elapsed_time": elapsed,
     })
+}
+
+/// Burp's issue object. `host` is WebProbe's own: a check does not record
+/// the protocol, so Burp's `origin` is given only where it is known.
+fn issue_json(i: &scan::ScanIssue, serial_number: usize, defs: &[IssueDefinition]) -> Value {
+    let (description, remediation) = webprobe_support::issues::detail_and_remediation(&i.detail);
+    let about = defs
+        .iter()
+        .find(|d| i.type_id != 0 && d.type_index == i.type_id);
+    let origin = i
+        .base_url
+        .as_deref()
+        .and_then(|url| url::Url::parse(url).ok());
+    let evidence: Vec<Value> = i.evidence.iter().map(evidence_json).collect();
+    json!({
+        "name": i.name,
+        "type_index": i.type_id,
+        "serial_number": serial_number.to_string(),
+        "origin": origin.map(|url| url.origin().ascii_serialization()),
+        "host": i.host,
+        "path": i.path,
+        "severity": i.sev,
+        "confidence": i.confidence.to_ascii_lowercase(),
+        "description": description,
+        "remediation": remediation,
+        "issue_background": about.and_then(|d| d.description.as_deref()),
+        "remediation_background": about.and_then(|d| d.remediation.as_deref()),
+        "caption": i.insertion_point,
+        "evidence": evidence,
+    })
+}
+
+/// One exchange that shows an issue, each message in Burp's segments.
+fn evidence_json(e: &webprobe_support::issues::ScanEvidence) -> Value {
+    let response = (e.response.as_deref()).map(|r| segments(r, &e.response_marks));
+    json!({
+        "type": "InformationListEvidence",
+        "request_response": {
+            "request": segments(&e.request, &e.request_marks),
+            "response": response,
+        },
+        "information_items": [],
+    })
+}
+
+/// `message` in Base64 parts, those in `marks` as highlights.
+fn segments(message: &[u8], marks: &[(usize, usize)]) -> Vec<Value> {
+    let mut marks = marks.to_vec();
+    marks.sort_unstable();
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut add = |kind: &str, part: &[u8]| {
+        if !part.is_empty() {
+            let data = webprobe_support::util::b64_encode(part);
+            out.push(json!({"type": kind, "data": data, "length": part.len()}));
+        }
+    };
+    for (start, end) in marks {
+        let (start, end) = (start.max(at), end.min(message.len()));
+        if start < end {
+            add("DataSegment", &message[at..start]);
+            add("HighlightSegment", &message[start..end]);
+            at = end;
+        }
+    }
+    add("DataSegment", &message[at..]);
+    out
 }
 
 /// GET /v0.1/knowledge_base/issue_definitions: Burp returns one entry per
@@ -892,16 +936,11 @@ fn dashboard_nonce() -> String {
 }
 
 /// GET /v0.1/dashboard/data: the snapshot the shell polls. Scans from
-/// shared.tasks and the scans this API started (POST /v0.1/scan, which the
-/// desktop task list does not hold), issues from shared.issues,
+/// shared.tasks, issues from shared.issues,
 /// severity-then-recency, capped at DASHBOARD_MAX_ISSUES with the full
 /// count alongside.
-fn dashboard_data(
-    stream: &mut std::net::TcpStream,
-    shared: &Arc<net::Shared>,
-    state: &Arc<Mutex<ApiState>>,
-) {
-    let mut scans: Vec<Value> = shared
+fn dashboard_data(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>) {
+    let scans: Vec<Value> = shared
         .tasks
         .lock()
         .iter()
@@ -918,27 +957,6 @@ fn dashboard_data(
             })
         })
         .collect();
-    // #1319: the REST API's own scans, so the dashboard lists what F-11
-    // started. They have no request counts; the shell leaves that part out.
-    {
-        let st = state.lock();
-        for (n, task) in (st.first..).zip(&st.tasks) {
-            let issues_found = match &task.events {
-                Some(events) => events.len(),
-                None => shared.scan.collected().len(),
-            };
-            scans.push(json!({
-                "id": format!("rest-{n}"),
-                "name": format!("REST API scan {n}"),
-                "state": task.status,
-                "done": Value::Null,
-                "total": Value::Null,
-                "issues_found": issues_found,
-                "created": task.created,
-                "finished": task.finished,
-            }));
-        }
-    }
     // The lock is let go before the answer is written: a client that reads
     // slowly must not hold up the scanner and the window (#1795).
     let (snapshot, issues_total) = {
@@ -1458,18 +1476,25 @@ mod tests {
         active.fetch_sub(1, Ordering::AcqRel);
         assert!(acquire_client_slot(&active));
 
+        let shared = net::Shared::in_memory();
         let mut state = ApiState::default();
-        assert_eq!(reserve_task(&mut state), Some(0));
-        assert_eq!(reserve_task(&mut state), None, "one runs");
-        state.task(0).unwrap().status = "succeeded".to_string();
-        // Past the limit the oldest makes room, and ids go on (#1801).
-        for id in 1..MAX_API_TASKS + 2 {
-            assert_eq!(reserve_task(&mut state), Some(id));
-            state.task(id).unwrap().status = "succeeded".to_string();
+        let first = reserve_task(&shared, &mut state).unwrap();
+        // Past the limit the oldest that has ended makes room, and ids go on
+        // (#1801). The first scan runs all the time.
+        let mut running = seeded_task(first);
+        running.state = TaskState::Running;
+        shared.tasks.lock().push(running);
+        for n in 1..=MAX_API_TASKS as u64 {
+            assert_eq!(reserve_task(&shared, &mut state), Some(first + n));
         }
-        assert_eq!(state.tasks.len(), MAX_API_TASKS);
-        assert!(state.task(1).is_none() && state.task(2).is_some());
-        assert!(state.task(MAX_API_TASKS + 1).is_some());
+        assert_eq!(state.scans.len(), MAX_API_TASKS);
+        assert!(state.scans.contains(&first) && !state.scans.contains(&(first + 1)));
+        for id in state.scans.iter().skip(1) {
+            let mut task = seeded_task(*id);
+            task.state = TaskState::Queued;
+            shared.tasks.lock().push(task);
+        }
+        assert_eq!(reserve_task(&shared, &mut state), None, "none has ended");
     }
 
     #[test]
@@ -1660,30 +1685,30 @@ mod tests {
         assert!(issues[0]["ts"].as_u64() >= issues[1]["ts"].as_u64());
     }
 
-    /// #1319: a scan started through POST /v0.1/scan is listed on the
-    /// dashboard too, though the desktop task list does not hold it.
+    /// #1319: a scan started through POST /v0.1/scan is a task of the project
+    /// and on the dashboard as one.
     #[test]
     fn dashboard_data_lists_scans_the_rest_api_started() {
         let api = keyed_api();
-        let (_shared, port) = start_test_server(&api);
+        let (shared, port) = start_test_server(&api);
         let key = api.keys[0].clone();
-        let (code, _) = request(
+        let (code, started) = request(
             port,
             "POST",
             &format!("/{key}/v0.1/scan"),
-            Some(r#"{"urls":["http://127.0.0.1:9/"]}"#),
+            Some(r#"{"urls":["http://127.0.0.1:9/"],"name":"nightly"}"#),
         );
         assert_eq!(code, 201);
         let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/data"), None);
         assert_eq!(code, 200);
         let scans = body["scans"].as_array().unwrap();
-        let rest = scans
-            .iter()
-            .find(|s| s["id"] == "rest-0")
-            .unwrap_or_else(|| panic!("the REST scan is listed: {body}"));
-        assert_eq!(rest["name"], "REST API scan 0");
-        assert!(rest["done"].is_null(), "no request count for a REST scan");
-        assert!(rest["created"].as_u64().unwrap() > 0);
+        assert_eq!(scans.len(), 1, "{body}");
+        assert_eq!(scans[0]["name"], "nightly");
+        assert_eq!(
+            scans[0]["id"].to_string(),
+            started["task_id"].as_str().unwrap()
+        );
+        assert_eq!(shared.tasks.lock().len(), 1);
     }
 
     /// F-28: issue text reaches the dashboard through the #980 choke point.
@@ -2026,7 +2051,7 @@ mod tests {
                 request(port, "GET", &format!("/test-key/v0.1/scan/{task_id}"), None);
             assert_eq!(code, 200);
             status = body["scan_status"].as_str().unwrap().to_string();
-            if status != "running" {
+            if status == "succeeded" || status == "failed" {
                 assert!(body["issue_events"].is_array());
                 break;
             }
@@ -2095,7 +2120,7 @@ mod tests {
                     .all(|e| e["issue"]["name"] != "Unrelated issue from elsewhere"),
                 "the task reported an issue its scan did not raise: {events:?}"
             );
-            if status != "running" {
+            if status == "succeeded" || status == "failed" {
                 break;
             }
         }
@@ -2250,61 +2275,98 @@ mod tests {
     /// A desktop scan already holds the scanner: the API must not start a
     /// task that would wait for it and harvest its issues.
     #[test]
-    fn post_scan_is_conflict_when_any_scan_is_busy() {
+    fn a_scan_waits_for_one_started_outside_the_task_list() {
         let (shared, port) = start_test_server(&keyed_api());
-        let _guard = crate::scan_run::try_claim(&shared.scan).expect("claim");
+        let guard = crate::scan_run::try_claim(&shared.scan).expect("claim");
         let (code, body) = request(
             port,
             "POST",
             "/test-key/v0.1/scan",
-            Some(r#"{"urls":["http://127.0.0.1/"]}"#),
+            Some(r#"{"urls":["http://127.0.0.1:9/"]}"#),
         );
-        assert_eq!(code, 409, "{body}");
-        assert!(
-            body["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("already running"),
-            "{body}"
-        );
-        let (code, _) = request(port, "GET", "/test-key/v0.1/scan/0", None);
-        assert_eq!(code, 404, "a refused scan must not reserve a task");
+        assert_eq!(code, 201, "{body}");
+        let path = format!("/test-key/v0.1/scan/{}", body["task_id"].as_str().unwrap());
+        let (code, body) = request(port, "GET", &path, None);
+        assert_eq!((code, &body["scan_status"]), (200, &json!("initializing")));
+        drop(guard);
     }
 
-    /// Only the scan that owns the collection generation is recorded.
-    /// `end_collect` clears that generation, so a later report is dropped.
+    /// What is asked for and not supported starts no scan.
     #[test]
-    fn api_collection_ignores_another_scans_reports() {
-        let shared = net::Shared::new();
-        let generation = shared.scan.begin_collect();
-        assert_ne!(generation, 0);
-        let desktop = scan_context(shared.clone(), 0);
-        let other = scan_context(shared.clone(), generation.wrapping_add(1));
-        let api = scan_context(shared.clone(), generation);
-        desktop.report(vec![sqli("desktop.test")]);
-        other.report(vec![sqli("other.test")]);
-        shared
-            .scan
-            .collect(0, std::slice::from_ref(&sqli("direct-zero.test")));
-        shared
-            .scan
-            .collect(generation.wrapping_add(3), &[sqli("direct-other.test")]);
-        assert!(
-            shared.scan.collected().is_empty(),
-            "a report from another generation leaked into the API collection"
+    fn a_field_that_is_not_supported_starts_no_scan() {
+        let (shared, port) = start_test_server(&keyed_api());
+        let (code, body) = request(
+            port,
+            "POST",
+            "/test-key/v0.1/scan",
+            Some(r#"{"urls":["http://127.0.0.1:9/"],"scan_callback":{"url":"http://a.test/"}}"#),
         );
-        api.report(vec![sqli("api.test")]);
-        let live = shared.scan.collected();
-        assert_eq!(live.len(), 1);
-        assert_eq!(live[0].host, "api.test");
-        let finished = shared.scan.end_collect();
-        assert_eq!(finished.len(), 1);
-        assert_eq!(finished[0].host, "api.test");
-        api.report(vec![sqli("after-end.test")]);
+        assert_eq!(code, 400);
         assert!(
-            shared.scan.collected().is_empty(),
-            "end_collect must clear the generation"
+            body["error"].as_str().unwrap().contains("scan_callback"),
+            "{body}"
         );
+        assert!(shared.tasks.lock().is_empty());
+    }
+
+    /// A scan's own issues are kept, not those of another one or of none.
+    #[test]
+    fn a_task_collects_what_its_own_scan_raised() {
+        let shared = net::Shared::in_memory();
+        shared.scan.collect_task(7);
+        let raise = |task: u64, host: &str| {
+            let _run = net::enter_task_run(shared.scan.open_task_run(task));
+            scan_context(shared.clone()).report(vec![sqli(host)]);
+        };
+        raise(7, "first.test");
+        raise(8, "other.test");
+        shared.scan.collect(&[sqli("no-task.test")]);
+        raise(7, "second.test");
+        let hosts = |from, most| -> Vec<String> {
+            let issues = shared.scan.collected(7, from, most);
+            issues.into_iter().map(|i| i.host).collect()
+        };
+        assert_eq!(hosts(0, usize::MAX), ["first.test", "second.test"]);
+        assert_eq!(hosts(1, usize::MAX), ["second.test"]);
+        assert_eq!(hosts(0, 1), ["first.test"]);
+        assert_eq!(shared.scan.collected_count(8), 0);
+        shared.scan.forget_collected(7);
+        raise(7, "late.test");
+        assert_eq!(shared.scan.collected_count(7), 0);
+    }
+
+    #[test]
+    fn evidence_is_cut_into_segments_at_its_marks() {
+        let kinds = |marks: &[(usize, usize)]| -> Vec<(String, u64)> {
+            (segments(b"0123456789", marks).iter())
+                .map(|s| {
+                    (
+                        s["type"].as_str().unwrap()[..4].to_string(),
+                        s["length"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let part = |kind: &str, length| (kind.to_string(), length);
+        assert_eq!(kinds(&[]), [part("Data", 10)]);
+        assert_eq!(
+            kinds(&[(8, 20), (2, 4), (3, 5)]),
+            [
+                part("Data", 2),
+                part("High", 2),
+                part("High", 1),
+                part("Data", 3),
+                part("High", 2)
+            ]
+        );
+        assert!(segments(b"", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_page_of_issue_events_is_asked_for_by_the_last_one_seen() {
+        assert_eq!(page_asked(""), Ok((0, usize::MAX)));
+        assert_eq!(page_asked("after=4&issue_events=10&x=y"), Ok((5, 10)));
+        assert!(page_asked("after=last").is_err());
     }
 
     #[test]
@@ -2367,7 +2429,7 @@ mod tests {
         }
     }
 
-    fn scan_context(shared: Arc<net::Shared>, collect_gen: u64) -> crate::scan::ScanCtx {
+    fn scan_context(shared: Arc<net::Shared>) -> crate::scan::ScanCtx {
         let raw = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_string();
         crate::scan::ScanCtx {
             shared: Arc::clone(&shared),
@@ -2399,7 +2461,6 @@ mod tests {
             stored_report: false,
             http2_enabled: false,
             host_scope: crate::host_probe_state::experimental_scope(&shared),
-            collect_gen,
             point: String::new(),
         }
     }

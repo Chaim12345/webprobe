@@ -5460,7 +5460,7 @@ fn stop_ends_the_stored_stage() {
         h.load(Ordering::SeqCst)
     });
     shared.scan.run().stop.store(false, Ordering::SeqCst);
-    checks::run_stored_stage(&shared, 0);
+    checks::run_stored_stage(&shared);
     let at_stop = stopper.join().unwrap();
     let after = hits.load(Ordering::SeqCst) - at_stop;
     assert!(

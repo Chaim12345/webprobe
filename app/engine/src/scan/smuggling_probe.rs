@@ -765,7 +765,6 @@ pub fn run_on(
         stored_report: false,
         http2_enabled: crate::scan_config::run_http2(shared),
         host_scope: crate::host_probe_state::AttemptScope::detached(),
-        collect_gen: 0,
         point: String::new(),
     };
     let enabled = |id: &str, issue: &str| {

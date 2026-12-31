@@ -71,19 +71,6 @@ pub fn start_active_scan(
     oob: &[(String, String, String)],
     smtp: &[SmtpOob],
 ) {
-    start_active_scan_collecting(shared, entry, oob, smtp, 0);
-}
-
-/// `collect_gen` is the REST API collection this audit may write, or 0 when
-/// the scan is not an API task. Reports pass that generation through, so a
-/// desktop scan cannot fill an API task's collection.
-pub fn start_active_scan_collecting(
-    shared: Arc<Shared>,
-    entry: HistEntry,
-    oob: &[(String, String, String)],
-    smtp: &[SmtpOob],
-    collect_gen: u64,
-) {
     // #1428: busy means a scan already holds this caller's run; another
     // task's scan does not stop this one.
     if shared.scan.run().is_busy() {
@@ -240,7 +227,6 @@ pub fn start_active_scan_collecting(
                     smtp,
                     item,
                     host_scope,
-                    collect_gen,
                 );
                 let on_scanned = || records.update(audit_id, |r| r.scanned += 1);
                 (active_checks_registered().with_beside_checks)(&cx, &mut || {
@@ -284,9 +270,9 @@ pub fn start_active_scan_collecting(
                 // A scan on its own runs stage A4 now; a batch runs it once its
                 // last item is done (`run_stored_stage_claimed`).
                 if !shared.scan.run().stored.in_batch() {
-                    (active_checks_registered().run_stored_stage)(&shared, collect_gen);
-                    (active_checks_registered().run_access_stage)(&shared, collect_gen);
-                    (active_checks_registered().run_dom_stored_stage)(&shared, collect_gen);
+                    (active_checks_registered().run_stored_stage)(&shared);
+                    (active_checks_registered().run_access_stage)(&shared);
+                    (active_checks_registered().run_dom_stored_stage)(&shared);
                 }
             }));
             let stopped = run.is_err() || shared.scan.run().stop.load(Ordering::SeqCst);
@@ -535,7 +521,6 @@ impl ExperimentalEngine {
                 Vec::new(),
                 item,
                 legacy.owner,
-                0,
             );
             let baseline_complete = cx.baseline.resp.is_some();
             (active_checks_registered().with_beside_checks)(&cx, &mut || {
@@ -710,10 +695,6 @@ pub fn pooled_smtp(shared: &Shared, req_raw: &[u8]) -> Vec<SmtpOob> {
 /// item's scan, claim the scanner for the stage (stop, pause and progress
 /// work as in any scan) and run the stored checks over the batch's pairs.
 pub fn run_stored_stage_claimed(shared: &Arc<Shared>) {
-    run_stored_stage_claimed_for(shared, 0);
-}
-
-fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     shared.scan.wait_idle(None);
     // Nothing was submitted for storing: nothing can come back.
     if !shared.scan.run().stored.has_tokens() {
@@ -731,12 +712,12 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     let _timeouts = crate::scan_config::enter_run(shared);
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Pages audited before the item that stored into them.
-        (active_checks_registered().sweep_retrievals)(shared, collect_gen);
-        (active_checks_registered().run_stored_stage)(shared, collect_gen);
+        (active_checks_registered().sweep_retrievals)(shared);
+        (active_checks_registered().run_stored_stage)(shared);
         // Sessions of every item are known only now.
-        (active_checks_registered().run_access_stage)(shared, collect_gen);
+        (active_checks_registered().run_access_stage)(shared);
         // Stored tokens are back in place: pages that render them.
-        (active_checks_registered().run_dom_stored_stage)(shared, collect_gen)
+        (active_checks_registered().run_dom_stored_stage)(shared)
     }));
     if run.is_err() {
         shared.event(
@@ -756,8 +737,6 @@ pub struct StoredBatch {
     shared: Arc<Shared>,
     opened: bool,
     host_owner: crate::host_probe_state::BatchOwner,
-    /// REST API collection this batch may write, or 0 for any other scan.
-    collect_gen: u64,
     /// The outermost batch keeps the time of the whole task, its last stage
     /// included.
     limit: Option<super::TimeLimit>,
@@ -766,9 +745,6 @@ pub struct StoredBatch {
 impl StoredBatch {
     /// A task's batch; `fresh_crawl` when the task crawls.
     pub fn open(shared: &Arc<Shared>, fresh_crawl: bool) -> StoredBatch {
-        Self::open_with(shared, fresh_crawl, 0)
-    }
-    fn open_with(shared: &Arc<Shared>, fresh_crawl: bool, collect_gen: u64) -> StoredBatch {
         let host_owner = crate::host_probe_state::open_batch(shared, fresh_crawl);
         let opened = shared.scan.run().stored.open_batch();
         if opened {
@@ -779,7 +755,6 @@ impl StoredBatch {
             shared: shared.clone(),
             limit: opened.then(|| super::TimeLimit::of_run(shared)).flatten(),
             opened,
-            collect_gen,
         }
     }
 }
@@ -1236,7 +1211,7 @@ impl Drop for StoredBatch {
                 limit.begin_last_stage();
             }
             let _phase = crate::net::check_stats::phase(&self.shared, "stored input");
-            run_stored_stage_claimed_for(&self.shared, self.collect_gen);
+            run_stored_stage_claimed(&self.shared);
             self.shared.scan.run().stored.close_batch();
         }
         crate::host_probe_state::close_batch(&self.shared, &self.host_owner);
@@ -1312,28 +1287,17 @@ fn missing_scripts(
 }
 
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
-    crawl_and_audit_collecting(shared, start_urls, audit_only, 0);
+    if !audit_can_run(shared) {
+        return;
+    }
+    crawl_run(shared, start_urls, audit_only, false);
 }
 
 /// New scan > Crawl (#1153): crawl from each URL as Crawl and audit does and
 /// add what it finds to the site map; nothing is audited, passively or
 /// actively.
 pub fn crawl_only(shared: &Arc<Shared>, start_urls: &[String]) {
-    crawl_run(shared, start_urls, false, true, 0);
-}
-
-/// `collect_gen` is the REST API collection this crawl may write, or 0 when
-/// the crawl is not an API task.
-pub fn crawl_and_audit_collecting(
-    shared: &Arc<Shared>,
-    start_urls: &[String],
-    audit_only: bool,
-    collect_gen: u64,
-) {
-    if !audit_can_run(shared) {
-        return;
-    }
-    crawl_run(shared, start_urls, audit_only, false, collect_gen);
+    crawl_run(shared, start_urls, false, true);
 }
 
 /// Engines `crawl::browser_crawl` drives over DevTools: Chromium (the
@@ -1387,17 +1351,11 @@ fn prefetch_browser_crawls(
     out.into_inner()
 }
 
-fn crawl_run(
-    shared: &Arc<Shared>,
-    start_urls: &[String],
-    audit_only: bool,
-    crawl_only: bool,
-    collect_gen: u64,
-) {
-    // Started outside the task queue (the REST API, headless): a stop left
+fn crawl_run(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool, crawl_only: bool) {
+    // Started outside the task queue (headless): a stop left
     // by an earlier cancelled scan must not end this one before it starts.
     shared.scan.clear_stale_stop();
-    let _stored = StoredBatch::open_with(shared, true, collect_gen);
+    let _stored = StoredBatch::open(shared, true);
     let _tool = crate::net::tool_scope("Scanner");
     // scanner.audit_project_option_overrides: the audit's own timeouts,
     // carried to worker threads with the send context.
@@ -1695,7 +1653,7 @@ fn crawl_run(
         pending.extend(items);
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             if !crawl_only {
-                report_crawled(shared, pending, collect_gen);
+                report_crawled(shared, pending);
             }
             return;
         }
@@ -1719,7 +1677,7 @@ fn crawl_run(
         }
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             if !crawl_only {
-                report_crawled(shared, pending, collect_gen);
+                report_crawled(shared, pending);
             }
             return;
         }
@@ -1736,7 +1694,7 @@ fn crawl_run(
         shared.add_crawl_items(found.iter().cloned());
         pending.extend(found);
         if shared.scan.run().stop.load(Ordering::SeqCst) {
-            report_crawled(shared, pending, collect_gen);
+            report_crawled(shared, pending);
             return;
         }
     }
@@ -1745,7 +1703,7 @@ fn crawl_run(
         // #2259: links that only the answers to the audit have.
         let late = (!audit_only).then(|| crate::net::late_links::watch(shared, &pending));
         let mut state = AuditState::default();
-        if !audit_items(shared, pending, collect_gen, true, &mut state) {
+        if !audit_items(shared, pending, true, &mut state) {
             return;
         }
         let links = late.map(|l| l.take()).unwrap_or_default();
@@ -1780,10 +1738,10 @@ fn crawl_run(
             );
             shared.add_crawl_items(found.iter().cloned());
             if shared.scan.run().stop.load(Ordering::SeqCst) {
-                report_crawled(shared, found, collect_gen);
+                report_crawled(shared, found);
                 return;
             }
-            if !found.is_empty() && !audit_items(shared, found, collect_gen, true, &mut state) {
+            if !found.is_empty() && !audit_items(shared, found, true, &mut state) {
                 return;
             }
         }
@@ -2320,7 +2278,7 @@ fn parallel_items(shared: &Shared, items: usize) -> usize {
 
 /// Passive checks of crawled items a stopped or timed-out run will not audit.
 /// They send nothing, so what those pages show is still reported.
-fn report_unaudited(shared: &Shared, items: impl IntoIterator<Item = HistEntry>, collect_gen: u64) {
+fn report_unaudited(shared: &Shared, items: impl IntoIterator<Item = HistEntry>) {
     if !checks_registered() {
         return;
     }
@@ -2335,21 +2293,20 @@ fn report_unaudited(shared: &Shared, items: impl IntoIterator<Item = HistEntry>,
         if !crate::scan_config::run_extra_checks(shared) {
             passive.retain(burp_visible);
         }
-        shared.scan.collect(collect_gen, &passive);
+        shared.scan.collect(&passive);
         super::passive_merge::add_passive_issues_owned(shared, passive, owner);
     }
 }
 
 /// [`report_unaudited`] for what a crawl has found and no audit has seen, the
 /// pages an audit would take.
-fn report_crawled(shared: &Shared, items: Vec<HistEntry>, collect_gen: u64) {
+fn report_crawled(shared: &Shared, items: Vec<HistEntry>) {
     let static_refs = crate::crawl::static_reference_corpus(&items);
     report_unaudited(
         shared,
         items.into_iter().filter(|e| {
             crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs)
         }),
-        collect_gen,
     );
 }
 
@@ -2461,7 +2418,6 @@ struct AuditState {
 fn audit_items(
     shared: &Arc<Shared>,
     items: Vec<HistEntry>,
-    collect_gen: u64,
     listed: bool,
     state: &mut AuditState,
 ) -> bool {
@@ -2579,7 +2535,7 @@ fn audit_items(
     // or its time is up.
     let audit_one = |(e, attacked): (HistEntry, bool)| -> bool {
         if shared.scan.run().stop.load(Ordering::SeqCst) {
-            report_unaudited(shared, [e], collect_gen);
+            report_unaudited(shared, [e]);
             return false;
         }
         records.update(e.id, |r| {
@@ -2598,7 +2554,7 @@ fn audit_items(
         if !crate::scan_config::run_extra_checks(shared) {
             passive.retain(burp_visible);
         }
-        shared.scan.collect(collect_gen, &passive);
+        shared.scan.collect(&passive);
         // The task's own findings (#1483): its card counts them.
         let owner = shared.scan.owner();
         super::passive_merge::add_passive_issues_owned(shared, passive, owner);
@@ -2645,7 +2601,7 @@ fn audit_items(
         let smtp = pooled_smtp(shared, &e.req_raw);
         let known = shared.issues.lock().len();
         let errors = shared.scan.run().errors.load(Ordering::SeqCst);
-        start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
+        start_active_scan(shared.clone(), e, &oob, &smtp);
         // start_active_scan claims the scanner before it returns.
         while !shared
             .scan
@@ -2696,7 +2652,7 @@ fn audit_items(
             crate::tasks::ItemErrors::begin(shared);
             let oob = pooled_oob(shared, &retry.req_raw);
             let smtp = pooled_smtp(shared, &retry.req_raw);
-            start_active_scan_collecting(shared.clone(), retry, &oob, &smtp, collect_gen);
+            start_active_scan(shared.clone(), retry, &oob, &smtp);
             shared.scan.wait_idle(None);
         }
         crate::tasks::audit_item_done(shared, task);
@@ -2711,7 +2667,7 @@ fn audit_items(
             if !audit_one(e) {
                 let left = queue.lock().drain();
                 let left = left.into_iter().chain(stepwise.into_iter().map(|(e, _)| e));
-                report_unaudited(shared, left, collect_gen);
+                report_unaudited(shared, left);
                 return false;
             }
         }
@@ -2772,7 +2728,7 @@ fn audit_items(
         if cut_short.load(Ordering::SeqCst) {
             let left = queue.lock().drain();
             let left = left.into_iter().chain(stepwise.into_iter().map(|(e, _)| e));
-            report_unaudited(shared, left, collect_gen);
+            report_unaudited(shared, left);
             return false;
         }
     }
@@ -2784,7 +2740,7 @@ fn audit_items(
     while let Some((e, attacked)) = stepwise.next() {
         let _path = path_of(&e);
         if !audit_one((e, attacked)) {
-            report_unaudited(shared, stepwise.map(|(e, _)| e), collect_gen);
+            report_unaudited(shared, stepwise.map(|(e, _)| e));
             return false;
         }
     }
@@ -2818,7 +2774,7 @@ fn audit_items(
             let oob = pooled_oob(shared, &e.req_raw);
             let smtp = pooled_smtp(shared, &e.req_raw);
             let errors = shared.scan.run().errors.load(Ordering::SeqCst);
-            start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
+            start_active_scan(shared.clone(), e, &oob, &smtp);
             shared.scan.wait_idle(None);
             if shared.scan.run().errors.load(Ordering::SeqCst) > errors {
                 health.check(shared, &again);
@@ -2837,13 +2793,13 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
         return;
     }
     shared.scan.clear_stale_stop();
-    let _stored = StoredBatch::open_with(shared, true, 0);
+    let _stored = StoredBatch::open(shared, true);
     let _tool = crate::net::tool_scope("Scanner");
     // scanner.audit_project_option_overrides: the audit's own timeouts,
     // carried to worker threads with the send context.
     let _timeouts = crate::scan_config::enter_run(shared);
     let _wanted = shared.oob.want();
-    audit_items(shared, items, 0, false, &mut AuditState::default());
+    audit_items(shared, items, false, &mut AuditState::default());
 }
 
 #[cfg(test)]
@@ -3051,7 +3007,7 @@ mod g11_tests {
             ..Default::default()
         };
         assert!(
-            !audit_items(&shared, vec![item], 0, false, &mut AuditState::default()),
+            !audit_items(&shared, vec![item], false, &mut AuditState::default()),
             "the run stops"
         );
         assert!(

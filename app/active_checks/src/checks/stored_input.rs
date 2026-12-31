@@ -472,9 +472,9 @@ pub static STORED_CHECKS: &[&dyn StoredCheck] = &[
 /// placed item by item as the audit goes, so without this a pair forms
 /// only when the retrieving item happens to be audited after the storing
 /// one; a page audited first is never asked again.
-pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
-    sweep_audited(shared, collect_gen);
-    sweep_copies(shared, collect_gen);
+pub fn sweep_retrievals(shared: &Arc<Shared>) {
+    sweep_audited(shared);
+    sweep_copies(shared);
 }
 
 /// The most requests for copies when they are asked for after each point.
@@ -487,7 +487,7 @@ const COPY_ROUNDS_BUDGET: usize = 500;
 /// them. Where a request after each token would be too many, they are asked for
 /// once after all of them: by [`sweep_audited`] when it does the same for the
 /// audited pages, so that the tokens are put back once for both, and else here.
-fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
+fn sweep_copies(shared: &Arc<Shared>) {
     let run = shared.scan.run();
     let injections = run.stored.injections();
     if injections.is_empty() {
@@ -507,11 +507,11 @@ fn sweep_copies(shared: &Arc<Shared>, collect_gen: u64) {
             bump_progress(shared);
         }
         if each {
-            look_at(shared, collect_gen, copies.clone());
+            look_at(shared, copies.clone());
         }
     }
     if !each {
-        look_at(shared, collect_gen, copies);
+        look_at(shared, copies);
     }
 }
 
@@ -520,7 +520,7 @@ fn after_each_token(tokens: usize, copies: usize) -> bool {
     tokens.saturating_mul(copies) <= COPY_ROUNDS_BUDGET
 }
 
-fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
+fn sweep_audited(shared: &Arc<Shared>) {
     // A token was placed once, while its item was audited, and everything
     // the audit sent after it went into the same store. A page that shows
     // only its newest entries (a "latest comments" box, the first page of a
@@ -561,7 +561,7 @@ fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
     // Nothing to put back (no injection exchange was kept), or no page to
     // look at: the pages are asked once, as before, and nothing is re-sent.
     if storing.is_empty() || pages == 0 {
-        sweep_once(shared, collect_gen);
+        sweep_once(shared);
         return;
     }
     // One point at a time while affordable: each injection request keeps
@@ -578,7 +578,7 @@ fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
                 let _ = send_one(shared, item.https, &item.host, item.port, request);
                 bump_progress(shared);
             }
-            sweep_once(shared, collect_gen);
+            sweep_once(shared);
         }
     } else if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
         for item in storing {
@@ -586,7 +586,7 @@ fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
                 return;
             }
             replant(Some(item));
-            sweep_once(shared, collect_gen);
+            sweep_once(shared);
         }
     } else {
         replant(None);
@@ -595,7 +595,7 @@ fn sweep_audited(shared: &Arc<Shared>, collect_gen: u64) {
         if !after_each_token(injections.len(), stored.copies_waiting()) {
             pages.extend(stored.take_copies());
         }
-        look_at(shared, collect_gen, pages);
+        look_at(shared, pages);
     }
     influence_sweep(shared);
 }
@@ -720,17 +720,13 @@ fn pages_at_once(shared: &Shared) -> usize {
 /// one by one, they made the stage as long as the site has pages (#2162).
 /// Those with parameters follow one at a time, since each may put its own
 /// value where the token is.
-fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
+fn sweep_once(shared: &Arc<Shared>) {
     let items = shared.scan.run().stored.items();
-    look_at(shared, collect_gen, items.into_iter().enumerate().collect());
+    look_at(shared, items.into_iter().enumerate().collect());
 }
 
 /// [`sweep_once`] for `pages`, each with its index in the store.
-fn look_at(
-    shared: &Arc<Shared>,
-    collect_gen: u64,
-    pages: Vec<(usize, webprobe_stored::stored::Item)>,
-) {
+fn look_at(shared: &Arc<Shared>, pages: Vec<(usize, webprobe_stored::stored::Item)>) {
     let report = {
         let slot = crate::scan_config::run_config(shared);
         let config = slot.lock();
@@ -755,9 +751,7 @@ fn look_at(
         for pair in shared.scan.run().stored.observe(index, request, response) {
             if report {
                 let issue = stored_input_issue(&pair, request, response);
-                PairCtx::new(shared.clone(), pair)
-                    .with_collect_gen(collect_gen)
-                    .report(vec![issue]);
+                PairCtx::new(shared.clone(), pair).report(vec![issue]);
             }
         }
     };
@@ -812,7 +806,7 @@ fn look_at(
 /// Stage A4 (burp.Zwp6 / Zh7d): every stored check on every recorded pair,
 /// in the order the pairs were found. Stops at the next pair (and inside a
 /// check, at the next send) once the scan is stopped.
-pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
+pub fn run_stored_stage(shared: &Arc<Shared>) {
     let pairs = shared.scan.run().stored.pairs();
     if pairs.is_empty() {
         return;
@@ -828,7 +822,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
-        let cx = PairCtx::new(shared.clone(), pair.clone()).with_collect_gen(collect_gen);
+        let cx = PairCtx::new(shared.clone(), pair.clone());
         for check in STORED_CHECKS {
             if pair.influence && check.id() != SqlInjectionSecondOrder.id() {
                 continue;

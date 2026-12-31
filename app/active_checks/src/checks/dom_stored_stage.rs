@@ -124,7 +124,7 @@ fn is_get(item: &webprobe_stored::stored::Item) -> bool {
 }
 
 /// The stage: see the module documentation.
-pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
+pub fn run_dom_stored_stage(shared: &Arc<Shared>) {
     let on = crate::scan_config::run_config(shared).lock().stored_dom;
     let run = shared.scan.run();
     if !on || !run.stored.has_tokens() || webprobe_support::paths::chromium().is_err() {
@@ -245,7 +245,7 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
                     }
                     let issues = probe_page(shared, page, &reported);
                     if !issues.is_empty() {
-                        report(shared, collect_gen, issues);
+                        report(shared, issues);
                     }
                 }
             });
