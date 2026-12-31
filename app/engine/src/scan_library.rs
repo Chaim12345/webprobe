@@ -683,6 +683,7 @@ pub const APPLIED: &[&str] = &[
     "scanner.audit_optimization.follow_redirections",
     "scanner.audit_optimization.consolidate_passive_issues",
     "scanner.audit_optimization.skip_ineffective_checks",
+    "scanner.audit_optimization.parallel_crawl_and_audit",
     "scanner.audit_optimization.maintain_session",
     "scanner.audit_optimization.maximum_crawl_and_audit_time",
     "scanner.frequently_occurring_insertion_points.quick_scan_url_params",

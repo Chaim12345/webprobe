@@ -542,6 +542,7 @@ fn keep_fetched(shared: &Shared, origin: &str, next: &Next, e: &HistEntry) {
     // #2259: every answer has a place in the graph, not only a page.
     let asked = format!("{origin}{}", next.at);
     crate::site_graph::reached(shared, &next.from, &e.method, &asked, next.way);
+    shared.scan.run().page_crawled(|| e.clone());
     let html = e.resp_raw.as_ref().is_some_and(|raw| {
         util::get_header(&util::parse_http(raw).headers, "Content-Type")
             .is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
@@ -3354,6 +3355,10 @@ fn page_loaded(
     }
     for r in &cdp.seen[first..] {
         crate::site_graph::reached(shared, &url, &r.method, &r.url, Way::Script);
+        let whole = r.resp_head.is_some() && r.resp_body.is_some();
+        if whole && same_origin(&r.url, queue.origin) && queue.scope.follows(&r.url) {
+            shared.scan.run().page_crawled(|| replay_seen(shared, r));
+        }
     }
     page.set_requests(
         cdp.seen[first..]
@@ -4499,7 +4504,7 @@ pub const INCOMPLETE_CAPTURE_NOTE: &str = "Incomplete browser capture";
 /// response head or body was not captured the item has no response and an
 /// [`INCOMPLETE_CAPTURE_NOTE`] note; an explicit user replay is a separate
 /// operation (Repeater).
-pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
+pub fn replay_seen(shared: &Shared, r: &SeenRequest) -> HistEntry {
     let (scheme, rest) = r.url.split_once("://").unwrap_or(("http", &r.url));
     let https = scheme == "https";
     let (authority, path) = match rest.find('/') {

@@ -126,6 +126,9 @@ pub struct TaskRun {
     pub reuse_connections: AtomicBool,
     /// The run works as a visitor: the task's session is not its own.
     pub visitor: bool,
+    /// Where the crawl hands each page it fetches, while something looks at
+    /// them beside it (#2468).
+    pub crawled: Mutex<Option<std::sync::mpsc::SyncSender<webprobe_support::hist::HistEntry>>>,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,
@@ -176,6 +179,14 @@ impl TaskRun {
             reuse_connections: AtomicBool::new(self.reuse_connections.load(Ordering::SeqCst)),
             ..TaskRun::default()
         })
+    }
+
+    /// Hand a page of the crawl to whatever looks at them beside it. One there
+    /// is no room for is left out.
+    pub fn page_crawled(&self, page: impl FnOnce() -> webprobe_support::hist::HistEntry) {
+        if let Some(pages) = &*self.crawled.lock() {
+            let _ = pages.try_send(page());
+        }
     }
 
     /// This run, or the run it works for, is paused.

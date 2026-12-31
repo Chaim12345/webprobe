@@ -248,6 +248,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Audit optimization",
             "Follow redirections where necessary",
             "Consolidate frequently occurring passive issues",
+            "Check pages passively while the crawl goes on",
             "Maintain session",
             "Maximum crawl and audit time",
             "Modifying parameter locations",

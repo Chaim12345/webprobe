@@ -1221,7 +1221,7 @@ impl Drop for StoredBatch {
 /// Whether static JavaScript analysis has something to read for `e`: a
 /// script of its own (a script response, inline code or handlers), or a
 /// same-origin external script of the page.
-fn has_scripts(e: &HistEntry) -> bool {
+pub(super) fn has_scripts(e: &HistEntry) -> bool {
     let Some(response) = e.resp_raw.as_ref() else {
         return false;
     };
@@ -1462,6 +1462,10 @@ fn crawl_run(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool, craw
     {
         browser.end(&crate::crawl_browser::Engine::Chromium);
     }
+    // #2468: what the crawls find is checked passively as they go.
+    let early = (!audit_only && !crawl_only)
+        .then(|| super::early_passive::EarlyPassive::start(shared))
+        .flatten();
     let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
     while next < starts.len() {
         let url = &starts[next].clone();
@@ -1707,7 +1711,10 @@ fn crawl_run(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool, craw
         let crawled = pending.len();
         // #2259: links that only the answers to the audit have.
         let late = (!audit_only).then(|| crate::net::late_links::watch(shared, &pending));
-        let mut state = AuditState::default();
+        let mut state = AuditState {
+            checked: early.map(|early| early.finish()).unwrap_or_default(),
+            ..AuditState::default()
+        };
         if !audit_items(shared, pending, true, &mut state) {
             return;
         }
@@ -2416,6 +2423,8 @@ struct AuditState {
     health: TargetHealth,
     /// The scripts and pages at hand, by host, port and path.
     fetched: webprobe_support::sync::Mutex<std::collections::HashSet<(String, u16, String)>>,
+    /// What the passive checks beside the crawl found (#2468).
+    checked: super::early_passive::Found,
 }
 
 /// `listed`: the caller already put `items` on the site map as its crawl
@@ -2483,11 +2492,9 @@ fn audit_items(
     // #1031: every item is queued for both phases before the first runs.
     let records = super::audit_record::AuditRecords::of(shared);
     records.list(task, audited.iter_mut().map(|(e, _)| e));
-    let analyses_scripts = {
-        let config = crate::scan_config::run_config(shared);
-        let config = config.lock();
-        config.static_js && config.static_js_seconds > 0
-    };
+    let analyses_scripts = crate::scan_config::run_config(shared)
+        .lock()
+        .analyses_scripts();
     for (e, attacked) in &audited {
         let queued = Some(super::audit_record::Phase::Queued);
         let javascript = queued.filter(|_| analyses_scripts && has_scripts(e));
@@ -2505,6 +2512,7 @@ fn audit_items(
     let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
     state.fetched.lock().extend(fetched);
     let (fetched, health) = (&state.fetched, &state.health);
+    let checked = webprobe_support::sync::Mutex::new(std::mem::take(&mut state.checked));
     if listed {
         let attacked = audited.iter().filter(|(_, attacked)| *attacked);
         health.settle(shared, attacked.map(|(e, _)| e));
@@ -2554,7 +2562,8 @@ fn audit_items(
             passive.extend(passive_check_for(shared, &script));
             shared.add_crawl_items(std::iter::once(script));
         }
-        passive.extend(passive_check_for(shared, &e));
+        let checked = checked.lock().remove(&super::early_passive::exchange(&e));
+        passive.extend(checked.unwrap_or_else(|| passive_check_for(shared, &e)));
         // The same visibility rule add_passive_issues applies.
         if !crate::scan_config::run_extra_checks(shared) {
             passive.retain(burp_visible);

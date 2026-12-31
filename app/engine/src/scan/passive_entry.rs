@@ -61,6 +61,24 @@ pub fn passive_check_for(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
     passive_check_filtered(shared, e, filter.as_ref())
 }
 
+/// The passive checks of a page whose scripts are not there yet: without the
+/// analysis of scripts and what extensions check, which come with
+/// [`passive_check_for`]. Nothing is remembered of the page either.
+pub(super) fn passive_check_without_scripts(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
+    let config = crate::scan_config::run_config(shared).lock().clone();
+    let extra = passive_checks_registered().is_extra_work;
+    let mut v = passive_check_budgeted(
+        e,
+        &|id| config.check_enabled(id) && !extra(id),
+        None,
+        std::time::Duration::ZERO,
+    );
+    if let Some(f) = &config.issues {
+        v.retain(|i| webprobe_support::scan_filter::filter_allows(f, &i.name, false));
+    }
+    v
+}
+
 /// Live passive auditing of a proxied exchange: the switched-off checks
 /// apply, and the issue selection is the scan configuration's (live passive
 /// has no selection of its own).

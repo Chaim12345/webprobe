@@ -396,6 +396,7 @@ impl FrequentPoints {
 /// `scanner.audit_optimization`'s switches (scan speed and accuracy are
 /// kept apart). All on by default, as in Burp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AuditOptimization {
     /// "Follow redirections where necessary": checks that follow a
     /// response's same-origin redirects (stored input) do.
@@ -407,6 +408,9 @@ pub struct AuditOptimization {
     /// value": file path traversal is not tried on a value holding
     /// characters a file name does not.
     pub skip_ineffective_checks: bool,
+    /// The passive checks look at each page as the crawl finds it. Off: the
+    /// audit begins when the whole crawl has ended.
+    pub parallel_crawl_and_audit: bool,
 }
 
 impl Default for AuditOptimization {
@@ -415,6 +419,7 @@ impl Default for AuditOptimization {
             follow_redirections: true,
             consolidate_passive_issues: true,
             skip_ineffective_checks: true,
+            parallel_crawl_and_audit: true,
         }
     }
 }
@@ -430,6 +435,9 @@ impl AuditOptimization {
         }
         if let Some(b) = flag("skip_ineffective_checks") {
             self.skip_ineffective_checks = b;
+        }
+        if let Some(b) = flag("parallel_crawl_and_audit") {
+            self.parallel_crawl_and_audit = b;
         }
         self
     }
@@ -1159,6 +1167,11 @@ impl ScanConfig {
         !self.disabled_checks.contains(id)
     }
 
+    /// Whether static JavaScript analysis is on.
+    pub fn analyses_scripts(&self) -> bool {
+        self.static_js && self.static_js_seconds > 0
+    }
+
     /// The time the static JavaScript analysis may spend on one item.
     pub fn static_js_budget(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.static_js_seconds)
@@ -1445,6 +1458,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "follow_redirections": c.audit_optimization.follow_redirections,
                 "consolidate_passive_issues": c.audit_optimization.consolidate_passive_issues,
                 "skip_ineffective_checks": c.audit_optimization.skip_ineffective_checks,
+                "parallel_crawl_and_audit": c.audit_optimization.parallel_crawl_and_audit,
                 "maximum_crawl_and_audit_time": c.max_task_minutes,
                 "maintain_session": c.maintain_session,
             },
