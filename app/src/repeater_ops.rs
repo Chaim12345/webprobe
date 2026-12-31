@@ -897,7 +897,7 @@ fn replace_in_request(app: &mut crate::App, tab: u64, sel: Option<(usize, usize)
 
 /// Burp's "Copy as curl command".
 pub fn curl_command(req: &[u8], url: &str) -> String {
-    webprobe_support::copy_curl::command(req, url, &[])
+    webprobe_core::copy_curl::command(req, url, &[])
 }
 
 /// "Copy as curl command" for a tab's request text. The editor holds text, so
