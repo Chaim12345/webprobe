@@ -569,6 +569,9 @@ impl Samples {
     }
 }
 
+/// Locked while they are taken, so that each is asked for once.
+type SharedSamples = Arc<Mutex<Samples>>;
+
 /// All names of a directory that begin alike get one answer (nginx's
 /// `location /admin`, a rule on `^/admin`).
 struct Rule {
@@ -583,7 +586,7 @@ struct Run {
     pace: Pacer,
     steady: Steady,
     admits: Admits,
-    samples: Mutex<HashMap<(String, Kind), Arc<Mutex<Samples>>>>,
+    samples: Mutex<HashMap<(String, Kind), SharedSamples>>,
     /// Per directory, for its files and for its directories.
     rules: Mutex<HashMap<(String, bool), Vec<Rule>>>,
 }
@@ -751,7 +754,7 @@ impl Run {
         self.probe(path)
     }
 
-    fn samples_like(&self, path: &str, is_dir: bool) -> Arc<Mutex<Samples>> {
+    fn samples_like(&self, path: &str, is_dir: bool) -> SharedSamples {
         let key = (parent_dir(path, is_dir), Kind::of(path, is_dir));
         self.samples.lock().entry(key).or_default().clone()
     }
@@ -817,7 +820,8 @@ impl Run {
         let name = Name::of(path);
         let page = page_of(&hit);
         let is_known = |r: &Rule| {
-            name.stem != r.beginning
+            // The beginning alone is the result; its backup names are not.
+            (name.stem != r.beginning || !matches!(name.rest, "" | "/"))
                 && name.stem.starts_with(&r.beginning)
                 && r.known.explains(&page, name_of(path))
         };

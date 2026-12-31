@@ -250,7 +250,7 @@ pub struct Name<'a> {
     folder: &'a str,
     /// Up to the first dot, but for the one of a dot file.
     pub stem: &'a str,
-    rest: &'a str,
+    pub rest: &'a str,
 }
 
 impl<'a> Name<'a> {
