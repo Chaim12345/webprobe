@@ -3,6 +3,7 @@
 //! content, no pane is pushed out of the window.
 
 use super::*;
+use crate::tool_state::{Arrangement, Pane};
 use egui_extras::{Size, StripBuilder};
 
 /// The Inspector, the notes or the custom actions.
@@ -12,30 +13,7 @@ pub(crate) const DOCK_WIDTH: f32 = 32.0;
 /// What a pane's own controls need.
 const PANE_WIDTH: f32 = 300.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Arrangement {
-    #[default]
-    Columns,
-    Rows,
-    OneAtATime,
-}
-
 impl Arrangement {
-    pub(crate) const ALL: [Self; 3] = [Self::Columns, Self::Rows, Self::OneAtATime];
-
-    /// Its name in a project file.
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Self::Columns => "columns",
-            Self::Rows => "rows",
-            Self::OneAtATime => "one_at_a_time",
-        }
-    }
-
-    pub(crate) fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|a| a.id() == id)
-    }
-
     fn label(self) -> &'static str {
         match self {
             Self::Columns => "Request and response side by side",
@@ -51,13 +29,6 @@ impl Arrangement {
             Self::OneAtATime => theme::icon::SQUARE,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Pane {
-    #[default]
-    Request,
-    Response,
 }
 
 /// What a window has room for.

@@ -359,10 +359,10 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             .horizontal(|mut strip| {
                 strip.cell(|ui| {
                     repeater_layout::panes(app, ui, room.arrangement, |app, ui, pane| match pane {
-                        repeater_layout::Pane::Request => {
+                        crate::tool_state::Pane::Request => {
                             rep_action = request_pane(app, ui, resp.as_ref(), busy);
                         }
-                        repeater_layout::Pane::Response => {
+                        crate::tool_state::Pane::Response => {
                             response_pane(app, ui, resp.as_ref(), busy);
                         }
                     });
@@ -946,7 +946,7 @@ pub(crate) fn repeater_send(app: &mut App) {
 /// the dialog just set, whatever is selected now).
 pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     // Where one pane shows at a time: the answer is what is waited for.
-    app.repeater.front = repeater_layout::Pane::Response;
+    app.repeater.front = crate::tool_state::Pane::Response;
     // #1871: the shortcut and the menu come here too. The answer on its way
     // would be lost without a word.
     if app.shared.rep.is_sending(tab_id) {

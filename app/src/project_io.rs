@@ -1768,7 +1768,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.repeater.split = v.clamp(0.15, 0.85);
     }
     if let Some(id) = &l.rep_arrangement {
-        use crate::ui::repeater_layout::Arrangement;
+        use crate::tool_state::Arrangement;
         app.repeater.arrangement = Arrangement::from_id(id).unwrap_or_default();
     }
     if let Some(v) = l.map_split {

@@ -633,14 +633,48 @@ impl TargetDraft {
     }
 }
 
+/// How Repeater's request and response stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Arrangement {
+    #[default]
+    Columns,
+    Rows,
+    OneAtATime,
+}
+
+impl Arrangement {
+    pub(crate) const ALL: [Self; 3] = [Self::Columns, Self::Rows, Self::OneAtATime];
+
+    /// Its name in a project file.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Rows => "rows",
+            Self::OneAtATime => "one_at_a_time",
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
+
+/// One of Repeater's messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Pane {
+    #[default]
+    Request,
+    Response,
+}
+
 /// Repeater UI only. The separate repeater_ops::State also owns Intercept and
 /// WebSocket behavior and is deliberately not folded into this view state.
 pub struct RepeaterState {
     /// The request's share of both panes.
     pub split: f32,
-    pub(crate) arrangement: crate::ui::repeater_layout::Arrangement,
+    pub(crate) arrangement: Arrangement,
     /// The pane that shows while one shows at a time.
-    pub(crate) front: crate::ui::repeater_layout::Pane,
+    pub(crate) front: Pane,
     pub req_pane: crate::msgpane::PaneState,
     pub resp_pane: crate::msgpane::PaneState,
     /// #972: "Configure target details" while open: the draft, for which
