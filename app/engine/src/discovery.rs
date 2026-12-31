@@ -15,19 +15,22 @@
 //! otherwise a small built-in list is used. Custom list files can be added.
 //!
 //! Safety: discovery only runs when the user presses Start; it is bounded by a
-//! request cap, a fixed thread count and a stop flag. Soft-404 handling: each
-//! directory is first probed with random file and directory names; responses
-//! that look like those baselines are not reported.
+//! request cap, a fixed thread count and a stop flag. Soft-404 handling: made-up
+//! names are asked for in every directory, per kind of name (extension, no
+//! extension, directory, dot file), and once more for each result with random
+//! letters added to its name; answers like those are not reported
+//! ([`crate::not_found`]).
 //!
 //! The engine lives here so the desktop dialog, `webprobe-headless discover`
 //! and the agent API run the same code.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use webprobe_support::sync::Mutex;
 
+use crate::not_found::{Kind, Name, NotFound, Page, is_absent, name_of};
 use crate::steady::{Budget, Checked, Control, Steady, status_of};
 
 /// Most requests one run sends at once.
@@ -381,7 +384,7 @@ impl std::fmt::Display for NotAnOrigin {
     }
 }
 
-/// A response reduced to what the comparison needs.
+/// What the filters look at in a response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sig {
     pub status: u16,
@@ -428,22 +431,6 @@ pub fn passes_filters(r: Sig, cfg: &DiscoveryConfig) -> bool {
 fn body_len(resp: &[u8]) -> usize {
     let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     resp.len().saturating_sub(head)
-}
-
-/// Whether a response looks like the not-found baseline for its kind. A
-/// soft 404 answers like a random name: same status and a body length within
-/// 5% (+16 bytes, for names echoed back in the page).
-pub fn is_like_baseline(r: Sig, baseline: Option<Sig>) -> bool {
-    if r.status == 404 || r.status == 0 {
-        return true;
-    }
-    match baseline {
-        Some(b) if b.status == r.status => {
-            let tol = b.length / 20 + 16;
-            r.length.abs_diff(b.length) <= tol
-        }
-        _ => false,
-    }
 }
 
 /// A word made safe for a request line: anything outside the characters
@@ -518,9 +505,19 @@ pub fn variants(path: &str, cfg: &DiscoveryConfig) -> Vec<String> {
 }
 
 pub(crate) fn random_name() -> String {
+    letters(12)
+}
+
+/// The `n`th random name of a series: of another length than the one before
+/// it, so that a page which repeats the name is recognized.
+fn made_up_name(n: usize) -> String {
+    letters(if n.is_multiple_of(2) { 12 } else { 7 })
+}
+
+fn letters(n: usize) -> String {
     use rand::Rng;
     let mut r = rand::thread_rng();
-    (0..12)
+    (0..n)
         .map(|_| (b'a' + r.gen_range(0..26)) as char)
         .collect()
 }
@@ -546,11 +543,38 @@ struct Hit {
     links: Vec<String>,
 }
 
-/// Soft-404 baselines per directory: (file, directory).
-type Baselines = std::collections::HashMap<String, (Sig, Sig)>;
-
 /// An answer's signature, and the request and response.
 type Answer = (Sig, Vec<u8>, Vec<u8>);
+
+fn page_of((sig, req, resp): &Answer) -> Page {
+    Page::read(resp, sig.status, sig.length, req.starts_with(b"HEAD "))
+}
+
+/// The answers to made-up names of one kind in one directory.
+#[derive(Default)]
+struct Samples {
+    known: NotFound,
+    taken: usize,
+}
+
+impl Samples {
+    fn add(&mut self, path: &str, hit: &Answer) {
+        self.known.learn(page_of(hit), &hit.2, name_of(path));
+        self.taken += 1;
+    }
+
+    /// One 404 is enough; what a soft 404 always says takes two.
+    fn enough(&self) -> bool {
+        self.taken >= 2 || (self.taken == 1 && self.known.is_empty())
+    }
+}
+
+/// All names of a directory that begin alike get one answer (nginx's
+/// `location /admin`, a rule on `^/admin`).
+struct Rule {
+    beginning: String,
+    known: NotFound,
+}
 
 struct Run {
     cfg: DiscoveryConfig,
@@ -559,6 +583,9 @@ struct Run {
     pace: Pacer,
     steady: Steady,
     admits: Admits,
+    samples: Mutex<HashMap<(String, Kind), Arc<Mutex<Samples>>>>,
+    /// Per directory, for its files and for its directories.
+    rules: Mutex<HashMap<(String, bool), Vec<Rule>>>,
 }
 
 /// Spreads requests evenly for a rate limit and ends the run at its time
@@ -612,6 +639,25 @@ impl Pacer {
 }
 
 impl Run {
+    fn new(
+        cfg: DiscoveryConfig,
+        host_header: String,
+        send: Sender,
+        admits: Admits,
+        prog: Arc<Progress>,
+    ) -> Self {
+        Self {
+            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
+            steady: Steady::new(send, &cfg.match_status),
+            cfg,
+            host_header,
+            prog,
+            admits,
+            samples: Mutex::default(),
+            rules: Mutex::default(),
+        }
+    }
+
     /// Whether the `n`th request (from 0) is past the cap.
     fn capped(&self, n: usize) -> bool {
         self.cfg.max_requests != 0 && n >= self.cfg.max_requests
@@ -696,26 +742,165 @@ impl Run {
         }
     }
 
-    /// One request, and for an answer that `known` does not explain, a check
-    /// that the server still answers as at the start. None when the run is
-    /// over; `Some(None)` when the answer cannot be trusted.
-    fn probe_sure(
+    /// The answer to a made-up path. None when it may not be asked for, or
+    /// the run is over.
+    fn probe_made_up(&self, path: &str) -> Option<Answer> {
+        if !(self.admits)(path) {
+            return None;
+        }
+        self.probe(path)
+    }
+
+    fn samples_like(&self, path: &str, is_dir: bool) -> Arc<Mutex<Samples>> {
+        let key = (parent_dir(path, is_dir), Kind::of(path, is_dir));
+        self.samples.lock().entry(key).or_default().clone()
+    }
+
+    /// Whether `hit` is what the server says to any name of this kind. The
+    /// made-up names are asked for when the first answer needs them; other
+    /// threads with a name of this kind wait for them. An error when the
+    /// server did not answer as at the start meanwhile.
+    fn is_not_found(&self, path: &str, is_dir: bool, hit: &Answer) -> Result<bool, Checked> {
+        if is_absent(hit.0.status) {
+            return Ok(true);
+        }
+        let page = page_of(hit);
+        let samples = self.samples_like(path, is_dir);
+        let mut samples = samples.lock();
+        let before = samples.taken;
+        while !samples.enough() {
+            let made_up = Kind::of(path, is_dir)
+                .path(&parent_dir(path, is_dir), &made_up_name(samples.taken));
+            let Some(answer) = self.probe_made_up(&made_up) else {
+                break;
+            };
+            samples.add(&made_up, &answer);
+        }
+        // A firewall that stepped in just now would pass for "not found".
+        if samples.taken > before && !samples.known.is_empty() {
+            match (self.steady).check(std::time::Instant::now(), self.budget()) {
+                Checked::Same => {}
+                other => {
+                    *samples = Samples::default();
+                    return Err(other);
+                }
+            }
+        }
+        Ok(samples.known.explains(&page, name_of(path)))
+    }
+
+    /// Whether `page` is a "not found" page after all, with what `answers`
+    /// to more made-up names add: a page can have changing parts that the
+    /// first two samples happened to share.
+    fn is_not_found_now(
         &self,
         path: &str,
         is_dir: bool,
-        known: Option<&Baselines>,
-    ) -> Option<Option<Answer>> {
-        let base = known
-            .and_then(|known| known.get(&parent_dir(path, is_dir)))
-            .map(|(file, dir)| if is_dir { *dir } else { *file });
+        page: &Page,
+        answers: &[(String, Answer)],
+    ) -> bool {
+        let samples = self.samples_like(path, is_dir);
+        let mut samples = samples.lock();
+        for (made_up, answer) in answers {
+            if (samples.known).resembles(&page_of(answer), name_of(made_up)) {
+                samples.add(made_up, answer);
+            }
+        }
+        samples.known.explains(page, name_of(path))
+    }
+
+    /// A result, unless random letters added to its name get the same
+    /// answer. When all names with some beginning get it, that beginning is
+    /// the one result.
+    fn settle(&self, path: &str, is_dir: bool, hit: Answer) -> Option<(String, Answer)> {
+        let place = (parent_dir(path, is_dir), is_dir);
+        let name = Name::of(path);
+        let page = page_of(&hit);
+        let is_known = |r: &Rule| {
+            name.stem != r.beginning
+                && name.stem.starts_with(&r.beginning)
+                && r.known.explains(&page, name_of(path))
+        };
+        if (self.rules.lock().get(&place)).is_some_and(|rules| rules.iter().any(is_known)) {
+            return None;
+        }
+        let result = Some((path.to_string(), hit));
+        let mut like_it = NotFound::default();
+        let mut answers = Vec::new();
+        for n in 0..2 {
+            let made_up = name.like(name.stem.len(), &made_up_name(n));
+            let Some(answer) = self.probe_made_up(&made_up) else {
+                return result;
+            };
+            like_it.learn(page_of(&answer), &answer.2, name_of(&made_up));
+            answers.push((made_up, answer));
+            if !like_it.resembles(&page, name_of(path)) {
+                return result;
+            }
+        }
+        if !like_it.explains(&page, name_of(path)) {
+            return result.filter(|_| !self.is_not_found_now(path, is_dir, &page, &answers));
+        }
+        // The shortest beginning whose names all get this answer.
+        let cuts = name.cuts();
+        let (mut from, mut to) = (0, cuts.len() - 1);
+        while from < to {
+            let middle = usize::midpoint(from, to);
+            let made_up = name.like(cuts[middle], &made_up_name(0));
+            let Some(answer) = self.probe_made_up(&made_up) else {
+                return result;
+            };
+            if like_it.explains(&page_of(&answer), name_of(&made_up)) && !is_absent(answer.0.status)
+            {
+                to = middle;
+            } else {
+                from = middle + 1;
+            }
+        }
+        if cuts[to] == 0 {
+            // Any name gets it: the ending decides (`.php.bak`).
+            return None;
+        }
+        self.rules.lock().entry(place).or_default().push(Rule {
+            beginning: name.stem[..cuts[to]].to_string(),
+            known: like_it,
+        });
+        let beginning = name.beginning(cuts[to], is_dir);
+        if beginning == path || !(self.admits)(&beginning) {
+            return result;
+        }
+        match self.probe(&beginning) {
+            Some(answer) if !is_absent(answer.0.status) => Some((beginning, answer)),
+            _ => result,
+        }
+    }
+
+    /// One request, and for an answer that made-up names do not get, a
+    /// check that the server still answers as at the start. None when the
+    /// run is over; `Some(None)` when nothing is there. The result can be
+    /// another path than the one asked for ([`Self::settle`]).
+    fn probe_sure(&self, path: &str, is_dir: bool) -> Option<Option<(String, Answer)>> {
         for _ in 0..3 {
             let hit = self.probe(path)?;
             let since = std::time::Instant::now();
-            if base.is_none() || is_like_baseline(hit.0, base) {
-                return Some(Some(hit));
-            }
-            match self.steady.check(since, self.budget()) {
-                Checked::Same => return Some(Some(hit)),
+            let checked = match self.is_not_found(path, is_dir, &hit) {
+                Ok(true) => {
+                    // Every name is sent on to itself with a slash, so only
+                    // that address can tell.
+                    if !is_dir
+                        && !self.cfg.slash_probe
+                        && self.cfg.mode != DiscoverMode::FilesOnly
+                        && redirects_to_dir(&hit.2, path, &self.host_header)
+                    {
+                        return self.probe_sure(&format!("{path}/"), true);
+                    }
+                    return Some(None);
+                }
+                Ok(false) => self.steady.check(since, self.budget()),
+                Err(other) => other,
+            };
+            match checked {
+                Checked::Same => return Some(self.settle(path, is_dir, hit)),
                 Checked::Recovered => {}
                 Checked::Changed => {
                     self.halted();
@@ -724,6 +909,33 @@ impl Run {
             }
         }
         Some(None)
+    }
+
+    /// Ask for a made-up file in `folder`, whose answer says later whether
+    /// the server still answers as at the start.
+    fn take_control(&self, folder: &str) {
+        let path = format!("{folder}{}.html", random_name());
+        let Some(hit) = self.probe_made_up(&path) else {
+            return;
+        };
+        if hit.0.status == 0 {
+            return;
+        }
+        self.samples_like(&path, false).lock().add(&path, &hit);
+        let head = hit.1.starts_with(b"HEAD ");
+        let status = hit.0.status;
+        let mut known = NotFound::default();
+        known.learn(page_of(&hit), &hit.2, name_of(&path));
+        let req = hit.1;
+        self.steady.set_control(Control {
+            request: Box::new(move || req.clone()),
+            status,
+            same: Box::new(move |resp| {
+                let sig = sig_of(resp, head);
+                let page = Page::read(resp, sig.status, sig.length, head);
+                is_absent(sig.status) || known.resembles(&page, name_of(&path))
+            }),
+        });
     }
 
     /// The evidence to keep for a hit: a HEAD answer has no body, so the
@@ -746,16 +958,14 @@ impl Run {
         }
     }
 
-    /// Probe `paths` with the configured thread count. Answers unlike the
-    /// baselines in `known` are checked. `judge` gets each answer (path,
-    /// directory, signature, request, response) on the thread that read it,
-    /// so a page that is no result is dropped at once and a result is
-    /// reported at once. What `judge` keeps comes back in no particular
-    /// order.
+    /// Probe `paths` with the configured thread count. `judge` gets each
+    /// result (path, directory, signature, request, response) on the thread
+    /// that read it, so a page that is no result is dropped at once and a
+    /// result is reported at once. What `judge` keeps comes back in no
+    /// particular order.
     fn probe_all<T: Send>(
         &self,
         paths: &[(String, bool)],
-        known: Option<&Baselines>,
         judge: impl Fn(&str, bool, Sig, Vec<u8>, Vec<u8>) -> Option<T> + Sync,
     ) -> Vec<T> {
         let next = AtomicUsize::new(0);
@@ -770,13 +980,14 @@ impl Run {
                         if !(self.admits)(p) {
                             continue;
                         }
-                        let Some(hit) = self.probe_sure(p, *d, known) else {
+                        let Some(hit) = self.probe_sure(p, *d) else {
                             break;
                         };
-                        let Some((sig, req, resp)) = hit else {
+                        let Some((at, (sig, req, resp))) = hit else {
                             continue;
                         };
-                        if let Some(kept) = judge(p, *d, sig, req, resp) {
+                        let is_dir = *d || at.ends_with('/');
+                        if let Some(kept) = judge(&at, is_dir, sig, req, resp) {
                             out.lock().push(kept);
                         }
                     }
@@ -818,9 +1029,9 @@ impl Run {
         let base_depth = start.matches('/').count();
         let mut queue: Vec<String> = vec![start.clone()];
         let mut visited = BTreeSet::new();
-        let mut baselines = Baselines::new();
-        // Linked entries (path, is_dir) waiting for their parent's baseline.
+        // Linked entries (path, is_dir) for the next wave, and all so far.
         let mut linked: BTreeSet<(String, bool)> = BTreeSet::new();
+        let mut linked_before: BTreeSet<String> = BTreeSet::new();
         // Case: Insensitive dedupes lower case from the start; AutoDetect
         // decides on the first discovered file.
         let mut case_insensitive = self.cfg.case == CaseMode::Insensitive;
@@ -844,96 +1055,47 @@ impl Run {
                 .iter()
                 .flat_map(|d| candidates(d, &self.cfg, case_insensitive))
                 .collect();
-            // A word can hold a slash (`.git/config`): its folder needs a
-            // baseline of its own.
-            let folders: BTreeSet<String> = (todo.iter())
-                .map(|(path, is_dir)| parent_dir(path, *is_dir))
-                .filter(|d| !baselines.contains_key(d) && !wave.contains(d))
-                .collect();
-            let rnd = random_name();
-            let base_paths: Vec<(String, bool)> = (wave.iter().chain(&folders))
-                .flat_map(|d| {
-                    [
-                        (format!("{d}{rnd}.html"), false),
-                        (format!("{d}{rnd}/"), true),
-                    ]
-                })
-                .collect();
-            let base_hits = self.probe_all(&base_paths, None, |path, is_dir, sig, req, _| {
-                Some((parent_dir(path, is_dir), is_dir, sig, req))
-            });
-            if base_hits.len() < base_paths.len() {
-                break;
-            }
-            for (dir, is_dir, sig, req) in base_hits {
-                if !is_dir && sig.status != 0 && !self.steady.has_control() {
-                    let head = req.starts_with(b"HEAD ");
-                    self.steady.set_control(Control {
-                        request: Box::new(move || req.clone()),
-                        status: sig.status,
-                        same: Box::new(move |resp| is_like_baseline(sig_of(resp, head), Some(sig))),
-                    });
-                }
-                let e = baselines.entry(dir).or_insert((sig, sig));
-                if is_dir {
-                    e.1 = sig;
-                } else {
-                    e.0 = sig;
-                }
-            }
-            // Linked entries whose parent now has a baseline.
-            let ready: Vec<(String, bool)> = linked
-                .iter()
-                .filter(|(p, d)| baselines.contains_key(&parent_dir(p, *d)))
-                .cloned()
-                .collect();
-            for entry in ready {
-                linked.remove(&entry);
-                todo.push(entry);
+            todo.extend(std::mem::take(&mut linked));
+            if !self.steady.has_control() {
+                self.take_control(wave.first().unwrap_or(&start));
             }
             let mut seen_todo = BTreeSet::new();
             todo.retain(|(p, _)| seen_todo.insert(p.clone()));
-            let mut hits =
-                self.probe_all(&todo, Some(&baselines), |path, is_dir, sig, req, resp| {
-                    let &(file_base, dir_base) = baselines.get(&parent_dir(path, is_dir))?;
-                    let base = if is_dir { dir_base } else { file_base };
-                    if is_like_baseline(sig, Some(base)) {
-                        return None;
-                    }
-                    let links = if self.cfg.extract_links {
-                        extract_links(&resp, &self.host_header, path)
-                    } else {
-                        Vec::new()
-                    };
-                    // A name that redirects to itself with a slash is a
-                    // directory (feroxbuster walks those too).
-                    let dir_path = if is_dir {
-                        Some(path.to_string())
-                    } else if redirects_to_dir(&resp, path, &self.host_header) {
-                        Some(format!("{path}/"))
-                    } else {
-                        None
-                    };
-                    let mut walk = dir_path.filter(|d| {
-                        self.cfg.recurse && depth_of(d) < self.cfg.max_depth && !visited.contains(d)
-                    });
-                    let mut is_file = false;
-                    // A filtered directory is still walked: the filters hide
-                    // entries from the results, they do not prune the tree.
-                    if passes_filters(sig, &self.cfg) {
-                        if self.record(path, is_dir, sig, req, resp) {
-                            is_file = !is_dir && walk.is_none();
-                        } else {
-                            walk = None;
-                        }
-                    }
-                    Some(Hit {
-                        path: path.to_string(),
-                        walk,
-                        is_file,
-                        links,
-                    })
+            let mut hits = self.probe_all(&todo, |path, is_dir, sig, req, resp| {
+                let links = if self.cfg.extract_links {
+                    extract_links(&resp, &self.host_header, path)
+                } else {
+                    Vec::new()
+                };
+                // A name that redirects to itself with a slash is a
+                // directory (feroxbuster walks those too).
+                let dir_path = if is_dir {
+                    Some(path.to_string())
+                } else if redirects_to_dir(&resp, path, &self.host_header) {
+                    Some(format!("{path}/"))
+                } else {
+                    None
+                };
+                let mut walk = dir_path.filter(|d| {
+                    self.cfg.recurse && depth_of(d) < self.cfg.max_depth && !visited.contains(d)
                 });
+                let mut is_file = false;
+                // A filtered directory is still walked: the filters hide
+                // entries from the results, they do not prune the tree.
+                if passes_filters(sig, &self.cfg) {
+                    if self.record(path, is_dir, sig, req, resp) {
+                        is_file = !is_dir && walk.is_none();
+                    } else {
+                        walk = None;
+                    }
+                }
+                Some(Hit {
+                    path: path.to_string(),
+                    walk,
+                    is_file,
+                    links,
+                })
+            });
             // The next wave does not depend on which answer came first.
             hits.sort_by(|a, b| a.path.cmp(&b.path));
             let mut found_files = Vec::new();
@@ -968,6 +1130,7 @@ impl Run {
                         && !queue.contains(&path)
                         && !seen_todo.contains(&path)
                         && !self.prog.found.lock().iter().any(|f| f.path == path)
+                        && linked_before.insert(path.clone())
                     {
                         linked.insert((path, is_dir));
                     }
@@ -975,11 +1138,10 @@ impl Run {
             }
             if !case_known && let Some(f) = found_files.first() {
                 let upper = flip_case(f);
-                let file_base = baselines.get(&parent_dir(f, false)).map(|b| b.0);
                 if upper != *f
-                    && let Some((sig, _, _)) = self.probe(&upper)
+                    && let Some(hit) = self.probe(&upper)
                 {
-                    case_insensitive = !is_like_baseline(sig, file_base);
+                    case_insensitive = self.is_not_found(&upper, false, &hit) == Ok(false);
                     case_known = true;
                 }
             }
@@ -988,22 +1150,12 @@ impl Run {
                 .flat_map(|f| variants(f, &self.cfg))
                 .map(|p| (p, false))
                 .collect();
-            self.probe_all(&vars, Some(&baselines), |path, is_dir, sig, req, resp| {
-                let file_base = baselines.get(&parent_dir(path, false)).map(|b| b.0);
-                if !is_like_baseline(sig, file_base) && passes_filters(sig, &self.cfg) {
+            self.probe_all(&vars, |path, is_dir, sig, req, resp| {
+                if passes_filters(sig, &self.cfg) {
                     self.record(path, is_dir, sig, req, resp);
                 }
                 None::<()>
             });
-            // With no directory left to walk, linked entries whose parent
-            // never answered can never get a baseline: drop them.
-            if queue.is_empty()
-                && !linked
-                    .iter()
-                    .any(|(p, d)| baselines.contains_key(&parent_dir(p, *d)))
-            {
-                linked.clear();
-            }
         }
         self.prog.queued_dirs.store(0, Ordering::SeqCst);
         if let Some(why) = self.steady.unanswered() {
@@ -1221,15 +1373,7 @@ pub fn start(
     webprobe_support::util::spawn_contained("discovery", move || {
         let _done = DoneOnEnd(p.clone());
         let _tool = crate::net::tool_scope("Target");
-        let run = Run {
-            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
-            steady: Steady::new(send, &cfg.match_status),
-            cfg,
-            host_header,
-            prog: p,
-            admits,
-        };
-        run.run();
+        Run::new(cfg, host_header, send, admits, p).run();
     });
     prog
 }
@@ -1444,15 +1588,8 @@ mod tests {
             threads: 1,
             ..Default::default()
         };
-        Run {
-            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
-            steady: Steady::new(send, &cfg.match_status),
-            cfg,
-            host_header: "example.test".into(),
-            prog,
-            admits: Arc::new(|_| true),
-        }
-        .run();
+        let all: Admits = Arc::new(|_| true);
+        Run::new(cfg, "example.test".into(), send, all, prog.clone()).run();
         assert_eq!(
             seen_by_later.lock().take(),
             Some(vec!["/admin".to_string()]),
@@ -1484,15 +1621,8 @@ mod tests {
             ..Default::default()
         };
         let prog = Arc::new(Progress::default());
-        Run {
-            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
-            steady: Steady::new(send, &cfg.match_status),
-            cfg,
-            host_header: "example.test".into(),
-            prog: prog.clone(),
-            admits: Arc::new(|_| true),
-        }
-        .run();
+        let all: Admits = Arc::new(|_| true);
+        Run::new(cfg, "example.test".into(), send, all, prog.clone()).run();
         let found: Vec<String> = prog.found.lock().iter().map(|f| f.path.clone()).collect();
         assert_eq!(found, ["/admin"]);
         let why = prog.error.lock().clone();
@@ -1519,5 +1649,154 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.contains("internal error"))
         );
+    }
+
+    fn redirect(to: &str) -> Vec<u8> {
+        format!("HTTP/1.1 302 X\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n").into_bytes()
+    }
+
+    /// The results of a run with `words` against `site`, sorted.
+    fn results(
+        words: &[&str],
+        site: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+        change: impl Fn(&mut DiscoveryConfig),
+        admits: Admits,
+    ) -> Vec<String> {
+        let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        let mut cfg = DiscoveryConfig {
+            file_words: words.clone(),
+            dir_words: words,
+            extensions: vec!["php".into(), "txt".into()],
+            case: CaseMode::Sensitive,
+            threads: 4,
+            ..Default::default()
+        };
+        change(&mut cfg);
+        let prog = Arc::new(Progress::default());
+        let send: Sender = Arc::new(move |req: &[u8]| Ok(site(&path_of(req))));
+        Run::new(cfg, "example.test".into(), send, admits, prog.clone()).run();
+        assert_eq!(*prog.error.lock(), None);
+        let mut found: Vec<String> = prog.found.lock().iter().map(|f| f.path.clone()).collect();
+        found.sort();
+        found
+    }
+
+    fn found(
+        words: &[&str],
+        site: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> Vec<String> {
+        results(words, site, |_| {}, Arc::new(|_| true))
+    }
+
+    const COMMON: &[&str] = &["about", "blog", "cart", "news", ".env", ".git/config"];
+
+    fn with_common(words: &[&'static str]) -> Vec<&'static str> {
+        [COMMON, words].concat()
+    }
+
+    /// Every path without a dot gets the start page; the rest is 404.
+    #[test]
+    fn the_start_page_of_a_single_page_app_is_no_result() {
+        let site = |p: &str| match p {
+            "/health" => answer(200, "ok"),
+            "/robots.txt" => answer(200, "User-agent: *"),
+            p if name_of(p).contains('.') => answer(404, ""),
+            _ => answer(200, &"<div id=root></div>".repeat(50)),
+        };
+        let words = with_common(&["health", "robots"]);
+        assert_eq!(found(&words, site), ["/health", "/robots.txt"]);
+    }
+
+    /// The handler of an extension sends every name to the login.
+    #[test]
+    fn an_extension_whose_every_name_is_redirected_is_no_result() {
+        let site = |p: &str| match p {
+            "/info.php" => answer(200, "phpinfo"),
+            "/logout.php" => redirect("/"),
+            "/news.txt" => answer(200, "news"),
+            p if p.ends_with(".php") => redirect(&format!("/login.php?next={p}")),
+            _ => answer(404, ""),
+        };
+        let words = with_common(&["info", "logout"]);
+        let want = ["/info.php", "/logout.php", "/news.txt"];
+        assert_eq!(found(&words, site), want);
+    }
+
+    /// A rule on the beginning of a name is one result, named after what
+    /// the rule is for, whichever name met it first.
+    #[test]
+    fn names_refused_for_their_beginning_are_one_result() {
+        let site = |p: &str| match p {
+            "/server-status" => answer(403, "Forbidden"),
+            p if p.starts_with("/.ht") || p.starts_with("/admin") => answer(403, "Forbidden"),
+            _ => answer(404, ""),
+        };
+        let words = with_common(&[
+            "administrator",
+            "adminpanel",
+            "admin1",
+            ".htaccess",
+            ".htpasswd",
+            "server-status",
+        ]);
+        let want = ["/admin", "/admin/", "/server-status"];
+        assert_eq!(found(&words, site), want);
+    }
+
+    /// The "not found" page repeats the name and has a part that changes.
+    #[test]
+    fn a_not_found_page_with_changing_text_is_no_result() {
+        let turn = AtomicUsize::new(0);
+        let footer = "<p>always here</p>".repeat(80);
+        let site = move |p: &str| {
+            let quote = ["alpha beta", "gamma delta", "epsilon zeta", "eta theta"]
+                [turn.fetch_add(1, Ordering::SeqCst) % 4];
+            match p {
+                "/status" => answer(200, &format!("<h1>Service is up</h1>{quote}{footer}")),
+                p => answer(200, &format!("<h1>Could not find {p}</h1>{quote}{footer}")),
+            }
+        };
+        assert_eq!(found(&with_common(&["status"]), site), ["/status"]);
+    }
+
+    /// With one request per word, a server that adds the slash to every
+    /// name still gives its directories.
+    #[test]
+    fn a_slash_added_to_every_name_does_not_hide_the_directories() {
+        let site = |p: &str| match p {
+            "/blog/" => answer(200, "the blog"),
+            p if p.ends_with('/') || name_of(p).contains('.') => answer(404, ""),
+            p => redirect(&format!("{p}/")),
+        };
+        let one = |c: &mut DiscoveryConfig| c.slash_probe = false;
+        let got = results(COMMON, site, one, Arc::new(|_| true));
+        assert_eq!(got, ["/blog/"]);
+    }
+
+    /// A folder outside the scope ended the run without a word.
+    #[test]
+    fn an_excluded_folder_does_not_end_the_run() {
+        let site = |p: &str| match p {
+            "/admin" => redirect("/admin/"),
+            "/admin/" | "/blog/" | "/blog/news.txt" => answer(200, "here"),
+            _ => answer(404, ""),
+        };
+        let admits: Admits = Arc::new(|p: &str| !(p.starts_with("/admin/") && p.len() > 7));
+        let words = with_common(&["admin"]);
+        let got = results(&words, site, |_| {}, admits);
+        assert_eq!(got, ["/admin", "/admin/", "/blog/", "/blog/news.txt"]);
+    }
+
+    /// A link to a file in a folder that itself answers 404.
+    #[test]
+    fn a_linked_file_is_tried_though_its_folder_is_not_found() {
+        let site = |p: &str| match p {
+            "/news.txt" => answer(200, "<a href='/old/deep/file.txt'>x</a>"),
+            "/old/deep/file.txt" => answer(200, "deep"),
+            _ => answer(404, ""),
+        };
+        let links = |c: &mut DiscoveryConfig| c.extract_links = true;
+        let got = results(COMMON, site, links, Arc::new(|_| true));
+        assert_eq!(got, ["/news.txt", "/old/deep/file.txt"]);
     }
 }
