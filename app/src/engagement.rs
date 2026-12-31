@@ -1416,7 +1416,6 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::report::report_window(app, ctx);
     find_window(app, ctx);
     tool_job_window(app, ctx);
-    crate::target_analysis_ui::window(&mut app.eng.analyze, ctx);
     crate::discovery::discovery_window(app, ctx);
     crate::schedule::poll(app);
     crate::schedule::window(app, ctx);

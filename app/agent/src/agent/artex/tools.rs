@@ -435,7 +435,7 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "target_analyze",
-            "Burp's target analyzer for one host or branch: counts of dynamic and static URLs and parameters, the URLs, and each parameter name with its type and number of URLs. Reads captured requests only; sends nothing.",
+            "Burp's target analyzer for one host or branch: counts of dynamic and static URLs and parameters, the URLs with their parameter names, and each parameter name with its type and number of URLs. Cookies are listed as type cookie but do not make a URL dynamic; images, scripts, styles, fonts and media without parameters are only counted. Reads captured requests only; sends nothing.",
             schema(
                 json!({
                     "host": str_prop("host name, or origin such as http://h.test:8080"),
@@ -509,6 +509,8 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
 
 /// Rows of each list `target_analyze` returns at most.
 const ANALYZE_ROWS: usize = 500;
+/// Parameter names it gives for one URL.
+const ANALYZE_NAMES: usize = 50;
 
 /// `target_analyze`: [`crate::target_analysis`] over what the site map holds
 /// (proxied history and the crawl's items) within the task's scope.
@@ -532,7 +534,13 @@ fn target_analyze(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
     let urls = |rows: &[UrlRow]| {
         rows.iter()
             .take(ANALYZE_ROWS)
-            .map(|u| json!({ "url": u.url, "parameters": u.parameters }))
+            .map(|u| {
+                // Names only: a value may be a password.
+                let names: Vec<_> = (u.parameters().take(ANALYZE_NAMES))
+                    .map(|t| t.name.as_str())
+                    .collect();
+                json!({ "url": u.url, "parameters": u.parameters().count(), "names": names })
+            })
             .collect::<Vec<_>>()
     };
     let parameters: Vec<_> = found
@@ -555,6 +563,8 @@ fn target_analyze(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
                 "static_urls": summary[1],
                 "parameters": summary[2],
                 "unique_parameter_names": summary[3],
+                "unique_cookie_names": summary[4],
+                "assets_not_listed": summary[5],
             },
             "dynamic_urls": urls(&found.dynamic_urls),
             "static_urls": urls(&found.static_urls),
