@@ -226,6 +226,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Maximum request count",
             "Request robots.txt",
             "Request sitemap.xml",
+            "Click everything the mouse pointer shows as clickable",
             "Load what pages need from other hosts",
             "Parse API definitions",
             "Submit forms",

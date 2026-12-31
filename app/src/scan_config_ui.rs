@@ -78,6 +78,11 @@ pub(crate) fn scan_config_editor(
     )
     .on_hover_text("Look for an OpenAPI or Swagger definition on each site, and request and audit the operations of one that is found. PUT, PATCH and DELETE operations are sent only with \"Send PUT, PATCH and DELETE requests\" on; otherwise the task's log names them.");
     ui.checkbox(
+        &mut config.crawl.pointer_elements,
+        "Click everything the mouse pointer shows as clickable",
+    )
+    .on_hover_text("The browser clicks buttons, menu items and whatever a script listens for a click on. With this it also clicks elements that only the pointer marks, on pages where one listener serves them all. The crawl takes longer.");
+    ui.checkbox(
         &mut config.crawl.other_hosts,
         "Load what pages need from other hosts",
     )

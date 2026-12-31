@@ -75,6 +75,9 @@ pub struct ProjectScanner {
     /// Let the crawled pages load what they need from other hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_other_hosts: Option<bool>,
+    /// Click whatever the mouse pointer shows as clickable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_pointer_elements: Option<bool>,
     /// Submit the forms the crawl finds; on unless turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_submit_forms: Option<bool>,
@@ -597,6 +600,7 @@ impl Default for ProjectScanner {
             crawl_self_register: None,
             crawl_submit_forms: None,
             crawl_other_hosts: None,
+            crawl_pointer_elements: None,
             crawl_user_agent: None,
             crawl_sitemap: None,
             crawl_engine: None,
@@ -952,6 +956,10 @@ pub struct CrawlLimits {
     /// scope. Burp's default is on. Here it is off, so that a scan reaches
     /// no host it was not given; the log names those that were refused.
     pub other_hosts: bool,
+    /// customization.allow_all_pointer_cursor_elements: the browser clicks
+    /// every element the mouse pointer shows as clickable, not only controls
+    /// and what a script listens for a click on. Off, as in Burp.
+    pub pointer_elements: bool,
     /// customization.customize_user_agent / user_agent: the User-Agent of the
     /// crawl's requests, and so of the audit's that are made from them.
     /// Empty for the crawl's own.
@@ -1023,6 +1031,7 @@ impl Default for CrawlLimits {
             self_register: true,
             submit_forms: true,
             other_hosts: false,
+            pointer_elements: false,
             user_agent: String::new(),
             max_minutes: 150,
             max_requests: 0,
@@ -1266,6 +1275,7 @@ impl ScanConfig {
                 self_register: s.crawl_self_register.unwrap_or(d.self_register),
                 submit_forms: s.crawl_submit_forms.unwrap_or(d.submit_forms),
                 other_hosts: s.crawl_other_hosts.unwrap_or(d.other_hosts),
+                pointer_elements: s.crawl_pointer_elements.unwrap_or(d.pointer_elements),
                 user_agent: s.crawl_user_agent.clone().unwrap_or_default(),
                 max_minutes: s.crawl_max_minutes.unwrap_or(d.max_minutes),
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
@@ -1335,6 +1345,7 @@ impl ScanConfig {
         s.crawl_self_register = Some(self.crawl.self_register).filter(|on| !on);
         s.crawl_submit_forms = Some(self.crawl.submit_forms).filter(|on| !on);
         s.crawl_other_hosts = Some(self.crawl.other_hosts).filter(|on| *on);
+        s.crawl_pointer_elements = Some(self.crawl.pointer_elements).filter(|on| *on);
         s.crawl_user_agent = Some(self.crawl.user_agent.clone()).filter(|a| !a.is_empty());
         s.crawl_engine = Some(self.crawl.engine.clone()).filter(|e| !e.is_empty());
         s.crawl_max_minutes = Some(self.crawl.max_minutes);
@@ -1442,6 +1453,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "parse_api_definitions": c.crawl.api_definitions,
                 "submit_forms": c.crawl.submit_forms,
                 "allow_out_of_scope_resources": c.crawl.other_hosts,
+                "allow_all_pointer_cursor_elements": c.crawl.pointer_elements,
                 "customize_user_agent": !c.crawl.user_agent.is_empty(),
                 "user_agent": c.crawl.user_agent,
             },
@@ -1788,6 +1800,7 @@ mod tests {
             self_register: false,
             submit_forms: false,
             other_hosts: true,
+            pointer_elements: true,
             user_agent: "Acme test".into(),
             max_minutes: 10,
             max_requests: 500,

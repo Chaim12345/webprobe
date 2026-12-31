@@ -111,6 +111,10 @@ const TYPED: &[(&str, Kind)] = &[
         "crawler.customization.allow_out_of_scope_resources",
         Kind::Bool,
     ),
+    (
+        "crawler.customization.allow_all_pointer_cursor_elements",
+        Kind::Bool,
+    ),
     ("crawler.customization.customize_user_agent", Kind::Bool),
     ("crawler.customization.user_agent", Kind::Str),
     (
@@ -623,6 +627,7 @@ pub const APPLIED: &[&str] = &[
     "crawler.customization.request_sitemap",
     "crawler.customization.submit_forms",
     "crawler.customization.allow_out_of_scope_resources",
+    "crawler.customization.allow_all_pointer_cursor_elements",
     "crawler.customization.customize_user_agent",
     "crawler.customization.user_agent",
     "crawler.login_functions.attempt_to_self_register_a_user",
@@ -754,6 +759,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(v) = flag("crawler.customization.allow_out_of_scope_resources") {
         c.crawl.other_hosts = v;
+    }
+    if let Some(v) = flag("crawler.customization.allow_all_pointer_cursor_elements") {
+        c.crawl.pointer_elements = v;
     }
     if let Some(v) = flag("crawler.customization.submit_forms") {
         c.crawl.submit_forms = v;
@@ -1402,7 +1410,7 @@ mod tests {
 
     #[test]
     fn forms_and_other_hosts_are_applied_written_back_and_saved() {
-        let text = r#"{"crawler":{"customization":{"submit_forms":false,"allow_out_of_scope_resources":true}}}"#;
+        let text = r#"{"crawler":{"customization":{"submit_forms":false,"allow_out_of_scope_resources":true,"allow_all_pointer_cursor_elements":true}}}"#;
         let c = cfg("careful", text);
         assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
         let tree: Value = serde_json::from_str(text).unwrap();
@@ -1420,6 +1428,8 @@ mod tests {
         assert_eq!(saved.crawl_submit_forms, Some(false));
         assert!(!normal.crawl.other_hosts);
         assert_eq!(saved.crawl_other_hosts, Some(true));
+        assert!(!normal.crawl.pointer_elements);
+        assert_eq!(saved.crawl_pointer_elements, Some(true));
     }
 
     #[test]

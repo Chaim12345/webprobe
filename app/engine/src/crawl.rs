@@ -3066,9 +3066,24 @@ const FORMS_JS: &str = r#"(() => {
   return JSON.stringify(out);
 })()"#;
 
+/// JavaScript run before each page's own scripts: remembers which elements a
+/// script gave a click listener, which nothing else in the page tells.
+const LISTENERS_JS: &str = r#"(() => {
+  const heard = new WeakSet();
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, ...rest) {
+    if (type === 'click' && this instanceof Element) heard.add(this);
+    return add.call(this, type, ...rest);
+  };
+  Object.defineProperty(window, '__wpHears', {value: e => heard.has(e)});
+})();"#;
+
 /// JavaScript: the visible clickable elements that are not plain links or
 /// form submits (buttons, ARIA buttons, onclick handlers, menu items), as
-/// "tag|text" signatures in document order. `CLICK_JS` clicks the n-th one.
+/// "tag|text" signatures in document order. After them, with a `+` before
+/// the signature, any other element a script listens for a click on, and with
+/// POINTERS those the mouse pointer shows as clickable. `__wpClick` holds the
+/// elements.
 const CLICKABLES_JS: &str = r#"(() => {
   const sel = 'button, [role=button], [role=menuitem], [role=tab], [onclick], a:not([href]), [mat-button], [mat-icon-button], [mat-raised-button]';
   const els = Array.from(document.querySelectorAll(sel)).filter(e => {
@@ -3082,8 +3097,28 @@ const CLICKABLES_JS: &str = r#"(() => {
     if (submits && (e.closest('form') || e.hasAttribute('form'))) return false;
     return true;
   });
+  const controls = els.length;
+  const known = sel + ', a[href], area[href], input, select, textarea, label, option, summary';
+  const pointer = e => !!e && getComputedStyle(e).cursor === 'pointer';
+  const alike = new Map();
+  for (const e of document.querySelectorAll('body *')) {
+    if (!(e instanceof HTMLElement) || e.offsetParent === null) continue;
+    // A link that leads nowhere is a control when a script listens to it.
+    const idle = e.matches('a[href]') && /^(#|javascript:)/i.test(e.getAttribute('href').trim());
+    if (!idle && (e.matches(known) || e.closest('button, a[href], label, [onclick]'))) continue;
+    const listens = typeof e.onclick === 'function' || (window.__wpHears && window.__wpHears(e));
+    if (!listens && !(POINTERS && !idle && pointer(e) && !pointer(e.parentElement))) continue;
+    // A listener around other controls hears their clicks, not its own.
+    if (e.querySelector(known)) continue;
+    // Rows of one list do the same: two of them tell what that is.
+    const kind = e.tagName + '.' + e.className;
+    const rows = alike.get(e.parentElement) || new Map();
+    alike.set(e.parentElement, rows);
+    rows.set(kind, (rows.get(kind) || 0) + 1);
+    if (rows.get(kind) <= 2) els.push(e);
+  }
   window.__wpClick = els;
-  return JSON.stringify(els.map(e => e.tagName.toLowerCase() + '|' + (e.getAttribute('aria-label') || e.innerText || e.id || '').trim().slice(0, 60)));
+  return JSON.stringify(els.map((e, at) => (at < controls ? '' : '+') + e.tagName.toLowerCase() + '|' + (e.getAttribute('aria-label') || e.innerText || e.id || '').trim().slice(0, 60)));
 })()"#;
 
 const MAX_CLICKS_PER_PAGE: usize = 12;
@@ -3907,6 +3942,19 @@ fn crawl_in<P: CrawlPage>(
         cdp.redirects = obscura.then(|| redirects::Redirects::new(confine.clone()));
         cdp.looks_for_still_pages = true;
         enable_page(shared, cdp)?;
+        // Without it only what the page itself marks as a control is clicked.
+        let _ = cdp.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            serde_json::json!({"source": LISTENERS_JS}),
+        );
+        let clickables = CLICKABLES_JS.replace(
+            "POINTERS",
+            if limits.pointer_elements {
+                "true"
+            } else {
+                "false"
+            },
+        );
         crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });
         let _live = crate::crawl_live::Running(shared);
         // Extended crawl: page timers are fast-forwarded (crawlergo), so a
@@ -4180,7 +4228,7 @@ fn crawl_in<P: CrawlPage>(
                 })
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
-            let sigs: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+            let sigs: Vec<String> = eval_json(cdp, &clickables).unwrap_or_default();
             // Extended crawl (WebProbe only): fire the page's inline event
             // handlers and field events, as crawlergo does; the URLs they
             // open or push join the queue, and the requests they send are
@@ -4284,7 +4332,11 @@ fn crawl_in<P: CrawlPage>(
             // Each path is the clicks that lead to a control from a fresh
             // load of the page: what was there at load first, then what
             // those clicks revealed.
+            let harmless = |sig: &str| !destructive(sig.split_once('|').map_or(sig, |s| s.1));
+            // What is only listened to is not clicked when its text says that
+            // it destroys something.
             let mut paths: VecDeque<(Vec<(usize, String)>, String)> = (sigs.iter().enumerate())
+                .filter(|(_, sig)| !(sig.starts_with('+') && !harmless(sig)))
                 .map(|(at, sig)| (vec![(at, sig.clone())], sig.clone()))
                 .collect();
             let (mut done, mut revealed_done, mut barren) = (0, 0, 0);
@@ -4324,7 +4376,7 @@ fn crawl_in<P: CrawlPage>(
                 for (step, (at, sig)) in path.iter().enumerate() {
                     // Re-list and click the same control, where it was or
                     // wherever it now is.
-                    let now: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+                    let now: Vec<String> = eval_json(cdp, &clickables).unwrap_or_default();
                     let at = if now.get(*at) == Some(sig) {
                         Some(*at)
                     } else {
@@ -4378,12 +4430,10 @@ fn crawl_in<P: CrawlPage>(
                 let stayed = led_to.as_deref() == Some(url.as_str());
                 // Going on from a destructive control would confirm what
                 // it asks about.
-                let harmless = |sig: &str| !destructive(sig.split_once('|').map_or(sig, |s| s.1));
                 if stayed && path.len() < MAX_CLICK_PATH && path.iter().all(|(_, s)| harmless(s)) {
                     let view: String = eval_json(cdp, VIEW_JS).unwrap_or_default();
                     if view != before {
-                        let offered: Vec<String> =
-                            eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
+                        let offered: Vec<String> = eval_json(cdp, &clickables).unwrap_or_default();
                         let pressed = &path[path.len() - 1].1;
                         for (at, sig) in offered.into_iter().enumerate() {
                             if !harmless(&sig) || sigs.contains(&sig) && sig != *pressed {

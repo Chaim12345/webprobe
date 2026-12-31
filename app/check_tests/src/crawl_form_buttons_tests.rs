@@ -270,3 +270,61 @@ fn a_set_user_agent_is_the_browsers_too_against_live_browser() {
         "{agents:?}"
     );
 }
+
+/// What a click in the test page asks for, with POINTERS as `pointer`.
+fn clicked(engine: &str, pointer: bool) -> Vec<String> {
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    let port = lab_serve(l, move |_, path, _| {
+        seen.lock().unwrap().push(path.to_string());
+        let text = "<div id=a>Orders</div><div id=b>Reports</div><a id=c href='#'>Menu</a>\
+            <div id=d>Delete all</div><ul id=e><li class=r>One</li><li class=r>Two</li>\
+            <li class=r>Three</li></ul><span id=f style='cursor:pointer'>Help</span>\
+            <button type=button id=g>Plain</button><script>\
+            const at = i => document.getElementById(i), ask = p => () => fetch('/' + p);\
+            at('a').addEventListener('click', ask('listener'));\
+            at('b').onclick = ask('property');\
+            at('c').addEventListener('click', ask('idle-link'));\
+            at('d').addEventListener('click', ask('destroys'));\
+            document.querySelectorAll('li').forEach((e, i) => e.addEventListener('click', ask('row' + i)));\
+            document.addEventListener('click', e => { if (e.target.id === 'f') ask('pointer')(); });\
+            at('g').addEventListener('click', ask('button'));</script>";
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    cfg.crawl.engine = engine.into();
+    cfg.crawl.pointer_elements = pointer;
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let _ = crate::crawl::browser_crawl(&shared, &format!("http://127.0.0.1:{port}/"));
+    let mut asked = asked.lock().unwrap().clone();
+    asked.retain(|p| !matches!(p.as_str(), "/" | "/favicon.ico"));
+    asked.sort();
+    asked.dedup();
+    asked
+}
+
+#[test]
+fn what_a_script_listens_for_a_click_on_is_clicked_against_live_browser() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    // Two rows of the list tell what a row does, and what destroys is left.
+    let listened = [
+        "/button",
+        "/idle-link",
+        "/listener",
+        "/property",
+        "/row0",
+        "/row1",
+    ];
+    assert_eq!(clicked("Chromium", false), listened);
+    let shown = clicked("Chromium", true);
+    assert!(shown.iter().any(|p| p == "/pointer"), "{shown:?}");
+}
