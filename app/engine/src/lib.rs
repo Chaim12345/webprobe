@@ -55,6 +55,7 @@ pub mod logger_export;
 pub mod macros;
 pub mod mr_script;
 pub mod net;
+mod not_found;
 pub mod param_discovery;
 pub mod param_issues;
 pub mod port_scan;

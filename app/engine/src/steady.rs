@@ -370,6 +370,33 @@ pub fn status_of(resp: &[u8]) -> u16 {
         .unwrap_or(0)
 }
 
+/// A raw response's body, with chunked transfer coding removed.
+pub fn body_of(resp: &[u8]) -> Vec<u8> {
+    let head_end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
+    let head = String::from_utf8_lossy(&resp[..head_end]).to_ascii_lowercase();
+    let body = &resp[head_end..];
+    if !head.contains("transfer-encoding: chunked") {
+        return body.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") {
+        let size_txt = String::from_utf8_lossy(&rest[..nl]);
+        let size =
+            usize::from_str_radix(size_txt.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
+        rest = &rest[nl + 2..];
+        if size == 0 || size > rest.len() {
+            if size > rest.len() {
+                out.extend_from_slice(rest);
+            }
+            break;
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = rest.get(size + 2..).unwrap_or(&[]);
+    }
+    out
+}
+
 /// `Retry-After` in seconds; its date form is left to the default wait.
 pub(crate) fn retry_after(resp: &[u8]) -> Option<Duration> {
     let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());

@@ -737,52 +737,6 @@ mod tests {
     }
 
     #[test]
-    fn soft_404_baseline_comparison() {
-        let b = Some(Sig {
-            status: 200,
-            length: 1000,
-        });
-        assert!(is_like_baseline(
-            Sig {
-                status: 200,
-                length: 1040
-            },
-            b
-        ));
-        assert!(!is_like_baseline(
-            Sig {
-                status: 200,
-                length: 3000
-            },
-            b
-        ));
-        assert!(!is_like_baseline(
-            Sig {
-                status: 403,
-                length: 1000
-            },
-            b
-        ));
-        assert!(is_like_baseline(
-            Sig {
-                status: 404,
-                length: 5
-            },
-            None
-        ));
-        assert!(!is_like_baseline(
-            Sig {
-                status: 301,
-                length: 0
-            },
-            Some(Sig {
-                status: 404,
-                length: 9
-            })
-        ));
-    }
-
-    #[test]
     fn discovers_files_dirs_variants_and_recurses_on_local_server() {
         let port = serve(|p| match p {
             "/admin/" => (200, "admin dir".into()),
