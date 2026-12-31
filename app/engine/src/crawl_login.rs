@@ -58,11 +58,16 @@ crate::net::tool_slot!(
 
 /// Sign in again after `e`'s audit lost the session. Audits side by side can
 /// all see the same loss: one signs in, and the others find the session back.
-pub(crate) fn sign_in_again(shared: &Arc<Shared>, e: &net::HistEntry, creds: &LoginCredentials) {
+pub(crate) fn sign_in_again(
+    shared: &Arc<Shared>,
+    e: &net::HistEntry,
+    creds: &LoginCredentials,
+    agent: &str,
+) {
     let lock: Relogin = shared.tool_state.get_or_insert();
     let _one = lock.lock();
     if session_lost(shared, e, creds) {
-        let _ = log_in(shared, &origin_url(e), creds);
+        let _ = log_in(shared, &origin_url(e), creds, agent);
     }
 }
 
@@ -412,9 +417,15 @@ struct Origin {
     host: String,
     port: u16,
     authority: String,
+    /// The User-Agent to send; empty for the request's own.
+    agent: String,
 }
 
 fn send(shared: &Shared, o: &Origin, raw: Vec<u8>) -> Option<Vec<u8>> {
+    let raw = match o.agent.as_str() {
+        "" => raw,
+        agent => util::replace_or_add_header(&raw, "User-Agent", agent),
+    };
     let raw = with_session(shared, raw, &o.host, o.https);
     // The crawl's login is part of the crawl in HTTP history.
     let ctx =
@@ -476,6 +487,7 @@ pub fn fetch(shared: &Shared, e: &net::HistEntry, raw: Vec<u8>) -> Option<Vec<u8
         host: e.host.clone(),
         port: e.port,
         authority: String::new(),
+        agent: String::new(),
     };
     send(shared, &o, raw)
 }
@@ -522,12 +534,14 @@ pub(crate) fn answers(shared: &Shared, e: &net::HistEntry) -> bool {
     let authority = root
         .split_once("://")
         .map_or("", |(_, a)| a.trim_end_matches('/'));
-    let host = util::get_header(&util::parse_http(&e.req_raw).headers, "Host");
+    let headers = util::parse_http(&e.req_raw).headers;
+    let host = util::get_header(&headers, "Host");
     let o = Origin {
         https: e.https,
         host: e.host.clone(),
         port: e.port,
         authority: host.unwrap_or_else(|| authority.to_string()),
+        agent: util::get_header(&headers, "User-Agent").unwrap_or_default(),
     };
     let path = if shared.scope.lock().admits_found(&root) {
         "/"
@@ -578,9 +592,15 @@ pub(crate) fn links_with(page: &str, words: &[&str]) -> Vec<String> {
 /// session is kept for this scan. Returns the page the login led to (its
 /// redirect), which the crawl also starts from, as the pages behind a login
 /// are often linked only from there; None when there was no login form or
-/// no redirect.
-pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -> Option<String> {
-    let login = sign_in(shared, start_url, creds);
+/// no redirect. The requests carry `agent` as their User-Agent, if it is not
+/// empty.
+pub fn log_in(
+    shared: &Arc<Shared>,
+    start_url: &str,
+    creds: &LoginCredentials,
+    agent: &str,
+) -> Option<String> {
+    let login = sign_in(shared, start_url, creds, agent);
     if !login.found_form {
         shared.event(
             webprobe_support::diagnostics::Level::Warn,
@@ -603,7 +623,12 @@ pub(crate) struct Login {
 }
 
 /// [`log_in`] without a word when the site shows no login form.
-pub(crate) fn sign_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -> Login {
+pub(crate) fn sign_in(
+    shared: &Arc<Shared>,
+    start_url: &str,
+    creds: &LoginCredentials,
+    agent: &str,
+) -> Login {
     let (https, rest) = match start_url.split_once("://") {
         Some((s, r)) => (s.eq_ignore_ascii_case("https"), r),
         None => (false, start_url),
@@ -621,6 +646,7 @@ pub(crate) fn sign_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCreden
         host,
         port,
         authority,
+        agent: agent.to_string(),
     };
     open(shared);
     let mut start_path = start_path;

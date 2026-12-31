@@ -73,8 +73,10 @@ pub struct CompareUi {
     rerequest: Rerequest,
     r_headers: bool,
     r_ignore_headers: String,
+    r_only_headers: String,
     r_forms: bool,
     r_ignore_fields: String,
+    r_only_fields: String,
     r_whitespace: bool,
     r_text_only: bool,
     job: Option<Job>,
@@ -115,14 +117,16 @@ impl Default for CompareUi {
             m_query_ignore: String::new(),
             m_body: true,
             m_body_names: true,
-            m_body_ignore: String::new(),
+            m_body_ignore: m.body.map_or(String::new(), |b| b.ignore.join(", ")),
             m_headers: m.headers,
             m_ignore_headers: m.ignore_headers.join(", "),
             rerequest: Rerequest::default(),
             r_headers: r.headers,
             r_ignore_headers: r.ignore_headers.join(", "),
+            r_only_headers: r.only_headers.join(", "),
             r_forms: r.form_values,
             r_ignore_fields: r.ignore_fields.join(", "),
+            r_only_fields: r.only_fields.join(", "),
             r_whitespace: r.ignore_whitespace,
             r_text_only: r.text_only,
             job: None,
@@ -193,8 +197,10 @@ impl CompareUi {
         ResponseOptions {
             headers: self.r_headers,
             ignore_headers: list(&self.r_ignore_headers),
+            only_headers: list(&self.r_only_headers),
             form_values: self.r_forms,
             ignore_fields: list(&self.r_ignore_fields),
+            only_fields: list(&self.r_only_fields),
             ignore_whitespace: self.r_whitespace,
             text_only: self.r_text_only,
         }
@@ -235,6 +241,10 @@ impl CompareUi {
             };
             let outcome = match (side(0), side(1)) {
                 (Ok(Some(mut left)), Ok(right)) => {
+                    let mut left_out = Vec::new();
+                    if right.is_none() && !how.changing {
+                        (left, left_out) = smc::split_changing(left);
+                    }
                     let right = right.unwrap_or_else(|| {
                         total.store(left.len(), Ordering::SeqCst);
                         let fresh = smc::rerequest(&shared, &left, how, &stop, &done);
@@ -242,7 +252,9 @@ impl CompareUi {
                         left.truncate(fresh.len());
                         fresh
                     });
-                    Ok(smc::compare(&left, &right, &m, &r))
+                    let mut rows = smc::compare(&left, &right, &m, &r);
+                    rows.extend(smc::not_requested(left_out, &m));
+                    Ok(rows)
                 }
                 (Err(e), _) | (_, Err(e)) => Err(e),
                 (Ok(None), _) => Ok(Vec::new()),
@@ -317,6 +329,18 @@ fn source_picker(
     }
 }
 
+/// What is still compared when an option is off.
+fn only_these(ui: &mut egui::Ui, on: bool, label: &str, names: &mut String) {
+    ui.add_enabled_ui(on, |ui| {
+        ui.indent(label, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                ui.add(egui::TextEdit::singleline(names).desired_width(330.0));
+            });
+        });
+    });
+}
+
 fn c(rgb: u32) -> egui::Color32 {
     egui::Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -326,7 +350,7 @@ fn status_colour(s: &Status) -> egui::Color32 {
         Status::Deleted => c(0xEE95A1),
         Status::Added => c(0x9BCF88),
         Status::Modified { .. } => c(0x9FBBD4),
-        Status::NoResponse => c(0xF2C879),
+        Status::NoResponse | Status::NotRequested => c(0xF2C879),
         Status::Unmodified | Status::NotCompared => egui::Color32::TRANSPARENT,
     }
 }
@@ -397,6 +421,10 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                             let pause = egui::DragValue::new(&mut how.pause_ms);
                             ui.add(pause.range(0..=600_000).suffix(" ms"));
                         });
+                        ui.checkbox(
+                            &mut st.rerequest.changing,
+                            "Also send requests that may change something (POST, PUT, DELETE and others)",
+                        );
                     });
                 });
                 ui.add_space(6.0);
@@ -463,6 +491,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                         ui.add(egui::TextEdit::multiline(&mut st.r_ignore_headers).desired_rows(2).desired_width(500.0));
                     });
                 });
+                only_these(ui, !st.r_headers, "Compare only these headers:", &mut st.r_only_headers);
                 ui.checkbox(&mut st.r_forms, "Form field values");
                 ui.add_enabled_ui(st.r_forms, |ui| {
                     ui.indent("rf", |ui| {
@@ -470,6 +499,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                         ui.add(egui::TextEdit::multiline(&mut st.r_ignore_fields).desired_rows(2).desired_width(500.0));
                     });
                 });
+                only_these(ui, !st.r_forms, "Compare only these fields:", &mut st.r_only_fields);
                 ui.checkbox(&mut st.r_whitespace, "Ignore whitespace-only variations");
                 ui.checkbox(&mut st.r_text_only, "Only compare the content of text responses");
                 ui.add_space(8.0);

@@ -57,35 +57,53 @@ pub const DEFAULT_IGNORED_REQUEST_HEADERS: &[&str] = &[
     "Authorization",
     "X-CSRF-Token",
     "X-XSRF-Token",
+    "Referer",
+    "User-Agent",
     "Content-Length",
     "If-None-Match",
     "If-Modified-Since",
     "Connection",
 ];
 
+/// Fields that ASP.NET adds to a form by itself: whether they are there says
+/// nothing about which page was asked for.
+pub const DEFAULT_IGNORED_BODY_PARAMETERS: &[&str] = &[
+    "__EVENTARGUMENT",
+    "__EVENTTARGET",
+    "__EVENTVALIDATION",
+    "__VIEWSTATE",
+    "__VIEWSTATEGENERATOR",
+];
+
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|s| s.to_string()).collect()
+}
+
 impl Default for MatchOptions {
     fn default() -> Self {
         Self {
             method: true,
             query: Some(ParamMatch::default()),
-            body: Some(ParamMatch::default()),
+            body: Some(ParamMatch {
+                ignore: owned(DEFAULT_IGNORED_BODY_PARAMETERS),
+                ..Default::default()
+            }),
             headers: false,
-            ignore_headers: DEFAULT_IGNORED_REQUEST_HEADERS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            ignore_headers: owned(DEFAULT_IGNORED_REQUEST_HEADERS),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResponseOptions {
-    /// Compare response headers at all.
+    /// Compare the response headers. Without it only those of `only_headers`.
     pub headers: bool,
+    pub only_headers: Vec<String>,
     /// Headers left out of the comparison (ephemeral by default).
     pub ignore_headers: Vec<String>,
-    /// Compare form field values at all.
+    /// Compare form field values. Without it only those of `only_fields`.
     pub form_values: bool,
+    pub only_fields: Vec<String>,
     /// Form fields whose values are left out (tokens by default).
     pub ignore_fields: Vec<String>,
     pub ignore_whitespace: bool,
@@ -106,6 +124,7 @@ pub const DEFAULT_IGNORED_HEADERS: &[&str] = &[
     "Keep-Alive",
     "Transfer-Encoding",
     "Server-Timing",
+    "Via",
     "X-Request-Id",
     "X-Correlation-Id",
     "X-Amzn-Trace-Id",
@@ -134,15 +153,12 @@ impl Default for ResponseOptions {
     fn default() -> Self {
         Self {
             headers: true,
-            ignore_headers: DEFAULT_IGNORED_HEADERS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            // Where a redirect leads tells a refusal from an answer.
+            only_headers: owned(&["Location"]),
+            ignore_headers: owned(DEFAULT_IGNORED_HEADERS),
             form_values: true,
-            ignore_fields: DEFAULT_IGNORED_FIELDS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            only_fields: Vec::new(),
+            ignore_fields: owned(DEFAULT_IGNORED_FIELDS),
             ignore_whitespace: true,
             text_only: true,
         }
@@ -165,6 +181,9 @@ pub enum Status {
     /// Matched, but the content was not compared: neither was answered, or it
     /// is not text and all that comes before it is the same.
     NotCompared,
+    /// In site map 1, and left out when it was requested again, because the
+    /// request may change something.
+    NotRequested,
 }
 
 impl Status {
@@ -176,6 +195,7 @@ impl Status {
             Status::Unmodified => "Unmodified".into(),
             Status::NoResponse => "No response".into(),
             Status::NotCompared => "Not compared".into(),
+            Status::NotRequested => "Not requested".into(),
         }
     }
 }
@@ -298,36 +318,53 @@ fn is_text(resp: &[u8]) -> bool {
 /// The patterns that blank the values of ignored form fields
 /// (`name="csrf" value="..."`), so per-request tokens do not count as
 /// differences. Compiled once for a comparison, not for each response (#1798).
-struct FieldMasks(Vec<regex::Regex>);
+struct FieldMasks {
+    patterns: Vec<regex::Regex>,
+    /// Tags whose values stay.
+    keep: Option<regex::Regex>,
+}
 
 impl FieldMasks {
     fn new(o: &ResponseOptions) -> Self {
         let value = r#"("[^"]*"|'[^']*')"#;
+        let named = |fields: &[String]| {
+            let names: Vec<String> = fields.iter().map(|f| regex::escape(f)).collect();
+            format!(r#"\bname\s*=\s*["'](?:{})["']"#, names.join("|"))
+        };
+        let mut keep = None;
         let patterns = if !o.form_values {
+            if !o.only_fields.is_empty() {
+                keep = regex::Regex::new(&format!("(?i){}", named(&o.only_fields))).ok();
+            }
             // Every value="..." in input tags.
-            vec![format!(r"(?i)(<input\b[^>]*\bvalue\s*=\s*){value}")]
+            vec![format!(r"(?i)(<input\b[^>]*\bvalue\s*=\s*){value}([^>]*)")]
         } else if o.ignore_fields.is_empty() {
             Vec::new()
         } else {
-            let names: Vec<String> = o.ignore_fields.iter().map(|f| regex::escape(f)).collect();
-            let named = format!(r#"\bname\s*=\s*["'](?:{})["']"#, names.join("|"));
+            let named = named(&o.ignore_fields);
             vec![
                 format!(r"(?i)(<input\b[^>]*{named}[^>]*\bvalue\s*=\s*){value}"),
                 format!(r"(?i)(<input\b[^>]*\bvalue\s*=\s*){value}([^>]*{named})"),
                 format!(r"(?i)(<meta\b[^>]*{named}[^>]*\bcontent\s*=\s*){value}"),
             ]
         };
-        FieldMasks(
-            patterns
-                .iter()
-                .filter_map(|p| regex::Regex::new(p).ok())
-                .collect(),
-        )
+        let patterns = patterns.iter();
+        FieldMasks {
+            patterns: patterns.filter_map(|p| regex::Regex::new(p).ok()).collect(),
+            keep,
+        }
     }
 
     fn apply(&self, body: String) -> String {
-        self.0.iter().fold(body, |body, re| {
-            re.replace_all(&body, "${1}\"\"${3}").into_owned()
+        self.patterns.iter().fold(body, |body, re| {
+            let blank = |tag: &regex::Captures| {
+                let part = |i| tag.get(i).map_or("", |m| m.as_str());
+                if self.keep.as_ref().is_some_and(|k| k.is_match(part(0))) {
+                    return part(0).to_string();
+                }
+                format!("{}\"\"{}", part(1), part(3))
+            };
+            re.replace_all(&body, blank).into_owned()
         })
     }
 }
@@ -338,23 +375,22 @@ fn normalise(resp: &[u8], o: &ResponseOptions, masks: &FieldMasks) -> String {
     let p = util::parse_http(resp);
     let mut out = p.first.trim().to_string();
     out.push('\n');
-    if o.headers {
-        let ignore: BTreeSet<String> = o
-            .ignore_headers
-            .iter()
-            .map(|h| h.to_ascii_lowercase())
-            .collect();
-        let mut hs: Vec<String> = p
-            .headers
-            .iter()
-            .filter(|(k, _)| !ignore.contains(&k.to_ascii_lowercase()))
-            .map(|(k, v)| format!("{}: {}", k.to_ascii_lowercase(), v.trim()))
-            .collect();
-        hs.sort();
-        for h in hs {
-            out.push_str(&h);
-            out.push('\n');
+    let compared = |name: &str| {
+        let holds = |names: &[String]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        if o.headers {
+            !holds(&o.ignore_headers)
+        } else {
+            holds(&o.only_headers)
         }
+    };
+    let headers = p.headers.iter().filter(|(k, _)| compared(k));
+    let mut hs: Vec<String> = headers
+        .map(|(k, v)| format!("{}: {}", k.to_ascii_lowercase(), v.trim()))
+        .collect();
+    hs.sort();
+    for h in hs {
+        out.push_str(&h);
+        out.push('\n');
     }
     out.push('\n');
     if !content_compared(resp, o) {
@@ -494,6 +530,8 @@ pub struct Rerequest {
     pub retries: usize,
     /// The wait before each of those, in milliseconds.
     pub pause_ms: u64,
+    /// Request what may change something, too ([`split_changing`]).
+    pub changing: bool,
 }
 
 impl Default for Rerequest {
@@ -502,8 +540,29 @@ impl Default for Rerequest {
             threads: 5,
             retries: 3,
             pause_ms: 2000,
+            changing: false,
         }
     }
+}
+
+/// The items whose request only reads, and those that may change something on
+/// the server, by their method.
+pub fn split_changing(items: Vec<HistEntry>) -> (Vec<HistEntry>, Vec<HistEntry>) {
+    let reads = |e: &HistEntry| {
+        let method = e.method.to_ascii_uppercase();
+        matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS")
+    };
+    items.into_iter().partition(reads)
+}
+
+/// Rows for items of site map 1 that were not requested again.
+pub fn not_requested(items: Vec<HistEntry>, m: &MatchOptions) -> impl Iterator<Item = Row> {
+    items.into_iter().map(|e| Row {
+        key: match_key(&e, m),
+        left: Some(e),
+        right: None,
+        status: Status::NotRequested,
+    })
 }
 
 /// Re-request `items` in the current session context (Burp's "request
@@ -602,6 +661,7 @@ pub fn summary(rows: &[Row]) -> String {
     for (n, what) in [
         (count(|s| *s == Status::NoResponse), "without a response"),
         (count(|s| *s == Status::NotCompared), "not compared"),
+        (count(|s| *s == Status::NotRequested), "not requested"),
     ] {
         if n > 0 {
             out.push_str(&format!(", {n} {what}"));
@@ -1039,6 +1099,7 @@ mod tests {
             threads: 1,
             retries: 2,
             pause_ms: 1,
+            ..Default::default()
         };
         let (stop, done) = (AtomicBool::new(false), AtomicUsize::new(0));
         let fresh = rerequest(&shared, &items_at(port, 5), how, &stop, &done);
@@ -1046,6 +1107,63 @@ mod tests {
         // Whatever one send costs, the first item has three and the others one.
         let all = asked.load(Ordering::SeqCst);
         assert_eq!(all % 7, 0, "{all} requests");
+    }
+
+    #[test]
+    fn only_the_named_headers_and_fields_are_compared() {
+        let page = |to: &str, id: &str, q: &str| {
+            let head = "HTTP/1.1 302 Found\r\nContent-Type: text/html";
+            let form = format!("<input value='{id}' name=\"id\"><input name=q value=\"{q}\">");
+            format!("{head}\r\nX-Host: {id}\r\nLocation: {to}\r\n\r\n{form}")
+        };
+        let o = ResponseOptions {
+            headers: false,
+            form_values: false,
+            only_fields: vec!["ID".into()],
+            ..Default::default()
+        };
+        let same = |a: String, b: String| {
+            let (a, b) = (e("GET", "/a", "", &a), e("GET", "/a", "", &b));
+            compare(&[a], &[b], &MatchOptions::default(), &o)[0].status == Status::Unmodified
+        };
+        assert!(same(page("/home", "1", "x"), page("/home", "1", "y")));
+        assert!(!same(page("/home", "1", "x"), page("/login", "1", "x")));
+        assert!(!same(page("/home", "1", "x"), page("/home", "2", "x")));
+        let other_host = page("/home", "1", "x").replace("X-Host: 1", "X-Host: 2");
+        assert!(same(page("/home", "1", "x"), other_host));
+    }
+
+    #[test]
+    fn fields_that_a_framework_adds_do_not_part_two_requests() {
+        let m = MatchOptions::default();
+        let plain = e("POST", "/a.aspx", "user=1", OK);
+        let posted_back = e(
+            "POST",
+            "/a.aspx",
+            "__VIEWSTATE=x&__EVENTTARGET=b&user=2",
+            OK,
+        );
+        assert_eq!(match_key(&plain, &m), match_key(&posted_back, &m));
+    }
+
+    #[test]
+    fn what_may_change_something_is_listed_and_not_requested() {
+        let items = vec![
+            e("GET", "/a", "", OK),
+            e("post", "/b", "x=1", OK),
+            e("DELETE", "/c", "", OK),
+            e("HEAD", "/d", "", OK),
+        ];
+        let (reads, changing) = split_changing(items);
+        let paths = |v: &[HistEntry]| v.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&reads), ["/a", "/d"]);
+        assert_eq!(paths(&changing), ["/b", "/c"]);
+        let rows: Vec<Row> = not_requested(changing, &MatchOptions::default()).collect();
+        assert_eq!(visible_rows(&rows, true).len(), 2);
+        assert_eq!(
+            summary(&rows),
+            "0 deleted, 0 added, 0 modified, 0 unmodified, 2 not requested"
+        );
     }
 
     #[test]

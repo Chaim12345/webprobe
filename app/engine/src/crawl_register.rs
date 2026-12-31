@@ -416,7 +416,12 @@ fn submit(mut site: Site<'_>, start_url: &str, page: &str, mut form: PageForm) -
         username: identity,
         password: account.password,
     };
-    let login = crawl_login::sign_in(shared, start_url, &creds);
+    let login = crawl_login::sign_in(
+        shared,
+        start_url,
+        &creds,
+        &crate::scan_config::crawl_agent(shared),
+    );
     if !signed_up && !login.accepted {
         shared.event(
             Level::Warn,

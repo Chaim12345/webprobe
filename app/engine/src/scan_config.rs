@@ -69,6 +69,15 @@ pub struct ProjectScanner {
     /// Sign up for an account when there is no session; on unless turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_self_register: Option<bool>,
+    /// The User-Agent of the crawl's requests; its own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_user_agent: Option<String>,
+    /// Let the crawled pages load what they need from other hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_other_hosts: Option<bool>,
+    /// Submit the forms the crawl finds; on unless turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_submit_forms: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_sitemap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -578,6 +587,9 @@ impl Default for ProjectScanner {
             crawl_robots: None,
             crawl_api_definitions: None,
             crawl_self_register: None,
+            crawl_submit_forms: None,
+            crawl_other_hosts: None,
+            crawl_user_agent: None,
             crawl_sitemap: None,
             crawl_engine: None,
             crawl_max_minutes: None,
@@ -676,6 +688,15 @@ pub fn begin_run(shared: &crate::net::Shared) {
 pub fn end_run(shared: &crate::net::Shared) {
     let slot: RunningSettings = shared.tool_state.get_or_insert();
     slot.lock().remove(&shared.scan.current_task());
+}
+
+/// The User-Agent the running scan's crawl is to send, fit for a header line;
+/// empty for the crawl's own.
+pub(crate) fn crawl_agent(shared: &crate::net::Shared) -> String {
+    let config = run_config(shared);
+    let agent = config.lock().crawl.user_agent.clone();
+    let agent: String = agent.chars().filter(|c| !c.is_control()).collect();
+    agent.trim().to_string()
 }
 
 /// The scan configuration a scan reads: the running task's own copy, else
@@ -915,6 +936,18 @@ pub struct CrawlLimits {
     /// session cookies given, make an account where the site has a sign-up
     /// form and crawl signed in with it.
     pub self_register: bool,
+    /// customization.submit_forms: submit the forms of the pages, filled in
+    /// and as they are. Off, the crawl only follows links and clicks.
+    pub submit_forms: bool,
+    /// customization.allow_out_of_scope_resources: the browser fetches the
+    /// scripts, styles and data a page asks for from hosts that are not in
+    /// scope. Burp's default is on. Here it is off, so that a scan reaches
+    /// no host it was not given; the log names those that were refused.
+    pub other_hosts: bool,
+    /// customization.customize_user_agent / user_agent: the User-Agent of the
+    /// crawl's requests, and so of the audit's that are made from them.
+    /// Empty for the crawl's own.
+    pub user_agent: String,
     /// crawl_limits.maximum_crawl_time in minutes (0: no limit).
     pub max_minutes: u64,
     /// crawl_limits.maximum_request_count (0: no limit).
@@ -980,6 +1013,9 @@ impl Default for CrawlLimits {
             sitemap: true,
             api_definitions: true,
             self_register: true,
+            submit_forms: true,
+            other_hosts: false,
+            user_agent: String::new(),
             max_minutes: 150,
             max_requests: 0,
             engine: String::new(),
@@ -1215,6 +1251,9 @@ impl ScanConfig {
                 sitemap: s.crawl_sitemap.unwrap_or(d.sitemap),
                 api_definitions: s.crawl_api_definitions.unwrap_or(d.api_definitions),
                 self_register: s.crawl_self_register.unwrap_or(d.self_register),
+                submit_forms: s.crawl_submit_forms.unwrap_or(d.submit_forms),
+                other_hosts: s.crawl_other_hosts.unwrap_or(d.other_hosts),
+                user_agent: s.crawl_user_agent.clone().unwrap_or_default(),
                 max_minutes: s.crawl_max_minutes.unwrap_or(d.max_minutes),
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
                 engine: s.crawl_engine.clone().unwrap_or_default(),
@@ -1281,6 +1320,9 @@ impl ScanConfig {
         s.crawl_sitemap = Some(self.crawl.sitemap);
         s.crawl_api_definitions = Some(self.crawl.api_definitions).filter(|on| !on);
         s.crawl_self_register = Some(self.crawl.self_register).filter(|on| !on);
+        s.crawl_submit_forms = Some(self.crawl.submit_forms).filter(|on| !on);
+        s.crawl_other_hosts = Some(self.crawl.other_hosts).filter(|on| *on);
+        s.crawl_user_agent = Some(self.crawl.user_agent.clone()).filter(|a| !a.is_empty());
         s.crawl_engine = Some(self.crawl.engine.clone()).filter(|e| !e.is_empty());
         s.crawl_max_minutes = Some(self.crawl.max_minutes);
         s.crawl_max_requests = Some(self.crawl.max_requests);
@@ -1385,6 +1427,10 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "request_robots_txt": c.crawl.robots,
                 "request_sitemap": c.crawl.sitemap,
                 "parse_api_definitions": c.crawl.api_definitions,
+                "submit_forms": c.crawl.submit_forms,
+                "allow_out_of_scope_resources": c.crawl.other_hosts,
+                "customize_user_agent": !c.crawl.user_agent.is_empty(),
+                "user_agent": c.crawl.user_agent,
             },
             "login_functions": {
                 "attempt_to_self_register_a_user": c.crawl.self_register,
@@ -1726,6 +1772,9 @@ mod tests {
             sitemap: true,
             api_definitions: false,
             self_register: false,
+            submit_forms: false,
+            other_hosts: true,
+            user_agent: "Acme test".into(),
             max_minutes: 10,
             max_requests: 500,
             engine: "Lightpanda".into(),

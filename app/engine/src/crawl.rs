@@ -97,12 +97,34 @@ fn fetch(
         "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
     );
     // #1154: the Application login's session, when the scan logged in.
-    let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), host, https);
+    let raw = with_user_agent(shared, raw.into_bytes());
+    let raw = crate::crawl_login::with_session(shared, raw, host, https);
     // The crawl's own requests are listed in HTTP history as the Crawler's.
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
     let e = fetch_raw(shared, &ctx, https, host, port, "GET", path, raw, id);
     keep_cookies(shared, &e);
     e
+}
+
+/// `raw` with the User-Agent the scan configuration sets, if it sets one.
+pub(crate) fn with_user_agent(shared: &Shared, raw: Vec<u8>) -> Vec<u8> {
+    let agent = crate::scan_config::crawl_agent(shared);
+    if agent.is_empty() {
+        return raw;
+    }
+    util::replace_or_add_header(&raw, "User-Agent", &agent)
+}
+
+/// What the scan configuration lets the pages of the crawl of `start_url` do.
+pub(crate) fn page_rules(shared: &Arc<Shared>, start_url: &str) -> crate::crawl_confine::PageRules {
+    let scope = CrawlScope::of(shared, start_url);
+    let config = crate::scan_config::run_config(shared);
+    let other_hosts = config.lock().crawl.other_hosts;
+    crate::crawl_confine::PageRules {
+        agent: crate::scan_config::crawl_agent(shared),
+        other_hosts,
+        refuses: Some(Box::new(move |url| scope.refuses(url))),
+    }
 }
 
 /// #1154: a logged-in crawl keeps the cookies the site sets.
@@ -190,8 +212,12 @@ fn fetch_as(
     // An absolute-form target ("GET http://host/path") keeps only its path.
     let (method, path) = (method.to_string(), util::target_path(target).into_owned());
     let raw = match session {
-        SessionUse::Within => crate::crawl_login::with_session(shared, raw, &host, https),
-        SessionUse::AsWritten | SessionUse::Apart => raw,
+        SessionUse::Within => {
+            let raw = with_user_agent(shared, raw);
+            crate::crawl_login::with_session(shared, raw, &host, https)
+        }
+        SessionUse::Apart => with_user_agent(shared, raw),
+        SessionUse::AsWritten => raw,
     };
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
     let e = fetch_raw(shared, ctx, https, &host, port, &method, &path, raw, id);
@@ -2097,6 +2123,8 @@ pub const DOM_MAX_REQUEST_HEADERS: usize = 128;
 /// Response body bytes one DOM probe delivers to Chromium. Larger bodies
 /// are truncated: the page still runs, the CDP exchange stays bounded.
 pub const DOM_MAX_FULFILL_BODY: usize = 4 * 1024 * 1024;
+/// Bytes of other hosts' scripts one scan keeps for its DOM probes.
+const DOM_MAX_KEPT_SCRIPTS: usize = 32 * 1024 * 1024;
 /// Total response header bytes one DOM probe delivers to Chromium.
 pub const DOM_MAX_FULFILL_HEADERS: usize = 32 * 1024;
 
@@ -2162,9 +2190,64 @@ struct DomRoute {
     sent: usize,
     document_url: String,
     document_response: Option<Vec<u8>>,
+    /// What the page may load from other hosts.
+    pages: crate::crawl_confine::PageRules,
 }
 
 impl DomRoute {
+    /// The answer to a request for a script of another host, if the page may
+    /// have it. It is asked for once in a scan, without the session, and by no
+    /// tool, so no session handling rule adds to it.
+    fn script_of_another_host(&mut self, event: &serde_json::Value) -> Option<Vec<u8>> {
+        let url = event["request"]["url"].as_str()?;
+        let url = url.split('#').next().unwrap_or(url);
+        if event["resourceType"] != "Script"
+            || event["request"]["method"] != "GET"
+            || !self.pages.may_load(&self.shared, "GET", url)
+        {
+            return None;
+        }
+        let state = self.shared.scan_dedup();
+        if let Some(kept) = state.other_host_scripts.lock().get(url) {
+            return kept.clone();
+        }
+        let (scheme, rest) = url.split_once("://")?;
+        let https = scheme == "https";
+        if !https && scheme != "http" {
+            return None;
+        }
+        let (authority, path) = match rest.find(['/', '?']) {
+            Some(at) if rest[at..].starts_with('/') => (&rest[..at], rest[at..].to_string()),
+            Some(at) => (&rest[..at], format!("/{}", &rest[at..])),
+            None => (rest, "/".to_string()),
+        };
+        let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
+        let template = util::parse_http(self.template.as_bytes()).headers;
+        let agent = util::get_header(&template, "User-Agent");
+        let raw = format!(
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: {}\r\nAccept: */*\r\nOrigin: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            agent.as_deref().unwrap_or("Mozilla/5.0"),
+            self.origin,
+        );
+        let ctx = net::SendContext::capture().for_browser(std::time::Duration::from_secs(30));
+        self.sent += 1;
+        let up = crate::scan_send::exchange_one_with(
+            &self.shared,
+            &ctx,
+            https,
+            &host,
+            port,
+            raw.as_bytes(),
+        );
+        self.shared.scan.bump_progress();
+        let mut kept = state.other_host_scripts.lock();
+        let bytes: usize = kept.values().flatten().map(Vec::len).sum();
+        if bytes < DOM_MAX_KEPT_SCRIPTS {
+            kept.insert(url.to_string(), up.resp.clone());
+        }
+        up.resp
+    }
+
     fn reply(&mut self, event: &serde_json::Value) -> (&'static str, serde_json::Value) {
         let id = &event["requestId"];
         let blocked = || {
@@ -2178,9 +2261,14 @@ impl DomRoute {
         let method = req["method"].as_str().unwrap_or("");
         if self.shared.scan.run().stop.load(Ordering::SeqCst)
             || self.sent >= DOM_MAX_REQUESTS_PER_PROBE
-            || !same_origin(url, &self.origin)
-            || !matches!(method, "GET" | "HEAD")
         {
+            return blocked();
+        }
+        if !same_origin(url, &self.origin) {
+            let script = self.script_of_another_host(event);
+            return script.map_or_else(blocked, |answer| self.fulfil(event, &answer));
+        }
+        if !matches!(method, "GET" | "HEAD") {
             return blocked();
         }
         let Some(path) = crate::scan_send::same_origin_path(
@@ -2279,11 +2367,19 @@ impl DomRoute {
             raw.as_bytes(),
         );
         self.shared.scan.bump_progress();
-        let Some(response) = response else {
-            return blocked();
-        };
-        let response_complete = dom_complete_navigation_response(&response);
-        let response = webprobe_codec::codec::normalize_response(&response);
+        response.map_or_else(blocked, |answer| self.fulfil(event, &answer))
+    }
+
+    /// Give the browser `response` as the answer to the request of `event`.
+    fn fulfil(
+        &mut self,
+        event: &serde_json::Value,
+        response: &[u8],
+    ) -> (&'static str, serde_json::Value) {
+        let id = &event["requestId"];
+        let url = event["request"]["url"].as_str().unwrap_or("");
+        let response_complete = dom_complete_navigation_response(response);
+        let response = webprobe_codec::codec::normalize_response(response);
         let parsed = util::parse_http(&response);
         let status = parsed
             .first
@@ -3002,6 +3098,15 @@ const BARREN_CLICKS: usize = 4;
 /// JavaScript: what the page shows, to tell whether a click changed the view.
 const VIEW_JS: &str = "JSON.stringify(document.body ? document.body.innerText.slice(0, 4000) : '')";
 
+/// JavaScript put before a click when forms are not to be submitted: what the
+/// click sets off submits none either. A form the page submits by itself, as
+/// a sign-on page does, is left alone.
+const NO_SUBMITS_JS: &str = r#"(() => {
+  addEventListener('submit', e => { e.preventDefault(); e.stopImmediatePropagation(); }, true);
+  HTMLFormElement.prototype.submit = HTMLFormElement.prototype.requestSubmit = function () {};
+})();
+"#;
+
 /// JavaScript run before each page's own scripts with the extended crawl
 /// on: `setTimeout` waits at most 50 ms and `setInterval` repeats at most
 /// every 200 ms, as crawlergo's timer hooks do, so delayed requests are
@@ -3395,15 +3500,32 @@ fn obscura_ignores_cert_errors(bin: &str) -> bool {
     v
 }
 
+/// Say which hosts the pages asked for and were refused: without its scripts
+/// a page may show nothing to crawl.
+fn report_other_hosts(shared: &Shared, hosts: &[String]) {
+    const NAMED: usize = 8;
+    if hosts.is_empty() {
+        return;
+    }
+    let more = match hosts.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let hosts = hosts[..hosts.len().min(NAMED)].join(", ");
+    shared.log_seldom(&format!(
+        "Crawl: the pages asked for files of other hosts, which were not fetched: {hosts}{more}. If pages do not work without them, add the hosts to the target scope or turn on \"Load what pages need from other hosts\" in the scan configuration."
+    ));
+}
+
 /// What one [`browser_crawl`] observed, or why it could not run.
 pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
 
 /// Visit `start_url` and the same-origin links each page exposes (depth 4,
 /// 1500 locations) in a headless browser and return every same-origin
-/// request the pages made. The browser reaches only the target host, through
-/// a proxy of ours that sends as the project's network settings say
-/// (crawl_confine.rs), and its background services are off, so nothing leaves
-/// for other hosts.
+/// request the pages made. The browser reaches only the target host, and the
+/// hosts the scope or the configuration lets its pages load files from,
+/// through a proxy of ours that sends as the project's network settings say
+/// (crawl_confine.rs). Its background services are off.
 pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     let engine = crate::scan_config::run_config(shared)
         .lock()
@@ -3734,6 +3856,21 @@ impl Crawl<'_> {
     }
 }
 
+/// Turn on what a page of the scan's browser reports, and tell its scripts the
+/// User-Agent the scan configuration sets. The proxy sets the header itself.
+fn enable_page(shared: &Shared, cdp: &mut Cdp) -> Result<(), CdpError> {
+    cdp.call("Page.enable", serde_json::json!({}))?;
+    cdp.call("Network.enable", serde_json::json!({}))?;
+    let agent = crate::scan_config::crawl_agent(shared);
+    if !agent.is_empty() {
+        let _ = cdp.call(
+            "Emulation.setUserAgentOverride",
+            serde_json::json!({"userAgent": agent}),
+        );
+    }
+    Ok(())
+}
+
 fn crawl_in<P: CrawlPage>(
     crawl: &Crawl<'_>,
     open: impl FnOnce(u16) -> Result<P, StartError>,
@@ -3749,18 +3886,22 @@ fn crawl_in<P: CrawlPage>(
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura, any_certificate)
         .map_err(|e| e.to_string())?;
-    let confine = Arc::new(confine);
+    let confine = Arc::new(confine.with_rules(page_rules(shared, start_url)));
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
     let origin = format!("{scheme}://{authority}");
     let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    let no_submits = if limits.submit_forms {
+        ""
+    } else {
+        NO_SUBMITS_JS
+    };
     let run = |cdp: &mut Cdp| {
         cdp.ends_with = Some(shared.clone());
         cdp.redirects = obscura.then(|| redirects::Redirects::new(confine.clone()));
         cdp.looks_for_still_pages = true;
-        cdp.call("Page.enable", serde_json::json!({}))?;
-        cdp.call("Network.enable", serde_json::json!({}))?;
+        enable_page(shared, cdp)?;
         crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });
         let _live = crate::crawl_live::Running(shared);
         // Extended crawl: page timers are fast-forwarded (crawlergo), so a
@@ -4041,7 +4182,7 @@ fn crawl_in<P: CrawlPage>(
             // captured. A page that listens for nothing is not waited for.
             if limits.extended_links {
                 let (opened, fired): (Vec<String>, usize) =
-                    eval_json(cdp, EVENTS_JS).unwrap_or_default();
+                    eval_json(cdp, &format!("{no_submits}{EVENTS_JS}")).unwrap_or_default();
                 let mut revealed = Vec::new();
                 if fired > 0 {
                     cdp.settle(1000, false);
@@ -4055,7 +4196,7 @@ fn crawl_in<P: CrawlPage>(
             // Forms: submitted like Burp's crawler (filled and as-is), once per
             // action + method + field set.
             for f in specs {
-                if stopped() {
+                if stopped() || !limits.submit_forms {
                     break;
                 }
                 let key = format!(
@@ -4191,7 +4332,7 @@ fn crawl_in<P: CrawlPage>(
                     before = eval_json(cdp, VIEW_JS).unwrap_or_default();
                     let _ = cdp.call(
                         "Runtime.evaluate",
-                        serde_json::json!({"expression": format!("window.__wpClick[{at}].click()")}),
+                        serde_json::json!({"expression": format!("{no_submits}window.__wpClick[{at}].click()")}),
                     );
                     // A step on the way was waited for in full before.
                     let wait = if step + 1 < path.len() { 600 } else { 1500 };
@@ -4324,6 +4465,7 @@ fn crawl_in<P: CrawlPage>(
             }
         };
         confine.stop();
+        report_other_hosts(shared, &confine.turned_away());
         // Stopped before the first page: a crawl that found nothing, not a
         // browser that failed, for which another would be started.
         if result.is_err() && stopped() {
@@ -5701,9 +5843,9 @@ fn dom_probe_with_binary(
         sent: 0,
         document_url: url.split('#').next().unwrap_or(url).into(),
         document_response: None,
+        pages: page_rules(shared, url),
     });
-    cdp.call("Page.enable", serde_json::json!({}))?;
-    cdp.call("Network.enable", serde_json::json!({}))?;
+    enable_page(shared, &mut cdp)?;
     cdp.call(
         "Network.setBypassServiceWorker",
         serde_json::json!({"bypass":true}),
@@ -5856,6 +5998,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: String::new(),
             document_response: None,
+            pages: Default::default(),
         };
         let calls = std::sync::atomic::AtomicUsize::new(0);
         submit_dom_stored_variant(&mut route, "", || {
@@ -6032,6 +6175,68 @@ mod dom_route_tests {
     }
 
     #[test]
+    fn a_page_gets_scripts_of_other_hosts_when_allowed_once_and_without_the_session() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = [0; 4096];
+            let n = stream.read(&mut raw).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 3\r\nConnection: close\r\n\r\n1+1")
+                .unwrap();
+            String::from_utf8_lossy(&raw[..n]).into_owned()
+        });
+        let shared = Shared::new();
+        let route = |other_hosts| DomRoute {
+            shared: shared.clone(),
+            origin: "http://target.test".into(),
+            host: "target.test".into(),
+            port: 80,
+            https: false,
+            template: "GET / HTTP/1.1\r\nCookie: sid=1\r\nUser-Agent: Acme\r\n\r\n".into(),
+            sent: 0,
+            document_url: String::new(),
+            document_response: None,
+            pages: crate::crawl_confine::PageRules {
+                other_hosts,
+                ..Default::default()
+            },
+        };
+        let asks = |kind: &str, method: &str| {
+            serde_json::json!({"requestId": "r", "resourceType": kind, "request": {
+                "url": format!("http://127.0.0.1:{port}/lib.js?v=2"), "method": method, "headers": {}
+            }})
+        };
+        assert_eq!(
+            route(false).reply(&asks("Script", "GET")).0,
+            "Fetch.failRequest"
+        );
+        for (kind, method) in [("XHR", "GET"), ("Document", "GET"), ("Script", "POST")] {
+            assert_eq!(
+                route(true).reply(&asks(kind, method)).0,
+                "Fetch.failRequest"
+            );
+        }
+        // The server answers one request; the second probe gets the kept one.
+        for sent in [1, 0] {
+            let mut route = route(true);
+            let (method, params) = route.reply(&asks("Script", "GET"));
+            assert_eq!(method, "Fetch.fulfillRequest");
+            assert_eq!(params["body"], "MSsx");
+            assert_eq!(route.sent, sent);
+        }
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("GET /lib.js?v=2 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(request.contains("User-Agent: Acme\r\n"), "{request}");
+        assert!(!request.contains("Cookie"), "{request}");
+    }
+
+    #[test]
     fn dom_retained_head_drops_unfulfilled_oversized_upstream_headers() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -6054,6 +6259,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: url.clone(),
             document_response: None,
+            pages: Default::default(),
         };
         let (method, params) = route.reply(&serde_json::json!({"requestId":"head",
             "resourceType":"Document","request":{"url":url,"method":"GET","headers":{}}}));
@@ -6896,6 +7102,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: String::new(),
             document_response: None,
+            pages: Default::default(),
         };
         for (method, url) in [
             ("POST", "http://127.0.0.1:1/"),

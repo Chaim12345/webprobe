@@ -106,6 +106,13 @@ const TYPED: &[(&str, Kind)] = &[
     ("crawler.customization.parse_api_definitions", Kind::Bool),
     ("crawler.customization.request_robots_txt", Kind::Bool),
     ("crawler.customization.request_sitemap", Kind::Bool),
+    ("crawler.customization.submit_forms", Kind::Bool),
+    (
+        "crawler.customization.allow_out_of_scope_resources",
+        Kind::Bool,
+    ),
+    ("crawler.customization.customize_user_agent", Kind::Bool),
+    ("crawler.customization.user_agent", Kind::Str),
     (
         "crawler.login_functions.attempt_to_self_register_a_user",
         Kind::Bool,
@@ -614,6 +621,10 @@ pub const APPLIED: &[&str] = &[
     "crawler.customization.parse_api_definitions",
     "crawler.customization.request_robots_txt",
     "crawler.customization.request_sitemap",
+    "crawler.customization.submit_forms",
+    "crawler.customization.allow_out_of_scope_resources",
+    "crawler.customization.customize_user_agent",
+    "crawler.customization.user_agent",
     "crawler.login_functions.attempt_to_self_register_a_user",
     "scanner.audit_optimization.scan_speed",
     "scanner.audit_optimization.scan_accuracy",
@@ -732,6 +743,19 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(v) = flag("crawler.customization.request_sitemap") {
         c.crawl.sitemap = v;
+    }
+    if let Some(on) = flag("crawler.customization.customize_user_agent") {
+        c.crawl.user_agent = get_path(tree, "crawler.customization.user_agent")
+            .and_then(Value::as_str)
+            .filter(|_| on)
+            .unwrap_or_default()
+            .to_string();
+    }
+    if let Some(v) = flag("crawler.customization.allow_out_of_scope_resources") {
+        c.crawl.other_hosts = v;
+    }
+    if let Some(v) = flag("crawler.customization.submit_forms") {
+        c.crawl.submit_forms = v;
     }
     if let Some(v) = flag("crawler.login_functions.attempt_to_self_register_a_user") {
         c.crawl.self_register = v;
@@ -861,7 +885,7 @@ const FIXED: &[(&str, bool, &str)] = &[
     (
         "crawler.crawl_optimization.crawl_using_provided_logins_only",
         true,
-        "crawls with the provided logins only; it never registers an account",
+        "crawls with the provided logins only; it signs up for an account only when none is given",
     ),
     (
         "scanner.issues_reported.store_issues_within_queue_items",
@@ -1372,7 +1396,52 @@ mod tests {
         );
         let notes = not_applied(&[&other]);
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("never registers an account"), "{notes:?}");
+        assert!(notes[0].contains("only when none is given"), "{notes:?}");
+    }
+
+    #[test]
+    fn forms_and_other_hosts_are_applied_written_back_and_saved() {
+        let text = r#"{"crawler":{"customization":{"submit_forms":false,"allow_out_of_scope_resources":true}}}"#;
+        let c = cfg("careful", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let normal = crate::scan_config::ScanConfig::default();
+        assert!(normal.crawl.submit_forms);
+        let got = tree_to_config(&tree, &normal).config;
+        assert!(!got.crawl.submit_forms);
+        assert_eq!(
+            crate::scan_config::config_to_tree(&got, 0, 1)
+                .pointer("/crawler/customization/submit_forms"),
+            Some(&serde_json::json!(false))
+        );
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        got.save_into(&mut saved);
+        assert_eq!(saved.crawl_submit_forms, Some(false));
+        assert!(!normal.crawl.other_hosts);
+        assert_eq!(saved.crawl_other_hosts, Some(true));
+    }
+
+    #[test]
+    fn a_user_agent_is_applied_when_it_is_switched_on() {
+        let read = |on: bool| {
+            let tree = serde_json::json!({"crawler": {"customization": {
+                "customize_user_agent": on, "user_agent": "Acme test"
+            }}});
+            let c = cfg("agent", &tree.to_string());
+            assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+            tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config
+        };
+        assert_eq!(read(false).crawl.user_agent, "");
+        let got = read(true);
+        assert_eq!(got.crawl.user_agent, "Acme test");
+        let back = crate::scan_config::config_to_tree(&got, 0, 1);
+        assert_eq!(
+            tree_to_config(&back, &got).config.crawl.user_agent,
+            "Acme test"
+        );
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        got.save_into(&mut saved);
+        assert_eq!(saved.crawl_user_agent.as_deref(), Some("Acme test"));
     }
 
     #[test]

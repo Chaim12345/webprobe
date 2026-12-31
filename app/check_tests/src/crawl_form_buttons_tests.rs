@@ -152,3 +152,121 @@ fn a_page_that_uploads_by_script_is_given_a_file_against_live_browser() {
         "{sent:?}"
     );
 }
+
+/// What a crawl with `engine` or `strategy` that submits no forms asks for: the
+/// page has a form, a button whose script submits it, and a link.
+fn asked_without_forms(engine: &str, strategy: &str) -> Vec<String> {
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    let port = lab_serve(l, move |method, path, _| {
+        seen.lock().unwrap().push(format!("{method} {path}"));
+        let text = if path == "/" {
+            "<form action=/order method=post><input name=what><button>Order</button></form>\
+             <button type=button onclick='document.forms[0].submit()'>Order now</button>\
+             <button type=button onclick='document.forms[0].requestSubmit()'>Order too</button>\
+             <button type=button onclick='fetch(\"/clicked\")'>More</button><a href=/next>next</a>"
+        } else {
+            "<h1>done</h1>"
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    cfg.crawl.engine = engine.into();
+    cfg.crawl.strategy = strategy.into();
+    cfg.crawl.api_definitions = false;
+    cfg.crawl.submit_forms = false;
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    let asked = asked.lock().unwrap();
+    asked.clone()
+}
+
+#[test]
+fn no_form_is_submitted_when_that_is_off() {
+    let asked = asked_without_forms("", "fastest");
+    assert!(asked.iter().any(|a| a == "GET /next"), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.contains("POST")), "{asked:?}");
+}
+
+#[test]
+fn no_click_submits_a_form_when_that_is_off_against_live_browser() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let asked = asked_without_forms("Chromium", "normal");
+    assert!(asked.iter().any(|a| a == "GET /next"), "{asked:?}");
+    assert!(asked.iter().any(|a| a == "GET /clicked"), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.contains("POST")), "{asked:?}");
+}
+
+/// The User-Agent of each request a crawl made with one set, and what a script
+/// on the page sees.
+fn agents_with(engine: &str, strategy: &str) -> Vec<String> {
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let agents: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = agents.clone();
+    let port = lab_serve(l, move |_, path, raw| {
+        let agent = raw.lines().find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("user-agent")
+                .then(|| value.trim())
+        });
+        let mut seen = seen.lock().unwrap();
+        seen.push(agent.unwrap_or("none").to_string());
+        if let Some(name) = path.strip_prefix("/seen/") {
+            seen.push(format!("script: {name}"));
+        }
+        let text = if path == "/" {
+            "<form action=/order method=post><input name=what><button>Order</button></form>\
+             <a href=/next>next</a><script>fetch('/seen/' + navigator.userAgent)</script>"
+        } else {
+            "<h1>done</h1>"
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    cfg.crawl.engine = engine.into();
+    cfg.crawl.strategy = strategy.into();
+    // The line break must not make a header of its own.
+    cfg.crawl.user_agent = "Acme\r\n-test".into();
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    let agents = agents.lock().unwrap();
+    agents.clone()
+}
+
+#[test]
+fn a_set_user_agent_is_sent_with_every_request() {
+    let agents = agents_with("", "fastest");
+    assert!(agents.len() > 2, "{agents:?}");
+    assert!(agents.iter().all(|a| a == "Acme-test"), "{agents:?}");
+}
+
+#[test]
+fn a_set_user_agent_is_the_browsers_too_against_live_browser() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let agents = agents_with("Chromium", "normal");
+    assert!(
+        agents.iter().any(|a| a == "script: Acme-test"),
+        "{agents:?}"
+    );
+    assert!(
+        agents.iter().all(|a| a.ends_with("Acme-test")),
+        "{agents:?}"
+    );
+}

@@ -68,6 +68,8 @@ pub struct DiscoveryConfig {
     /// "Test these variant extensions on discovered files:" (inferred default).
     pub variant_extensions: Vec<String>,
     pub test_variants: bool,
+    /// "Test numbers next to the number in a discovered file's name".
+    pub test_numbers: bool,
     pub case: CaseMode,
     /// "Number of discovery threads:". Default 50, feroxbuster's; at most
     /// [`MAX_THREADS`].
@@ -124,6 +126,7 @@ impl Default for DiscoveryConfig {
                 .map(|s| s.to_string())
                 .collect(),
             test_variants: true,
+            test_numbers: true,
             case: CaseMode::AutoDetect,
             threads: 50,
             max_requests: 0,
@@ -502,6 +505,61 @@ pub fn variants(path: &str, cfg: &DiscoveryConfig) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Most neighbours of one series (the same folder, text before the number and
+/// text after it) tried in one run.
+pub const MAX_NUMBER_NEIGHBOURS: usize = 200;
+
+/// How far above and below a found number its neighbours are tried.
+const NUMBER_REACH: u64 = 10;
+
+/// A discovered file whose name holds a number: the numbers next to it, and
+/// the series they belong to.
+pub struct Numbered {
+    /// The folder, with its slash.
+    pub folder: String,
+    pub before: String,
+    pub after: String,
+    pub names: Vec<String>,
+}
+
+/// The neighbours of a discovered file whose name holds a number: the numbers
+/// from 10 below to 10 above it, in the same place, with the run's leading
+/// zeros kept (`img007` -> `img006`, `img017`). None for a name without a
+/// number, or with a run of more than 9 digits (a time stamp or an id). The
+/// number is the last run of digits in the name without its extension, never
+/// one in the folder or in the extension (`song.mp3`, `v2/readme.txt`).
+pub fn numbered_variants(path: &str) -> Option<Numbered> {
+    let cut = path.rfind('/').map_or(0, |i| i + 1);
+    let (folder, name) = path.split_at(cut);
+    let stem = match name.rfind('.') {
+        Some(dot) if dot > 0 => &name[..dot],
+        _ => name,
+    };
+    let run_end = stem.as_bytes().iter().rposition(u8::is_ascii_digit)? + 1;
+    let run_start = (stem.as_bytes()[..run_end])
+        .iter()
+        .rposition(|b| !b.is_ascii_digit())
+        .map_or(0, |i| i + 1);
+    let run = &stem[run_start..run_end];
+    if run.len() > 9 {
+        return None;
+    }
+    let n: u64 = run.parse().ok()?;
+    // A number written without leading zeros gets its neighbours without them.
+    let width = if run.starts_with('0') { run.len() } else { 0 };
+    let (before, after) = (&name[..run_start], &name[run_end..]);
+    let names = (n.saturating_sub(NUMBER_REACH)..=n + NUMBER_REACH)
+        .filter(|v| *v != n)
+        .map(|v| format!("{folder}{before}{v:0width$}{after}"))
+        .collect();
+    Some(Numbered {
+        folder: folder.to_string(),
+        before: before.to_string(),
+        after: after.to_string(),
+        names,
+    })
 }
 
 pub(crate) fn random_name() -> String {
@@ -1022,6 +1080,48 @@ impl Run {
         true
     }
 
+    /// The numbers next to each discovered file's number, and then next to
+    /// those, so a series is followed as far as it goes. `asked` and `series`
+    /// belong to the run, so no name is asked for twice and a series keeps to
+    /// [`MAX_NUMBER_NEIGHBOURS`] names across waves.
+    fn follow_numbers(
+        &self,
+        found_files: &[String],
+        asked: &mut BTreeSet<String>,
+        series: &mut HashMap<(String, String, String), usize>,
+    ) {
+        // A result is not asked for again.
+        asked.extend(self.prog.found.lock().iter().map(|f| f.path.clone()));
+        let mut queue: Vec<String> = found_files.to_vec();
+        while !queue.is_empty() && !self.prog.stop.load(Ordering::SeqCst) {
+            let mut todo: Vec<(String, bool)> = Vec::new();
+            for file in std::mem::take(&mut queue) {
+                let Some(n) = numbered_variants(&file) else {
+                    continue;
+                };
+                let tried = series.entry((n.folder, n.before, n.after)).or_default();
+                for path in n.names {
+                    if *tried >= MAX_NUMBER_NEIGHBOURS {
+                        break;
+                    }
+                    if asked.insert(path.clone()) {
+                        *tried += 1;
+                        todo.push((path, false));
+                    }
+                }
+            }
+            if todo.is_empty() {
+                break;
+            }
+            queue = self.probe_all(&todo, |path, is_dir, sig, req, resp| {
+                if passes_filters(sig, &self.cfg) && self.record(path, is_dir, sig, req, resp) {
+                    return Some(path.to_string());
+                }
+                None
+            });
+        }
+    }
+
     fn run(&self) {
         let mut start = self.cfg.start_dir.clone();
         if !start.starts_with('/') {
@@ -1036,6 +1136,9 @@ impl Run {
         // Linked entries (path, is_dir) for the next wave, and all so far.
         let mut linked: BTreeSet<(String, bool)> = BTreeSet::new();
         let mut linked_before: BTreeSet<String> = BTreeSet::new();
+        // Every name tried next to a number so far, and how many in each series.
+        let mut numbers_asked: BTreeSet<String> = BTreeSet::new();
+        let mut number_series: HashMap<(String, String, String), usize> = HashMap::new();
         // Case: Insensitive dedupes lower case from the start; AutoDetect
         // decides on the first discovered file.
         let mut case_insensitive = self.cfg.case == CaseMode::Insensitive;
@@ -1160,6 +1263,9 @@ impl Run {
                 }
                 None::<()>
             });
+            if self.cfg.test_numbers {
+                self.follow_numbers(&found_files, &mut numbers_asked, &mut number_series);
+            }
         }
         self.prog.queued_dirs.store(0, Ordering::SeqCst);
         if let Some(why) = self.steady.unanswered() {
@@ -1589,6 +1695,7 @@ mod tests {
             file_words: vec!["admin".into(), "later".into()],
             extensions: Vec::new(),
             test_variants: false,
+            test_numbers: false,
             threads: 1,
             ..Default::default()
         };
@@ -1618,6 +1725,7 @@ mod tests {
             file_words: vec!["admin".into()],
             extensions: Vec::new(),
             test_variants: false,
+            test_numbers: false,
             case: CaseMode::Sensitive,
             slash_probe: false,
             head_first: true,
@@ -1653,6 +1761,62 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.contains("internal error"))
         );
+    }
+
+    /// The numbers next to a found number, in the same place: leading zeros
+    /// kept, nothing below 0, ids and folders left alone. (path, first
+    /// neighbour, last neighbour, how many, the number's own name)
+    #[test]
+    fn numbers_next_to_a_name_keep_their_leading_zeros() {
+        let n = numbered_variants("/a/b/img007.png").unwrap();
+        assert_eq!(
+            (n.folder.as_str(), n.before.as_str(), n.after.as_str()),
+            ("/a/b/", "img", ".png")
+        );
+        let cases: &[(&str, &str, &str, usize, &str)] = &[
+            (
+                "/img007.png",
+                "/img000.png",
+                "/img017.png",
+                17,
+                "/img007.png",
+            ),
+            ("/a1.txt", "/a0.txt", "/a11.txt", 11, "/a1.txt"),
+            (
+                "/chap099.txt",
+                "/chap089.txt",
+                "/chap109.txt",
+                20,
+                "/chap099.txt",
+            ),
+            (
+                "/img07-2024.png",
+                "/img07-2014.png",
+                "/img07-2034.png",
+                20,
+                "/img07-2024.png",
+            ),
+            ("/song.mp3", "", "", 0, ""),
+            ("/v2/readme.txt", "", "", 0, ""),
+            ("/id1234567890.txt", "", "", 0, ""),
+        ];
+        for (path, first, last, count, itself) in cases {
+            let names = numbered_variants(path).map(|n| n.names).unwrap_or_default();
+            assert_eq!(names.len(), *count, "{path}: {names:?}");
+            assert_eq!(
+                names.first().map(String::as_str).unwrap_or(""),
+                *first,
+                "{path}"
+            );
+            assert_eq!(
+                names.last().map(String::as_str).unwrap_or(""),
+                *last,
+                "{path}"
+            );
+            assert!(!names.iter().any(|n| n == itself), "{path}: {names:?}");
+        }
+        let widened = numbered_variants("/chap099.txt").unwrap().names;
+        assert!(widened.contains(&"/chap100.txt".to_string()), "{widened:?}");
     }
 
     fn redirect(to: &str) -> Vec<u8> {

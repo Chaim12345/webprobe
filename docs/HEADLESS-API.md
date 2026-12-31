@@ -252,7 +252,7 @@ to run when an upstream proxy is set for its host.
 | `--no-extract-links` | links followed | Links in results (href, src, action, same-host URLs, robots.txt rules) are tried under the start directory. |
 | `--head` | off | Probe with HEAD, falling back to GET on 405, 501 or no answer; hits are fetched again with GET for evidence. |
 | `--match-status`, `--hide-status`, `--hide-length` | none | ffuf/feroxbuster-style filters; a hidden directory is still walked. |
-| `--files-only`, `--dirs-only`, `--no-variants` | both, variants on | What is tried; variants are `.bak`, `.old`, `~` and so on for each file found. |
+| `--files-only`, `--dirs-only`, `--no-variants`, `--no-numbers` | both, variants and numbers on | What is tried; variants are `.bak`, `.old`, `~` and so on for each file found, and numbers are the 10 above and 10 below the number in a found file's name (`img09.png` gives `img08.png` and `img10.png`). |
 
 On the BurpSy lab (`raft-medium-directories`, 50 threads, depth 4, no
 extensions), `--one-request-per-word` found the same 21 entries as the

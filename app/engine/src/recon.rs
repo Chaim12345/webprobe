@@ -287,6 +287,7 @@ pub fn quick_discover(
         file_words: words(OPEN_ENDPOINTS),
         extensions: Vec::new(),
         test_variants: false,
+        test_numbers: false,
         max_requests,
         ..Default::default()
     };
@@ -300,6 +301,7 @@ pub fn quick_discover(
         file_words: files,
         dir_words: dirs,
         test_variants: false,
+        test_numbers: false,
         max_depth: 2,
         max_requests,
         ..Default::default()
