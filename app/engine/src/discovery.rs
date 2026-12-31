@@ -860,6 +860,18 @@ fn made_up_name(n: usize) -> String {
     letters(if n.is_multiple_of(2) { 12 } else { 7 })
 }
 
+/// A random name that does not go on as `rest` does: `admi` and a random
+/// `nxkw...` would be one more name that begins with `admin`.
+fn unlike(rest: &str) -> String {
+    let next = rest.chars().next().map(|c| c.to_ascii_lowercase());
+    loop {
+        let name = made_up_name(0);
+        if name.chars().next() != next {
+            return name;
+        }
+    }
+}
+
 fn letters(n: usize) -> String {
     use rand::Rng;
     let mut r = rand::thread_rng();
@@ -1199,7 +1211,7 @@ impl Run {
         let (mut from, mut to) = (0, cuts.len() - 1);
         while from < to {
             let middle = usize::midpoint(from, to);
-            let made_up = name.like(cuts[middle], &made_up_name(0));
+            let made_up = name.like(cuts[middle], &unlike(&name.stem[cuts[middle]..]));
             let Some(answer) = self.probe_made_up(&made_up) else {
                 return result;
             };
@@ -2299,6 +2311,17 @@ mod tests {
         ]);
         let want = ["/admin", "/admin/", "/server-status"];
         assert_eq!(found(&words, site), want);
+    }
+
+    /// Where a rule begins is found with random names, one of which could
+    /// happen to go on as the real one does.
+    #[test]
+    fn a_made_up_name_does_not_go_on_as_the_real_one() {
+        for _ in 0..2_000 {
+            assert!(!unlike("nistrator").starts_with('n'));
+            assert!(!unlike("Nistrator").starts_with('n'));
+        }
+        assert_eq!(unlike("").len(), 12);
     }
 
     /// The "not found" page repeats the name and has a part that changes.
