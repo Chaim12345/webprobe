@@ -56,6 +56,11 @@ pub(crate) fn scan_config_editor(
         "Parse API definitions",
     )
     .on_hover_text("Look for an OpenAPI or Swagger definition on each site, and request and audit the operations of one that is found. PUT, PATCH and DELETE operations are sent only with \"Send PUT, PATCH and DELETE requests\" on; otherwise the task's log names them.");
+    ui.checkbox(
+        &mut config.crawl.other_hosts,
+        "Load what pages need from other hosts",
+    )
+    .on_hover_text("Scripts, styles and data that a page asks for from hosts outside the target scope, such as a CDN. Only requests that read are sent, and no page of such a host is opened, crawled or audited. Off, such a page may show nothing to crawl; the event log names the hosts. Hosts in the target scope are always reached.");
     ui.checkbox(&mut config.crawl.submit_forms, "Submit forms")
         .on_hover_text("Submit the forms of each page, filled in and as they are, once with each button that does not delete something. Off, the crawl changes less on the site and finds less: pages behind a form are missed. A given login is still used.");
     ui.horizontal(|ui| {

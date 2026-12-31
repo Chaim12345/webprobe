@@ -9,8 +9,9 @@
 //! jar, session rules and extensions leave them alone. A cleartext WebSocket
 //! is passed on as it is and takes no place in the pool.
 //!
-//! Requests to the target are forwarded and every other host is refused with
-//! 403. Obscura reports no POST bodies over DevTools and does not route
+//! Requests to the target are forwarded. Another host is refused with 403,
+//! unless the target scope names it or the scan configuration lets the pages
+//! load what they need from anywhere ([`Confine::may_fetch`]). Obscura reports no POST bodies over DevTools and does not route
 //! stylesheets through `Fetch` interception
 //! (docs/parity/2026-11-24-obscura-evaluation.md, re-measured on 0.2.9), so
 //! the bodies the proxy forwards fill in the ones DevTools left out. It
@@ -39,6 +40,8 @@ const STREAM_IDLE: Duration = Duration::from_secs(5);
 /// The first byte of a TLS connection.
 const TLS_HANDSHAKE: u8 = 0x16;
 
+/// Most refused hosts one crawl remembers.
+const MAX_TURNED_AWAY: usize = 100;
 /// Most forwarded requests one crawl remembers.
 const MAX_FORWARDED: usize = 20_000;
 /// Most bytes of answers one crawl remembers, and of one that is a picture, a
@@ -155,6 +158,11 @@ pub struct Confine {
     any_port: bool,
     /// The browser accepts a certificate of ours, so its TLS is opened here.
     opens_tls: bool,
+    scope: crate::crawl::CrawlScope,
+    /// The pages may load what they need from any host.
+    other_hosts: bool,
+    /// The hosts that were refused.
+    turned_away: Mutex<std::collections::BTreeSet<String>>,
     stop: AtomicBool,
     /// The target answered, or a tunnel to it was made.
     reached: AtomicBool,
@@ -222,6 +230,9 @@ impl Confine {
             allow,
             any_port,
             opens_tls,
+            scope: crate::crawl::CrawlScope::of(shared, start_url),
+            other_hosts: (crate::scan_config::run_config(shared).lock().crawl).other_hosts,
+            turned_away: Mutex::default(),
             stop: AtomicBool::new(false),
             reached: AtomicBool::new(false),
             failed: Mutex::new(None),
@@ -262,6 +273,55 @@ impl Confine {
     fn admits(&self, authority: &str) -> bool {
         let host = |a| host_and_port(a).map(|x| x.0);
         authority == self.allow || self.any_port && host(authority) == host(&self.allow)
+    }
+
+    /// Whether the browser may open a connection to `authority`. What it asks
+    /// for there is looked at in [`Confine::exchange`].
+    fn reaches(&self, authority: &str) -> bool {
+        if self.admits(authority) {
+            return true;
+        }
+        let Some((host, port)) = host_and_port(authority) else {
+            return false;
+        };
+        let named = || {
+            let scope = self.shared.scope.lock();
+            scope.has_includes() && scope.may_include_host(host, port)
+        };
+        // Inside a tunnel nothing could be looked at.
+        if self.opens_tls && (self.other_hosts || named()) {
+            return true;
+        }
+        let mut turned_away = self.turned_away.lock();
+        if turned_away.len() < MAX_TURNED_AWAY {
+            turned_away.insert(host.to_string());
+        }
+        false
+    }
+
+    /// Whether `req` to a host that is not the target is sent: a file or data
+    /// for a page, not a page itself. A host the target scope does not name
+    /// gets only requests that read.
+    fn may_fetch(&self, https: bool, authority: &str, req: &[u8]) -> bool {
+        let headers = util::parse_http(req).headers;
+        let page = util::get_header(&headers, "Sec-Fetch-Dest").map_or_else(
+            || util::get_header(&headers, "Accept").is_some_and(|a| a.starts_with("text/html")),
+            |dest| dest == "document",
+        );
+        let Forwarded { method, url, .. } = forwarded(https, authority, req);
+        if page || self.scope.refuses(&url) {
+            return false;
+        }
+        let named = {
+            let scope = self.shared.scope.lock();
+            scope.has_includes() && scope.in_scope(&url)
+        };
+        named || self.other_hosts && matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS")
+    }
+
+    /// The hosts the pages asked for and were refused.
+    pub fn turned_away(&self) -> Vec<String> {
+        self.turned_away.lock().iter().cloned().collect()
     }
 
     fn failed(&self, why: impl ToString) {
@@ -311,7 +371,7 @@ impl Confine {
             let target = first.split(' ').nth(1).unwrap_or("");
             if first.starts_with("CONNECT ") {
                 let authority = target.to_ascii_lowercase();
-                if self.admits(&authority) {
+                if self.reaches(&authority) {
                     self.connect(client, pending, &authority);
                 } else {
                     refuse(&mut client);
@@ -319,7 +379,7 @@ impl Confine {
                 return;
             }
             let authority = authority_of(target)
-                .filter(|a| self.admits(a) && target.to_ascii_lowercase().starts_with("http://"));
+                .filter(|a| target.to_ascii_lowercase().starts_with("http://") && self.reaches(a));
             let Some(authority) = authority else {
                 refuse(&mut client);
                 return;
@@ -346,6 +406,10 @@ impl Confine {
             if first == TLS_HANDSHAKE {
                 return self.serve_tls(Preloaded::new(pending, client), authority);
             }
+        }
+        // Bytes that cannot be looked at go to the target only.
+        if !self.admits(authority) {
+            return;
         }
         let Some(mut upstream) = self.dial(authority) else {
             if !established {
@@ -378,6 +442,10 @@ impl Confine {
         while let Some(req) = next_request(&mut tls, &mut pending) {
             let upgrade = util::get_header(&util::parse_http(&req).headers, "Upgrade");
             if upgrade.is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
+                if !self.admits(authority) {
+                    refuse(&mut tls);
+                    break;
+                }
                 let mut client = Preloaded::new(pending, tls);
                 self.websocket(&mut client, (&host, port), &req);
                 tls = client.into_inner();
@@ -402,7 +470,15 @@ impl Confine {
         req: &[u8],
     ) -> bool {
         let req = &crate::crawl::with_user_agent(&self.shared, req.to_vec());
-        let number = self.remember(https, authority, req);
+        // What another host answers is for the page, not for the crawl.
+        let target = self.admits(authority);
+        if !target && !self.may_fetch(https, authority, req) {
+            refuse(client);
+            return false;
+        }
+        let number = target
+            .then(|| self.remember(https, authority, req))
+            .flatten();
         let Some(place) = resource_pool::place(&self.shared, &self.ctx) else {
             return false;
         };
@@ -418,14 +494,16 @@ impl Confine {
         let streamed = answer.streams;
         drop(answer);
         let Some(resp) = up.resp else {
-            if let Some(why) = up.error {
+            if let Some(why) = up.error.filter(|_| target) {
                 self.failed(why);
             }
             return false;
         };
-        self.reached.store(true, Ordering::SeqCst);
+        if target {
+            self.reached.store(true, Ordering::SeqCst);
+        }
         // Before the browser has the answer, and tells of what it leads to.
-        if !self.any_port && util::parse_http(&resp).status.starts_with('3') {
+        if target && !self.any_port && util::parse_http(&resp).status.starts_with('3') {
             let redirect = Redirect::of(forwarded(https, authority, req), &resp);
             self.redirects.lock().extend(redirect);
         }
@@ -583,7 +661,7 @@ fn bad_gateway(client: &mut TcpStream) {
         .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 }
 
-fn refuse(client: &mut TcpStream) {
+fn refuse(client: &mut impl Write) {
     let _ = client.write_all(
         b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 34\r\nConnection: close\r\n\r\nWebProbe: off-target host refused\n",
     );
@@ -740,6 +818,81 @@ mod tests {
             }]
         );
         assert!(confine.take_redirects().is_empty());
+    }
+
+    /// What a page of `http://127.0.0.1:port/` gets from another host for each
+    /// of `requests` ("METHOD" and a header), whether that host saw them, and
+    /// what the crawl's proxy tells afterwards.
+    fn from_another_host(
+        allow: impl Fn(&Arc<crate::net::Shared>),
+        requests: &[(&str, &str)],
+    ) -> (Vec<bool>, Vec<String>, usize) {
+        let shared = crate::net::Shared::in_memory();
+        allow(&shared);
+        let (other, port) = origin();
+        let confine = Confine::new(&shared, "http://target.test/", false, true).unwrap();
+        let proxy = confine.port();
+        let sent = std::thread::scope(|s| {
+            s.spawn(|| confine.serve());
+            s.spawn(move || {
+                for conn in other.incoming() {
+                    let mut c = conn.unwrap();
+                    let head = read_request(&mut c).unwrap();
+                    if head.starts_with(b"GET /end ") {
+                        break;
+                    }
+                    c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile")
+                        .unwrap();
+                }
+            });
+            let sent = (requests.iter())
+                .map(|(method, header)| {
+                    let answer = send(
+                        proxy,
+                        &format!("{method} http://127.0.0.1:{port}/lib.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{header}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"),
+                    );
+                    assert!(answer.ends_with("file") || answer.starts_with("HTTP/1.1 403"), "{answer}");
+                    answer.ends_with("file")
+                })
+                .collect();
+            let mut end = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            end.write_all(b"GET /end HTTP/1.1\r\n\r\n").unwrap();
+            confine.stop();
+            sent
+        });
+        assert!(confine.unreached().is_none());
+        (sent, confine.turned_away(), confine.take_forwarded().len())
+    }
+
+    #[test]
+    fn another_host_is_asked_only_for_what_a_page_needs_and_only_when_allowed() {
+        const SCRIPT: (&str, &str) = ("GET", "Sec-Fetch-Dest: script");
+        const SENDS: (&str, &str) = ("POST", "Sec-Fetch-Dest: empty");
+        const PAGE: (&str, &str) = ("GET", "Sec-Fetch-Dest: document");
+        const OLD_PAGE: (&str, &str) = ("GET", "Accept: text/html,*/*");
+        let all = [SCRIPT, SENDS, PAGE, OLD_PAGE];
+        let refused = vec!["127.0.0.1".to_string()];
+        assert_eq!(
+            from_another_host(|_| {}, &all),
+            (vec![false; 4], refused, 0)
+        );
+        let any = |shared: &Arc<crate::net::Shared>| {
+            let config = crate::scan_config::shared_config(shared);
+            config.lock().crawl.other_hosts = true;
+        };
+        assert_eq!(
+            from_another_host(any, &all),
+            (vec![true, false, false, false], vec![], 0)
+        );
+        // A host the target scope names is part of the test.
+        let named = |shared: &Arc<crate::net::Shared>| {
+            let mut scope = shared.scope.lock();
+            scope.push(crate::net::ScopeRule::include("127.0.0.1", false));
+        };
+        assert_eq!(
+            from_another_host(named, &all),
+            (vec![true, true, false, false], vec![], 0)
+        );
     }
 
     #[test]

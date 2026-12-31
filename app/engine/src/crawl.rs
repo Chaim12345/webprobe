@@ -3427,15 +3427,32 @@ fn obscura_ignores_cert_errors(bin: &str) -> bool {
     v
 }
 
+/// Say which hosts the pages asked for and were refused: without its scripts
+/// a page may show nothing to crawl.
+fn report_other_hosts(shared: &Shared, hosts: &[String]) {
+    const NAMED: usize = 8;
+    if hosts.is_empty() {
+        return;
+    }
+    let more = match hosts.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let hosts = hosts[..hosts.len().min(NAMED)].join(", ");
+    shared.log_seldom(&format!(
+        "Crawl: the pages asked for files of other hosts, which were not fetched: {hosts}{more}. If pages do not work without them, add the hosts to the target scope or turn on \"Load what pages need from other hosts\" in the scan configuration."
+    ));
+}
+
 /// What one [`browser_crawl`] observed, or why it could not run.
 pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
 
 /// Visit `start_url` and the same-origin links each page exposes (depth 4,
 /// 1500 locations) in a headless browser and return every same-origin
-/// request the pages made. The browser reaches only the target host, through
-/// a proxy of ours that sends as the project's network settings say
-/// (crawl_confine.rs), and its background services are off, so nothing leaves
-/// for other hosts.
+/// request the pages made. The browser reaches only the target host, and the
+/// hosts the scope or the configuration lets its pages load files from,
+/// through a proxy of ours that sends as the project's network settings say
+/// (crawl_confine.rs). Its background services are off.
 pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     let engine = crate::scan_config::run_config(shared)
         .lock()
@@ -4369,6 +4386,7 @@ fn crawl_in<P: CrawlPage>(
             }
         };
         confine.stop();
+        report_other_hosts(shared, &confine.turned_away());
         // Stopped before the first page: a crawl that found nothing, not a
         // browser that failed, for which another would be started.
         if result.is_err() && stopped() {
