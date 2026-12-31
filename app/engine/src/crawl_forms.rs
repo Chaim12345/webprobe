@@ -67,7 +67,10 @@ pub(crate) fn go_on(
         let first_new = items.len();
         for i in std::mem::take(&mut pages) {
             let page = &items[i];
-            if !is_page(page) || !same_origin(&url_of(page, &page.path), &origin) {
+            if !limits.submit_forms
+                || !is_page(page)
+                || !same_origin(&url_of(page, &page.path), &origin)
+            {
                 continue;
             }
             let at = url_of(page, &page.path);

@@ -56,6 +56,8 @@ pub(crate) fn scan_config_editor(
         "Parse API definitions",
     )
     .on_hover_text("Look for an OpenAPI or Swagger definition on each site, and request and audit the operations of one that is found. PUT, PATCH and DELETE operations are sent only with \"Send PUT, PATCH and DELETE requests\" on; otherwise the task's log names them.");
+    ui.checkbox(&mut config.crawl.submit_forms, "Submit forms")
+        .on_hover_text("Submit the forms of each page, filled in and as they are, once with each button that does not delete something. Off, the crawl changes less on the site and finds less: pages behind a form are missed. A given login is still used.");
     ui.checkbox(
         &mut config.crawl.self_register,
         "Sign up for an account when no login is given",

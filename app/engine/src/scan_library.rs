@@ -106,6 +106,7 @@ const TYPED: &[(&str, Kind)] = &[
     ("crawler.customization.parse_api_definitions", Kind::Bool),
     ("crawler.customization.request_robots_txt", Kind::Bool),
     ("crawler.customization.request_sitemap", Kind::Bool),
+    ("crawler.customization.submit_forms", Kind::Bool),
     (
         "crawler.login_functions.attempt_to_self_register_a_user",
         Kind::Bool,
@@ -614,6 +615,7 @@ pub const APPLIED: &[&str] = &[
     "crawler.customization.parse_api_definitions",
     "crawler.customization.request_robots_txt",
     "crawler.customization.request_sitemap",
+    "crawler.customization.submit_forms",
     "crawler.login_functions.attempt_to_self_register_a_user",
     "scanner.audit_optimization.scan_speed",
     "scanner.audit_optimization.scan_accuracy",
@@ -732,6 +734,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(v) = flag("crawler.customization.request_sitemap") {
         c.crawl.sitemap = v;
+    }
+    if let Some(v) = flag("crawler.customization.submit_forms") {
+        c.crawl.submit_forms = v;
     }
     if let Some(v) = flag("crawler.login_functions.attempt_to_self_register_a_user") {
         c.crawl.self_register = v;
@@ -861,7 +866,7 @@ const FIXED: &[(&str, bool, &str)] = &[
     (
         "crawler.crawl_optimization.crawl_using_provided_logins_only",
         true,
-        "crawls with the provided logins only; it never registers an account",
+        "crawls with the provided logins only; it signs up for an account only when none is given",
     ),
     (
         "scanner.issues_reported.store_issues_within_queue_items",
@@ -1372,7 +1377,27 @@ mod tests {
         );
         let notes = not_applied(&[&other]);
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("never registers an account"), "{notes:?}");
+        assert!(notes[0].contains("only when none is given"), "{notes:?}");
+    }
+
+    #[test]
+    fn whether_forms_are_submitted_is_applied_written_back_and_saved() {
+        let text = r#"{"crawler":{"customization":{"submit_forms":false}}}"#;
+        let c = cfg("careful", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let normal = crate::scan_config::ScanConfig::default();
+        assert!(normal.crawl.submit_forms);
+        let got = tree_to_config(&tree, &normal).config;
+        assert!(!got.crawl.submit_forms);
+        assert_eq!(
+            crate::scan_config::config_to_tree(&got, 0, 1)
+                .pointer("/crawler/customization/submit_forms"),
+            Some(&serde_json::json!(false))
+        );
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        got.save_into(&mut saved);
+        assert_eq!(saved.crawl_submit_forms, Some(false));
     }
 
     #[test]

@@ -3002,6 +3002,15 @@ const BARREN_CLICKS: usize = 4;
 /// JavaScript: what the page shows, to tell whether a click changed the view.
 const VIEW_JS: &str = "JSON.stringify(document.body ? document.body.innerText.slice(0, 4000) : '')";
 
+/// JavaScript put before a click when forms are not to be submitted: what the
+/// click sets off submits none either. A form the page submits by itself, as
+/// a sign-on page does, is left alone.
+const NO_SUBMITS_JS: &str = r#"(() => {
+  addEventListener('submit', e => { e.preventDefault(); e.stopImmediatePropagation(); }, true);
+  HTMLFormElement.prototype.submit = HTMLFormElement.prototype.requestSubmit = function () {};
+})();
+"#;
+
 /// JavaScript run before each page's own scripts with the extended crawl
 /// on: `setTimeout` waits at most 50 ms and `setInterval` repeats at most
 /// every 200 ms, as crawlergo's timer hooks do, so delayed requests are
@@ -3755,6 +3764,11 @@ fn crawl_in<P: CrawlPage>(
     let authority = rest.split('/').next().unwrap_or("").to_string();
     let origin = format!("{scheme}://{authority}");
     let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    let no_submits = if limits.submit_forms {
+        ""
+    } else {
+        NO_SUBMITS_JS
+    };
     let run = |cdp: &mut Cdp| {
         cdp.ends_with = Some(shared.clone());
         cdp.redirects = obscura.then(|| redirects::Redirects::new(confine.clone()));
@@ -4041,7 +4055,7 @@ fn crawl_in<P: CrawlPage>(
             // captured. A page that listens for nothing is not waited for.
             if limits.extended_links {
                 let (opened, fired): (Vec<String>, usize) =
-                    eval_json(cdp, EVENTS_JS).unwrap_or_default();
+                    eval_json(cdp, &format!("{no_submits}{EVENTS_JS}")).unwrap_or_default();
                 let mut revealed = Vec::new();
                 if fired > 0 {
                     cdp.settle(1000, false);
@@ -4055,7 +4069,7 @@ fn crawl_in<P: CrawlPage>(
             // Forms: submitted like Burp's crawler (filled and as-is), once per
             // action + method + field set.
             for f in specs {
-                if stopped() {
+                if stopped() || !limits.submit_forms {
                     break;
                 }
                 let key = format!(
@@ -4191,7 +4205,7 @@ fn crawl_in<P: CrawlPage>(
                     before = eval_json(cdp, VIEW_JS).unwrap_or_default();
                     let _ = cdp.call(
                         "Runtime.evaluate",
-                        serde_json::json!({"expression": format!("window.__wpClick[{at}].click()")}),
+                        serde_json::json!({"expression": format!("{no_submits}window.__wpClick[{at}].click()")}),
                     );
                     // A step on the way was waited for in full before.
                     let wait = if step + 1 < path.len() { 600 } else { 1500 };
