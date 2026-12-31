@@ -7671,3 +7671,62 @@ fn repeater_compares_a_response_with_the_others_of_its_tab() {
         ["Compared with the previous response:", "1 only here"]
     );
 }
+
+/// The target analyzer over real items: a URL shows what it takes and with
+/// which value, a parameter the URLs that take it, and the request shown goes
+/// to Repeater.
+#[test]
+fn the_target_analyzer_shows_where_a_parameter_is_taken() {
+    let shared = net::Shared::in_memory();
+    for (id, path) in (1..).zip(["/about", "/find?q=first", "/show?id=7", "/list?id=8"]) {
+        shared.history.push(net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "h.test".into(),
+            port: 80,
+            path: path.into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: h.test\r\nCookie: sid=1\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        });
+    }
+    let mut app = App::new(shared);
+    let ctx = egui::Context::default();
+    let show = |app: &mut App, ui: &mut egui::Ui| analyzer_window(app, ui.ctx());
+    (app.eng.analyze).open_for(&app.shared, "http://h.test", "/");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while (app.eng.analyze.open.as_ref()).is_some_and(|a| a.result.is_none()) {
+        assert!(std::time::Instant::now() < deadline, "no analysis");
+        painted_frame(&ctx, Vec::new(), &mut app, show);
+        std::thread::yield_now();
+    }
+    let left = egui::PointerButton::Primary;
+    let drawn = |app: &mut App| -> String {
+        painted_frame(&ctx, Vec::new(), app, show);
+        let texts = painted_frame(&ctx, Vec::new(), app, show);
+        texts.iter().map(|(t, _)| format!("{t}\n")).collect()
+    };
+
+    click_text(&ctx, &mut app, show, "Dynamic URLs", left);
+    click_text(&ctx, &mut app, show, "http://h.test/find", left);
+    let texts = drawn(&mut app);
+    assert!(texts.contains("first"), "the value: {texts}");
+    assert!(texts.contains("GET /find?q=first HTTP/1.1"), "{texts}");
+
+    click_text(&ctx, &mut app, show, "Static URLs", left);
+    let texts = drawn(&mut app);
+    assert!(texts.contains("http://h.test/about"), "{texts}");
+    assert!(!texts.contains("GET /find"), "nothing is selected: {texts}");
+
+    click_text(&ctx, &mut app, show, "Parameters", left);
+    click_text(&ctx, &mut app, show, "id", left);
+    let texts = drawn(&mut app);
+    assert!(texts.contains("http://h.test/list"), "{texts}");
+    assert!(texts.contains("http://h.test/show"), "{texts}");
+    click_text(&ctx, &mut app, show, "http://h.test/show", left);
+    click_text(&ctx, &mut app, show, "Send to Repeater", left);
+    let tabs = app.shared.repeaters.lock();
+    let sent = &tabs.last().expect("a Repeater tab").request;
+    assert!(sent.starts_with("GET /show?id=7 HTTP/1.1"), "{sent}");
+}

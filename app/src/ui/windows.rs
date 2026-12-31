@@ -6,10 +6,18 @@ use super::*;
 use crate::dash_view::DashCard;
 use crate::dialog::WindowExt as _;
 
+/// "Analyze target", which hands back the request to open in Repeater.
+pub(crate) fn analyzer_window(app: &mut App, ctx: &egui::Context) {
+    if let Some(entry) = crate::target_analysis_ui::window(&mut app.eng.analyze, ctx) {
+        send_entry_to_repeater(app, &entry);
+    }
+}
+
 pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
     // Report, Find results, Discover content and crash-recovery windows
     // (engagement.rs); drawn here because this runs every frame on any tab.
     crate::engagement::windows(app, ctx);
+    analyzer_window(app, ctx);
     // NX-16: the GraphQL window hands back what needs a tab.
     match crate::graphql_ui::window(app, ctx) {
         Some(crate::graphql_ui::TabRequest::Repeater(entries)) => {

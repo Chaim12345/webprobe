@@ -1769,9 +1769,11 @@ fn target_analyze_reports_capped_lists_and_sends_nothing() {
                 "static_urls": 1,
                 "parameters": 1,
                 "unique_parameter_names": 1,
+                "unique_cookie_names": 0,
+                "assets_not_listed": 0,
             },
-            "dynamic_urls": [{"url": "http://h.test/few/a", "parameters": 1}],
-            "static_urls": [{"url": "http://h.test/few/b", "parameters": 0}],
+            "dynamic_urls": [{"url": "http://h.test/few/a", "parameters": 1, "names": ["x"]}],
+            "static_urls": [{"url": "http://h.test/few/b", "parameters": 0, "names": []}],
             "parameters": [{"name": "x", "type": "URL", "urls": 1}],
             "truncated": false,
         })
