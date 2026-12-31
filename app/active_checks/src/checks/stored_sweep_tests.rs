@@ -116,7 +116,7 @@ fn plain_pages_are_read_side_by_side_and_noted_in_order() {
     let (port, seen) = site(4);
     let paths = ["/save?note=old", "/a", "/b", "/c", "/d"];
     let shared = batch(port, 10, &paths);
-    sweep_retrievals(&shared, 0);
+    sweep_retrievals(&shared);
     assert_eq!(seen.lock().unwrap().most, 4, "the four pages at once");
     assert_eq!(found_on(&shared), ["/a", "/b", "/c", "/d"]);
 }
@@ -128,7 +128,7 @@ fn a_page_that_writes_the_value_waits_for_those_that_read_it() {
     let (port, seen) = site(2);
     let paths = ["/save?note=old", "/a", "/other?note=older", "/b"];
     let shared = batch(port, 10, &paths);
-    sweep_retrievals(&shared, 0);
+    sweep_retrievals(&shared);
     assert_eq!(found_on(&shared), ["/a", "/b"]);
     let asked = seen.lock().unwrap().asked.clone();
     assert!(asked[0].starts_with("/save?note=zwq7"), "{asked:?}");
@@ -140,7 +140,7 @@ fn a_request_limit_holds_for_the_pages_of_a_sweep() {
     for limit in [1, 2] {
         let (port, seen) = site(limit);
         let shared = batch(port, limit, &["/save?note=old", "/a", "/b", "/c", "/d"]);
-        sweep_retrievals(&shared, 0);
+        sweep_retrievals(&shared);
         assert_eq!(seen.lock().unwrap().most, limit);
         assert_eq!(found_on(&shared), ["/a", "/b", "/c", "/d"]);
     }
@@ -151,7 +151,7 @@ fn a_stopped_scan_reads_no_page() {
     let (port, seen) = site(1);
     let shared = batch(port, 10, &["/save?note=old", "/a", "/b"]);
     shared.scan.run().stop.store(true, Ordering::SeqCst);
-    sweep_once(&shared, 0);
+    sweep_once(&shared);
     assert_eq!(seen.lock().unwrap().asked, Vec::<String>::new());
 }
 
@@ -166,7 +166,7 @@ fn a_page_left_out_as_a_copy_is_looked_at() {
     copy.req = copy.req.replace("GET /a ", "GET /copy ");
     copy.entry.path = "/copy".into();
     run.stored.add_copy(copy);
-    sweep_retrievals(&shared, 0);
+    sweep_retrievals(&shared);
     assert_eq!(found_on(&shared), ["/a", "/copy"]);
     let asked = seen.lock().unwrap().asked.clone();
     assert_eq!(asked.iter().filter(|p| *p == "/copy").count(), 1);
@@ -192,7 +192,7 @@ fn many_tokens_are_put_back_once_for_audited_pages_and_copies() {
         copy.entry.path = format!("/copy{i}");
         run.stored.add_copy(copy);
     }
-    sweep_retrievals(&shared, 0);
+    sweep_retrievals(&shared);
     let asked = seen.lock().unwrap().asked.clone();
     let times = |start: &str| asked.iter().filter(|p| p.starts_with(start)).count();
     assert_eq!(times("/save7?note=zwq7"), 1, "{asked:?}");

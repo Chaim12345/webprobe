@@ -28,10 +28,45 @@ without a key, on loopback only.
 |---|---|
 | `GET /KEY/v0.1/tools` | The tool catalog: name, description and JSON Schema parameters of each tool. |
 | `POST /KEY/v0.1/tools/call` | Call one tool. Body: `{"tool": NAME, "args": {...}, "origins": [URL, ...]}`. |
-| `POST /KEY/v0.1/scan`, `GET /KEY/v0.1/scan/{task_id}` | Burp's scan endpoints. |
+| `POST /KEY/v0.1/scan`, `GET /KEY/v0.1/scan/{task_id}` | Burp's scan endpoints; see [Scans](#scans). |
 | `GET /KEY/v0.1/dashboard/data` | The dashboard snapshot. |
 | `GET /KEY/v0.1/knowledge_base/issue_definitions` | The issue definitions. |
 | `GET /KEY/v0.1/openapi.json` | This API as an OpenAPI 3 document (`webprobe-headless openapi` prints it). |
+
+### Scans
+
+`POST /KEY/v0.1/scan` crawls from the given URLs and audits what it finds. The
+scan is a task: it is listed on the Dashboard, and several run side by side.
+
+```json
+{
+  "urls": ["https://shop.example/app/"],
+  "name": "nightly",
+  "scope": {
+    "include": [{"rule": "https://shop.example/app/"}],
+    "exclude": [{"rule": "https://shop.example/app/admin"}]
+  },
+  "scan_configurations": [
+    {"type": "NamedConfiguration", "name": "Crawl strategy - fastest"}
+  ],
+  "application_logins": [{"username": "USER", "password": "PASSWORD"}],
+  "resource_pool": "Slow",
+  "protocol_option": "specified"
+}
+```
+
+Only `urls` is required. Without a `scope` the crawl stays on the origin of
+each URL. A `CustomConfiguration` carries an exported configuration as text in
+`config`. What WebProbe does not support is answered with 400 and the reason,
+and no scan starts: `scan_callback`, a scope of the type `AdvancedScope`, a
+recorded login, more than one login, and any unknown field.
+
+`GET /KEY/v0.1/scan/{task_id}` answers `scan_status` (`initializing`,
+`crawling`, `auditing`, `paused`, `succeeded` or `failed`), `scan_metrics` and
+`issue_events`. To read only what is new, add `?after=ID` with the `id` of the
+last event you have; `issue_events=N` limits how many are answered.
+
+### Tool calls
 
 A tool call answers `{"ok", "tool", "content", "sends", "history"}`.
 `content` is the tool's result as text, JSON for most tools. `ok` is false

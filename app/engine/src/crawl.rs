@@ -1847,7 +1847,7 @@ mod tests {
             logs.push(log);
             urls.push(format!("127.0.0.1:{port}"));
         }
-        // The two lines of crawl_and_audit_collecting.
+        // The two lines of crawl_run.
         let mut extras_done = std::collections::BTreeSet::new();
         for url in &urls {
             let first_of_origin = extras_done.insert(origin_key(url));

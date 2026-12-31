@@ -7,6 +7,7 @@ use crate::site_map::Items;
 use crate::site_rows::{SITE_KEY_CRAWL, site_key};
 use crate::view_menu::ViewMenu;
 use webprobe_core::history::Which;
+use webprobe_core::scan_request::with_protocols;
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -1144,45 +1145,6 @@ fn agent_task_selected(app: &App) -> Option<crate::tasks::ScanTask> {
 #[cfg(not(feature = "agent"))]
 fn agent_task_selected(_app: &App) -> Option<crate::tasks::ScanTask> {
     None
-}
-
-/// New scan > Protocol settings (#1027). With "Scan using HTTP & HTTPS" a
-/// URL on its scheme's default port also gets its other-scheme twin (after
-/// it, once); a URL with an explicit port, or another scheme, is scanned as
-/// given. "Scan using my specified protocols" keeps the list as it is.
-pub(crate) fn with_protocols(urls: Vec<String>, both: bool) -> Vec<String> {
-    if !both {
-        return urls;
-    }
-    let mut out: Vec<String> = Vec::new();
-    let mut add = |u: String| {
-        if !out.iter().any(|o| o.eq_ignore_ascii_case(&u)) {
-            out.push(u);
-        }
-    };
-    for u in urls {
-        let lower = u.to_ascii_lowercase();
-        let (scheme, rest) = if lower.starts_with("https://") {
-            ("http://", &u["https://".len()..])
-        } else if lower.starts_with("http://") {
-            ("https://", &u["http://".len()..])
-        } else {
-            add(u);
-            continue;
-        };
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        // A port after the host (and after an IPv6 literal's bracket).
-        let has_port = authority
-            .rsplit_once(']')
-            .map_or(authority, |(_, p)| p)
-            .contains(':');
-        let twin = (!has_port).then(|| format!("{scheme}{rest}"));
-        add(u);
-        if let Some(t) = twin {
-            add(t);
-        }
-    }
-    out
 }
 
 /// New scan > Scan scope: the excluded URL prefixes, one per line.

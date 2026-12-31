@@ -222,7 +222,6 @@ pub fn run_moved_points(
             Vec::new(),
             cx.item,
             cx.host_scope.clone(),
-            cx.collect_gen,
         );
         failed |= (crate::scan::active_checks_registered().run_point_checks)(&variant, &[point]);
     }

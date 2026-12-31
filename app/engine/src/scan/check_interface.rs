@@ -104,8 +104,6 @@ pub struct PairCtx {
     pub shared: Arc<Shared>,
     pub pair: webprobe_stored::stored::Pair,
     g11_hit: std::cell::Cell<bool>,
-    /// REST API collection generation this stage may write, or 0.
-    collect_gen: u64,
     #[cfg(test)]
     incomplete: std::cell::Cell<bool>,
     #[cfg(test)]
@@ -118,17 +116,11 @@ impl PairCtx {
             shared,
             pair,
             g11_hit: std::cell::Cell::new(false),
-            collect_gen: 0,
             #[cfg(test)]
             incomplete: std::cell::Cell::new(false),
             #[cfg(test)]
             partial: std::cell::Cell::new(false),
         }
-    }
-
-    pub fn with_collect_gen(mut self, generation: u64) -> Self {
-        self.collect_gen = generation;
-        self
     }
 
     pub fn g11_allowed(&self) -> bool {
@@ -288,7 +280,7 @@ impl PairCtx {
             let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
-        self.shared.scan.collect(self.collect_gen, &issues);
+        self.shared.scan.collect(&issues);
         #[cfg(test)]
         if self.partial.get() {
             for issue in &mut issues {

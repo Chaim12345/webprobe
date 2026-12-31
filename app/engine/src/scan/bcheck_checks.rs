@@ -1338,7 +1338,6 @@ mod tests {
             Vec::new(),
             0,
             crate::host_probe_state::experimental_scope(shared),
-            0,
         )
     }
 

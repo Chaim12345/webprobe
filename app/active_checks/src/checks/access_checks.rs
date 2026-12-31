@@ -141,7 +141,7 @@ pub fn open_admin_verdict(ans: &(String, String)) -> bool {
 
 /// Report from a batch-end stage: issue types Burp lacks only with extra
 /// checks on, and only issue types the scan configuration allows.
-pub(super) fn report(shared: &Arc<Shared>, collect_gen: u64, mut issues: Vec<ScanIssue>) {
+pub(super) fn report(shared: &Arc<Shared>, mut issues: Vec<ScanIssue>) {
     if !crate::scan_config::run_extra_checks(shared) {
         issues.retain(|i| is_burp_issue(&i.name));
     }
@@ -156,12 +156,12 @@ pub(super) fn report(shared: &Arc<Shared>, collect_gen: u64, mut issues: Vec<Sca
     if issues.is_empty() {
         return;
     }
-    shared.scan.collect(collect_gen, &issues);
+    shared.scan.collect(&issues);
     add_issues(shared, issues);
 }
 
 /// The access-control stage of a batch: see the module documentation.
-pub fn run_access_stage(shared: &Arc<Shared>, collect_gen: u64) {
+pub fn run_access_stage(shared: &Arc<Shared>) {
     if !crate::scan_config::run_extra_checks(shared) {
         return;
     }
@@ -215,7 +215,7 @@ pub fn run_access_stage(shared: &Arc<Shared>, collect_gen: u64) {
                 )
                 .with_evidence(vec![ScanEvidence::new(item.req.as_bytes(), Some(&resp))]);
                 issue.confidence = "Tentative".into();
-                report(shared, collect_gen, vec![issue]);
+                report(shared, vec![issue]);
             }
             continue;
         }
@@ -261,7 +261,7 @@ pub fn run_access_stage(shared: &Arc<Shared>, collect_gen: u64) {
                         ScanEvidence::new(anonymous(&item.req).as_bytes(), Some(&anon)),
                     ]);
                 issue.confidence = "Tentative".into();
-                report(shared, collect_gen, vec![issue]);
+                report(shared, vec![issue]);
                 break 'cookies;
             }
         }
