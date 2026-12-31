@@ -83,6 +83,7 @@ pub(crate) fn panes(
     match arrangement {
         Arrangement::Columns => {
             let left = share(app.repeater.split, area.width(), 200.0);
+            let mut edge = area.left() + left;
             StripBuilder::new(ui)
                 .clip(true)
                 .size(Size::exact(left))
@@ -91,14 +92,15 @@ pub(crate) fn panes(
                     strip.cell(|ui| draw(app, ui, Pane::Request));
                     strip.cell(|ui| {
                         let r = ui.max_rect();
-                        ui.painter().vline(r.left(), r.y_range(), line);
+                        edge = r.left();
+                        ui.painter().vline(edge, r.y_range(), line);
                         draw(app, ui, Pane::Response);
                     });
                 });
             crate::widgets::vsplit_handle(
                 ui,
                 "rep_split",
-                area.left() + left,
+                edge,
                 area.y_range().into(),
                 &mut app.repeater.split,
                 area.width(),
@@ -106,6 +108,7 @@ pub(crate) fn panes(
         }
         Arrangement::Rows => {
             let top = share(app.repeater.split, area.height(), 120.0);
+            let mut edge = area.top() + top;
             StripBuilder::new(ui)
                 .clip(true)
                 .size(Size::exact(top))
@@ -114,14 +117,15 @@ pub(crate) fn panes(
                     strip.cell(|ui| draw(app, ui, Pane::Request));
                     strip.cell(|ui| {
                         let r = ui.max_rect();
-                        ui.painter().hline(r.x_range(), r.top(), line);
+                        edge = r.top();
+                        ui.painter().hline(r.x_range(), edge, line);
                         draw(app, ui, Pane::Response);
                     });
                 });
             crate::widgets::row_split_handle(
                 ui,
                 "rep_split_rows",
-                area.top() + top,
+                edge,
                 area.x_range().into(),
                 &mut app.repeater.split,
                 area.height(),
@@ -256,5 +260,40 @@ mod tests {
         app.repeater.arrangement = Arrangement::Rows;
         let data = crate::project_io::project_snapshot(&mut app);
         assert_eq!(data.layout.rep_arrangement.as_deref(), Some("rows"));
+        let mut opened = App::new(net::Shared::in_memory());
+        crate::project_io::apply_project(&mut opened, &data, true);
+        assert_eq!(opened.repeater.arrangement, Arrangement::Rows);
+    }
+
+    /// A project saved when an agent's tabs had only the request: opened, they
+    /// show what the history has.
+    #[test]
+    fn an_opened_project_shows_the_answers_of_an_agents_tabs() {
+        let request = "GET /a HTTP/1.1\r\nHost: a.test\r\n\r\n";
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.history.push(net::HistEntry {
+            id: 5,
+            method: "GET".into(),
+            host: "a.test".into(),
+            port: 80,
+            path: "/a".into(),
+            req_raw: request.as_bytes().to_vec().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nyes".to_vec().into()),
+            ..Default::default()
+        });
+        let id = {
+            let mut reps = app.shared.repeaters.lock();
+            (reps[0].host, reps[0].port, reps[0].https) = ("a.test".into(), 80, false);
+            reps[0].request = request.into();
+            reps[0].id
+        };
+        net::made_tabs::restore(&app.shared, id, Some(""));
+        let data = crate::project_io::project_snapshot(&mut app);
+        assert!(data.repeaters[0].response.is_none());
+
+        let mut opened = App::new(net::Shared::in_memory());
+        crate::project_io::apply_project(&mut opened, &data, true);
+        let reps = opened.shared.repeaters.lock();
+        assert!(reps[0].response.as_deref().unwrap().ends_with(b"yes"));
     }
 }
