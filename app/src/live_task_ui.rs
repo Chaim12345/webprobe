@@ -627,6 +627,36 @@ mod tests {
         assert!(task_of(&d, 0, &Default::default()).is_none());
     }
 
+    /// #2473: the dialog has the scope rule editor, and says what a scope
+    /// without an include rule does.
+    #[test]
+    fn a_custom_scope_is_edited_as_rules() {
+        use crate::ui::tests::{has_text, painted_frame};
+        let mut app = App::new(net::Shared::in_memory());
+        app.dash.new_live = draft();
+        app.dash.new_live_open = true;
+        app.dash.new_live_scope = 2;
+        let ctx = egui::Context::default();
+        let draw: fn(&mut App, &mut Ui) = |app, ui| dialog(app, ui.ctx());
+        let hint = "Without an include rule the task takes nothing.";
+        let paint = |app: &mut App| {
+            painted_frame(&ctx, Vec::new(), app, draw);
+            painted_frame(&ctx, Vec::new(), app, draw)
+        };
+        let texts = paint(&mut app);
+        assert!(has_text(&texts, hint), "{texts:?}");
+        assert!(has_text(&texts, "Use advanced scope control"), "{texts:?}");
+        app.dash.new_live_custom = net::ScopeRules::new(vec![
+            net::ScopeRule::for_prefix("https://h.test/", true),
+            net::ScopeRule::for_prefix("https://h.test/logout", false),
+        ]);
+        let texts = paint(&mut app);
+        assert!(!has_text(&texts, hint), "{texts:?}");
+        for want in ["Include", "Exclude", "https://h.test/logout"] {
+            assert!(has_text(&texts, want), "{want}: {texts:?}");
+        }
+    }
+
     /// UG-2: no task is active unless chosen, and only an audit can be.
     #[test]
     fn only_an_audit_the_user_chose_is_active() {

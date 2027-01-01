@@ -2582,10 +2582,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 .size(12.0)
                                 .color(theme::ink_hint()),
                             );
-                            for (origin, path) in links.iter() {
-                                let label = format!("{origin}{path}");
-                                let sel = app.target.node.as_ref()
-                                    == Some(&(origin.clone(), path.clone()));
+                            for item in links.iter() {
+                                let label = match item.form {
+                                    Some(_) => format!("{}  (form)", item.url()),
+                                    None => item.url(),
+                                };
+                                let node = Some((item.origin.clone(), item.path.clone()));
+                                let sel = app.target.node == node;
                                 if ui
                                     .selectable_label(
                                         sel,
@@ -2593,7 +2596,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     )
                                     .clicked()
                                 {
-                                    let node = Some((origin.clone(), path.clone()));
                                     app.target.links.node_picked(&app.target.node, &node);
                                     app.target.node = node;
                                 }

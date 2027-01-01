@@ -240,6 +240,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The button opens the options, and is only there for what it can export.
+    #[test]
+    fn the_button_shows_its_options() {
+        use crate::ui::tests::{click_text, has_text, painted_frame};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let draw: fn(&mut App, &mut Ui) = crate::ui::search_view;
+        let opened = click_text(
+            &ctx,
+            &mut app,
+            draw,
+            "Export\u{2026}",
+            egui::PointerButton::Primary,
+        );
+        for want in [
+            "Remove duplicates",
+            "Include URLs",
+            "Save to file\u{2026}",
+            "Copy",
+        ] {
+            assert!(has_text(&opened, want), "{want}: {opened:?}");
+        }
+        app.search.shown_kind = SearchKind::Text;
+        let texts = painted_frame(&egui::Context::default(), Vec::new(), &mut app, draw);
+        assert!(!has_text(&texts, "Export\u{2026}"), "{texts:?}");
+    }
+
     #[test]
     fn too_much_for_the_clipboard_is_refused() {
         let mut out = Limited {

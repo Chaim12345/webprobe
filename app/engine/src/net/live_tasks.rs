@@ -1336,9 +1336,9 @@ mod tests {
             ]),
         );
         let check = |t: &LiveTask| {
-            assert!(t.accepts("Proxy", "https://h.test/a", false));
-            assert!(!t.accepts("Proxy", "https://h.test/logout", true));
-            assert!(!t.accepts("Proxy", "https://other.test/a", true));
+            assert!(t.accepts("Repeater", "https://h.test/a", false));
+            assert!(!t.accepts("Repeater", "https://h.test/logout", true));
+            assert!(!t.accepts("Repeater", "https://other.test/a", true));
         };
         check(&t);
         let back: LiveTask = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
@@ -1350,7 +1350,7 @@ mod tests {
             Vec::new(),
         ] {
             let t = task(LiveKind::Audit, own(rules));
-            assert!(!t.accepts("Proxy", "https://h.test/a", true));
+            assert!(!t.accepts("Repeater", "https://h.test/a", true));
         }
         let advanced = AdvancedScopeRule {
             enabled: true,
@@ -1364,8 +1364,8 @@ mod tests {
         let t = task(LiveKind::Audit, LiveUrlScope::Own(scope));
         let back: LiveTask = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
         assert_eq!(back, t);
-        assert!(back.accepts("Proxy", "https://h.test/api/1", false));
-        assert!(!back.accepts("Proxy", "http://h.test/api/1", false));
+        assert!(back.accepts("Repeater", "https://h.test/api/1", false));
+        assert!(!back.accepts("Repeater", "http://h.test/api/1", false));
         let old: LiveUrlScope = serde_json::from_str(r#"{"Custom":["https://h.test/a"]}"#).unwrap();
         assert_eq!(old, LiveUrlScope::Custom(vec!["https://h.test/a".into()]));
     }

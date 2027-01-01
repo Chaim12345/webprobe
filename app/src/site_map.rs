@@ -443,9 +443,10 @@ impl SiteContents {
         let search = Search::of(filter, stop);
         let keeps_row = |row: u64, e: &Row| keeps_row(row) && search.keeps(e);
         let links_len = shared.crawl.links.lock().len();
-        // Links are only ever added, but for a deleted branch.
-        let deleted = self.links_from.is_some_and(|(n, _)| links_len < n);
-        if deleted {
+        let forms_len = forms_len(shared);
+        // They are only ever added, but for a deleted branch.
+        let fewer = |(links, forms, _)| links_len < links || forms_len < forms;
+        if self.links_from.is_some_and(fewer) {
             self.start_over();
         }
         let (mut new, mut crawled) = self.read(shared);
@@ -466,7 +467,7 @@ impl SiteContents {
                 self.stand_for_older(&e, true);
             }
         }
-        let from = (links_len, forms_len(shared), self.emptied.len());
+        let from = (links_len, forms_len, self.emptied.len());
         if self.links_from != Some(from) {
             self.links_from = Some(from);
             self.collect_links(shared, filter);

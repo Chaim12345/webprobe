@@ -625,7 +625,7 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
     };
     let whole = flag("whole", false);
     if whole && !kind.lists_all() {
-        return ToolOutcome::err("whole is for the kinds comments and scripts");
+        return ToolOutcome::err("whole is for the kinds comments and scripts".into());
     }
     // #1666: `source` narrows the HTTP history rows to one tool's.
     let history_source = match as_str(args.get("source")) {
