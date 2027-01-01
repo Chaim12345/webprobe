@@ -392,6 +392,7 @@ fn one_search(app: &mut App, ui: &mut Ui) {
         if !app.search.results.is_empty() && ui.small_button("Copy all").clicked() {
             ui.ctx().copy_text(app.search.as_text());
         }
+        crate::search_export::button(app, ui);
     });
     ui.add_space(4.0);
 

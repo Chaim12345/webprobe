@@ -424,6 +424,7 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                         "string",
                     ),
                     "source": str_prop("of HTTP history (tool proxy), only rows from this source: proxy, scanner or crawler; default every row"),
+                    "whole": bool_prop("with kind comments or scripts: return `findings` instead of `hits`, each text once and uncut with the urls it is at; a hit's excerpt ends after 1000 characters"),
                 }),
                 &["q"],
             ),
@@ -622,6 +623,10 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
             }
         },
     };
+    let whole = flag("whole", false);
+    if whole && !kind.lists_all() {
+        return ToolOutcome::err("whole is for the kinds comments and scripts");
+    }
     // #1666: `source` narrows the HTTP history rows to one tool's.
     let history_source = match as_str(args.get("source")) {
         None => None,
@@ -654,7 +659,13 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
     };
     let progress = SearchProgress::default();
     let mut hits = Vec::new();
+    let mut listed = Vec::new();
     let outcome = crate::search::search(ctx.shared, &opts, ctx.scope, &progress, &mut |hit| {
+        if whole {
+            listed.push(hit);
+            return !ctx.cancel.load(std::sync::atomic::Ordering::SeqCst)
+                && Instant::now() < ctx.deadline;
+        }
         hits.push(json!({
             "tool": hit.source.label(),
             "source": hit.history_source.map(webprobe_support::hist::HistSource::key),
@@ -673,6 +684,30 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         !ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < ctx.deadline
     });
     match outcome {
+        Ok(summary) if whole => {
+            let mut findings = Vec::new();
+            let read = crate::search::export::findings(ctx.shared, &listed, true, &mut |found| {
+                findings.push(json!({
+                    "text": found.text,
+                    "urls": found.urls,
+                    "whole": found.whole,
+                }));
+                Ok(())
+            });
+            if let Err(e) = read {
+                return ToolOutcome::err(e.to_string());
+            }
+            ToolOutcome::ok(
+                json!({
+                    "query": opts.text,
+                    "findings": findings,
+                    "searched": summary.searched,
+                    "truncated": summary.truncated,
+                    "cancelled": summary.cancelled,
+                })
+                .to_string(),
+            )
+        }
         Ok(summary) => ToolOutcome::ok(
             json!({
                 "query": opts.text,

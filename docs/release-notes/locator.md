@@ -34,4 +34,4 @@ Switch on **Watch** and the search goes on with new Proxy history items, WebSock
 
 - *Find references* in the history menu searched for the item's URL as text. It now finds links to it as well, relative ones included.
 - *Find references* reads every response of a URL, not only the first.
-- A finding is kept up to 1,000 characters. The whole script or comment is in the response shown below the results.
+- A finding is kept up to 1,000 characters. The whole script or comment is in the response shown below the results, and in an [export](locator-export.md).

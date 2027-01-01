@@ -62,6 +62,7 @@ pub struct SearchView {
     pub table: table::TableState,
     pub req_pane: msgpane::PaneState,
     pub resp_pane: msgpane::PaneState,
+    pub export: crate::search_export::ExportView,
 }
 
 impl Default for SearchView {
@@ -93,6 +94,7 @@ impl Default for SearchView {
             table: table::TableState::sorted(),
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),
+            export: Default::default(),
         }
     }
 }

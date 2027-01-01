@@ -34,6 +34,7 @@ mod shell_state;
 use shell_state::ShellState;
 mod intercept_view;
 use intercept_view::InterceptView;
+mod search_export;
 mod search_view;
 use search_view::Locator;
 #[cfg(feature = "agent")]
