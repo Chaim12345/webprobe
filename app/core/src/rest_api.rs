@@ -2432,6 +2432,7 @@ mod tests {
     fn scan_context(shared: Arc<net::Shared>) -> crate::scan::ScanCtx {
         let raw = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_string();
         crate::scan::ScanCtx {
+            silent: Default::default(),
             shared: Arc::clone(&shared),
             entry: net::HistEntry {
                 method: "GET".into(),

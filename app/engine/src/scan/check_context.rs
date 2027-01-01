@@ -88,6 +88,27 @@ pub struct ScanCtx {
     /// `mk_point`, the time-based injection checks among them, left it
     /// empty, so a point that raised one of their issues counted as clean).
     pub point: String,
+    /// The page has left a request without any answer for [`SILENCE`], shared
+    /// by the item's points.
+    pub silent: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// How long a page that answered the unchanged request may keep silent before
+/// the requests after it wait no longer than this either. Some servers never
+/// answer a request whose handler failed (an error in a Node.js promise), and
+/// each such payload waited out the project's two minutes: one number in a
+/// path of Juice Shop took a quarter of an hour.
+const SILENCE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(500)
+} else {
+    std::time::Duration::from_secs(30)
+};
+
+/// How long a silent page is waited for: longer where it is slow to begin with.
+fn silent_wait(usual_ms: u64) -> std::time::Duration {
+    SILENCE.max(std::time::Duration::from_millis(
+        usual_ms.saturating_mul(10),
+    ))
 }
 
 /// How often a request that was answered with 429 is sent again.
@@ -143,6 +164,7 @@ impl ScanCtx {
             http2_enabled,
             host_scope,
             point: String::new(),
+            silent: Default::default(),
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
         // slow or dead target used to freeze the window for the full read
@@ -222,11 +244,21 @@ impl ScanCtx {
     /// the page's turn comes, a few times at most (#2190). A check that looks
     /// for the 429 itself uses [`ScanCtx::exchange_once`].
     pub fn exchange(&self, raw: &[u8]) -> crate::net::Upstream {
-        let ctx = crate::net::SendContext::capture();
+        let mut ctx = crate::net::SendContext::capture();
+        if self.silent.load(Ordering::Relaxed) {
+            ctx = ctx.waiting_at_most(silent_wait(self.baseline.elapsed_ms));
+        }
         // A 429 did not use the steps up: they are not sent for the repeats.
         let steps = self.steps();
         let _turn = steps.as_ref().map(|s| s.before(&self.shared, &ctx));
-        self.repeat_if_refused(raw, || self.exchange_next(raw, &ctx), |up| up)
+        let asked = std::time::Instant::now();
+        let up = self.repeat_if_refused(raw, || self.exchange_next(raw, &ctx), |up| up);
+        let empty = up.resp.as_ref().is_none_or(Vec::is_empty);
+        let silent = empty && asked.elapsed() >= silent_wait(self.baseline.elapsed_ms);
+        if silent && self.baseline.resp.is_some() {
+            self.silent.store(true, Ordering::Relaxed);
+        }
+        up
     }
 
     /// Do `send`, and again while its answer to `raw` is a 429 that may not be
@@ -724,6 +756,87 @@ pub struct PointRun<'a> {
 mod tests {
     use super::catch_up_wait;
     use std::time::Duration;
+
+    /// `/hang` is never answered, `/drop` is left alone for a while and then
+    /// closed, `/slow` is answered after that while.
+    fn silent_server() -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = line.split(' ').nth(1).unwrap_or_default();
+                    match path {
+                        "/hang" => std::thread::sleep(Duration::from_secs(60)),
+                        "/drop" | "/slow" => std::thread::sleep(Duration::from_millis(800)),
+                        _ => {}
+                    }
+                    if path != "/drop" {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn get(port: u16, path: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+    }
+
+    #[test]
+    fn a_page_that_kept_silent_once_is_waited_for_less() {
+        use std::sync::atomic::Ordering;
+        let port = silent_server();
+        let shared = crate::net::Shared::in_memory();
+        let raw = get(port, "/");
+        let entry = crate::net::HistEntry {
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/".into(),
+            req_raw: raw.clone().into_bytes().into(),
+            ..Default::default()
+        };
+        let parts = webprobe_support::util::parse_http(raw.as_bytes());
+        let settings = crate::scan::Settings {
+            speed: crate::scan::ScanSpeed::from_u8(0),
+            accuracy: webprobe_variations::Accuracy::from_u8(0),
+        };
+        let scope = crate::host_probe_state::experimental_scope(&shared);
+        let cx = super::ScanCtx::start(
+            shared,
+            entry,
+            raw,
+            parts,
+            "127.0.0.1".into(),
+            port,
+            settings,
+            Vec::new(),
+            Vec::new(),
+            0,
+            scope,
+            0,
+        );
+        let send = |path: &str| {
+            cx.send(get(port, path).as_bytes())
+                .is_some_and(|r| !r.is_empty())
+        };
+        assert!(send("/slow"));
+        assert!(!cx.silent.load(Ordering::Relaxed), "a slow answer is one");
+        assert!(!send("/drop"));
+        assert!(cx.clone().silent.load(Ordering::Relaxed));
+        let asked = std::time::Instant::now();
+        assert!(!send("/hang"));
+        assert!(asked.elapsed() < Duration::from_secs(20));
+        assert!(send("/"));
+    }
 
     #[test]
     fn a_target_is_not_held_longer_than_the_limit() {
