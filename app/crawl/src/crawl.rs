@@ -159,6 +159,9 @@ pub struct FormField {
     /// The page has this checkbox or radio button on.
     #[serde(default)]
     pub checked: bool,
+    /// The options the page has chosen in a select that takes several.
+    #[serde(default)]
+    pub picked: Option<Vec<String>>,
 }
 
 /// What a crawler sends through a file control.

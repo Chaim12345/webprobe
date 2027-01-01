@@ -339,7 +339,7 @@ pub struct SiteContents {
     crawl_at: Cursor,
     /// The crawl's links and forms and the folders `links` was made from,
     /// counted.
-    links_from: Option<(usize, usize, usize)>,
+    links_from: Option<(usize, (usize, u64), usize)>,
     marked: String,
 }
 
@@ -413,8 +413,13 @@ impl Found {
     }
 }
 
-fn forms_len(shared: &Shared) -> usize {
-    shared.crawl.forms.lock().len()
+fn forms_state(shared: &Shared) -> (usize, u64) {
+    shared.crawl.forms.lock().state()
+}
+
+/// Whether forms were taken out between two states of them.
+fn lost_forms(then: (usize, u64), now: (usize, u64)) -> bool {
+    now.0 < then.0 || now.1 != then.1
 }
 
 impl SiteContents {
@@ -443,9 +448,9 @@ impl SiteContents {
         let search = Search::of(filter, stop);
         let keeps_row = |row: u64, e: &Row| keeps_row(row) && search.keeps(e);
         let links_len = shared.crawl.links.lock().len();
-        let forms_len = forms_len(shared);
+        let forms = forms_state(shared);
         // They are only ever added, but for a deleted branch.
-        let fewer = |(links, forms, _)| links_len < links || forms_len < forms;
+        let fewer = |(links, then, _)| links_len < links || lost_forms(then, forms);
         if self.links_from.is_some_and(fewer) {
             self.start_over();
         }
@@ -467,7 +472,7 @@ impl SiteContents {
                 self.stand_for_older(&e, true);
             }
         }
-        let from = (links_len, forms_len, self.emptied.len());
+        let from = (links_len, forms, self.emptied.len());
         if self.links_from != Some(from) {
             self.links_from = Some(from);
             self.collect_links(shared, filter);
@@ -481,7 +486,7 @@ impl SiteContents {
     /// when it has to start over.
     pub fn unread(&self, shared: &Shared) -> Option<usize> {
         let links = shared.crawl.links.lock().len();
-        let fewer = |(l, f, _)| links < l || forms_len(shared) < f;
+        let fewer = |(l, then, _)| links < l || lost_forms(then, forms_state(shared));
         if self.links_from.is_some_and(fewer) {
             return None;
         }

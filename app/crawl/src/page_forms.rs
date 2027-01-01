@@ -205,6 +205,7 @@ fn forms(html: &str) -> Vec<PageForm> {
                     maxlength: tag.get("maxlength").unwrap_or_default().to_string(),
                     accept: tag.get("accept").unwrap_or_default().to_string(),
                     checked: tag.get("checked").is_some(),
+                    picked: None,
                 });
             }
             "select" => {
@@ -212,6 +213,7 @@ fn forms(html: &str) -> Vec<PageForm> {
                     name: tag.get("name").unwrap_or_default().to_string(),
                     kind: "select".into(),
                     value: String::new(),
+                    picked: tag.get("multiple").map(|_| Vec::new()),
                     ..Default::default()
                 };
                 let off = tag.get("disabled").is_some();
@@ -224,6 +226,11 @@ fn forms(html: &str) -> Vec<PageForm> {
                         decoded(html[i..end].trim())
                     };
                     let value = tag.get("value").map_or_else(text, str::to_string);
+                    if let Some(picked) = &mut field.picked
+                        && tag.get("selected").is_some()
+                    {
+                        picked.push(value.clone());
+                    }
                     // The first option is chosen unless another says so.
                     if tag.get("selected").is_some() || field.opts.is_empty() {
                         field.value = value.clone();
@@ -325,6 +332,10 @@ impl PageForm {
         let mut submits = 0;
         let mut out = Vec::new();
         for (i, field) in self.spec.fields.iter().enumerate() {
+            if let (false, Some(picked)) = (fill, &field.picked) {
+                out.extend(picked.iter().map(|value| (field, value.clone())));
+                continue;
+            }
             let filled = plan.iter().find(|(at, ..)| *at == i);
             let value = match field.kind.as_str() {
                 "reset" | "button" | "image" => continue,
@@ -541,14 +552,16 @@ one &lt; two</textarea>
             <input name=email><input type=checkbox name=news checked>
             <input type=checkbox name=terms><input type=radio name=c value=1>
             <input type=radio name=c value=2 checked><input type=file name=f>
-            <select name=s><option>A<option selected>B</select></form>"#;
+            <select name=s><option>A<option selected>B</select>
+            <select name=m multiple><option selected>1<option>2<option selected>3</select>
+            <select name=none multiple><option>1</select></form>"#;
         let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{html}");
         let form = page_forms(ORIGIN, "/", resp.as_bytes()).remove(0);
         let (target, raw) = form.request_as_page(ORIGIN, "http://shop.test/").unwrap();
         assert_eq!(target, "/save");
         let raw = String::from_utf8(raw).unwrap();
         let (_, body) = raw.split_once("\r\n\r\n").unwrap();
-        assert_eq!(body, "id=7&email=&news=on&c=2&f=&s=B");
+        assert_eq!(body, "id=7&email=&news=on&c=2&f=&s=B&m=1&m=3");
     }
 
     #[test]

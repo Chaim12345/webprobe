@@ -252,9 +252,13 @@ impl UrlBits<'_> {
     /// "scheme://host", with the port when it is not the scheme's own.
     fn origin(&self) -> String {
         let default = if self.scheme == "https" { 443 } else { 80 };
+        let host = match self.host.contains(':') {
+            true => format!("[{}]", self.host),
+            false => self.host.clone(),
+        };
         match self.port == default {
-            true => format!("{}://{}", self.scheme, self.host),
-            false => format!("{}://{}:{}", self.scheme, self.host, self.port),
+            true => format!("{}://{host}", self.scheme),
+            false => format!("{}://{host}:{}", self.scheme, self.port),
         }
     }
 }
@@ -894,7 +898,17 @@ pub(super) fn run_added(
         let posts = forms.posts.into_iter();
         let posts = posts.filter(|(host, form)| adds_form(&form.origin, &form.path, host));
         let posts: Vec<_> = posts.map(|(_, form)| form).collect();
-        shared.crawl.forms.lock().extend(posts);
+        let filled = {
+            let mut forms = shared.crawl.forms.lock();
+            let was_full = forms.is_full();
+            forms.extend(posts);
+            (forms.is_full() && !was_full).then(|| forms.len())
+        };
+        if let Some(most) = filled {
+            shared.log(&format!(
+                "Live passive crawl: the site map has {most} POST forms, further ones are left out"
+            ));
+        }
         let mut links = shared.crawl.links.lock();
         for (o, host, path) in found {
             if opts.adds_link(&format!("{o}{path}"), &host, &e.host, in_scope) {
@@ -1321,6 +1335,16 @@ mod tests {
             form.request
         );
         assert!(shared.history.is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_form_that_goes_to_an_ipv6_address_keeps_its_brackets() {
+        let page = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n\
+            <form method=post action=http://[::1]:8080/x><input name=a></form>\
+            <form action=https://[::1]/y><input name=b></form>";
+        let found = form_targets("http://lab.test", "/", page);
+        assert_eq!(found.posts[0].1.origin, "http://[::1]:8080");
+        assert_eq!(found.links[0].0, "https://[::1]");
     }
 
     /// #2473: a custom scope has include and exclude rules, and is saved with
