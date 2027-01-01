@@ -126,7 +126,7 @@ fn start(app: &mut App, to: Target) {
         .collect();
     let mut summary = view.summary;
     if let Some(summary) = &mut summary {
-        summary.truncated |= view.results.len() >= crate::search_view::MAX_RESULTS;
+        summary.truncated |= view.is_full();
     }
     let options = view.export.options;
     (view.export.job).start(&app.shared, "locator-export", move || {
