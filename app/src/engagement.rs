@@ -1223,7 +1223,11 @@ pub fn site_map_menu(
         let (ctx, origin, prefix) = (ui.ctx().clone(), origin.to_string(), prefix.to_string());
         let find = move |shared: &Shared, _: &Wanted| {
             let entries = site_entries(shared, |e| is_in_branch(e, &origin, &prefix));
-            let links: Vec<(String, String)> = shared.crawl.links.lock().iter().cloned().collect();
+            let mut links: Vec<(String, String)> =
+                shared.crawl.links.lock().iter().cloned().collect();
+            let forms = shared.crawl.forms.lock();
+            links.extend(forms.iter().map(|f| (f.origin.clone(), f.path.clone())));
+            drop(forms);
             urls_in_branch(&entries, &links, &origin, &prefix)
         };
         after(app, "Copying the URLs".into(), find, move |_, urls| {

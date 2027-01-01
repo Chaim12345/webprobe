@@ -126,13 +126,16 @@ fn what_is_missing_is_said() {
     shared.history.update(1, |e| e.resp_raw = None);
     let (out, written) = text(&shared, &hits, ExportOptions::default());
     assert!(out.contains("last();") && written.cut == 0, "{out}");
-    shared
-        .history
-        .update(2, |e| e.resp_raw = Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()));
+    shared.history.update(2, |e| {
+        e.resp_raw = Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into())
+    });
     shared.history.update(3, |e| e.resp_raw = None);
     hits.1.truncated = true;
     let (out, written) = text(&shared, &hits, ExportOptions::default());
-    assert!(out.starts_with("# The search stopped at its limit"), "{out}");
+    assert!(
+        out.starts_with("# The search stopped at its limit"),
+        "{out}"
+    );
     assert!(!out.contains("last();"), "{out}");
     assert_eq!(out.matches("# Only the beginning").count(), 1, "{out}");
     // A short one is in the hit as it was.

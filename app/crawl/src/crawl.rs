@@ -156,6 +156,9 @@ pub struct FormField {
     /// The kinds of file a file control asks for, as its `accept` says.
     #[serde(default)]
     pub accept: String,
+    /// The page has this checkbox or radio button on.
+    #[serde(default)]
+    pub checked: bool,
 }
 
 /// What a crawler sends through a file control.

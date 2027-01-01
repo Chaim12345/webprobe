@@ -185,9 +185,8 @@ mod tests {
         let shared = crate::net::Shared::in_memory();
         for (id, path) in [(1, "/a"), (2, "/b")] {
             let long = "x".repeat(3_000);
-            let page = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!-- {long}\nend -->"
-            );
+            let page =
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!-- {long}\nend -->");
             shared.history.push(crate::net::HistEntry {
                 id,
                 method: "GET".into(),

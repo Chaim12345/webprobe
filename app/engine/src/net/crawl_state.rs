@@ -11,6 +11,8 @@ pub struct CrawlState {
     /// Unrequested site-map items found by the live passive crawl:
     /// (origin "scheme://host[:port]", path).
     pub links: Mutex<std::collections::BTreeSet<(String, String)>>,
+    /// Likewise, the POST forms of pages.
+    pub forms: Mutex<FoundForms>,
     /// Items requested by the crawler (site map contents that are not proxy
     /// history, as in Burp).
     pub items: webprobe_session::history::ProxyHistory,
@@ -124,6 +126,7 @@ impl Default for CrawlState {
         CrawlState {
             capture: AtomicBool::new(true),
             links: Mutex::new(std::collections::BTreeSet::new()),
+            forms: Default::default(),
             items: Default::default(),
             captured: Default::default(),
             captured_seq: AtomicU64::new(0),

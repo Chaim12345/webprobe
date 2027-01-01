@@ -2,26 +2,26 @@
 //! items in the Contents table with a request made from their address; here
 //! they stand in a list under it, with the same request to send on.
 
-use crate::site_map::{ItemKey, Items, SiteContents, origin_host, service_of};
+use crate::site_map::{Found, ItemKey, Items, SiteContents, origin_host, service_of};
 use crate::site_rows::SiteRows;
 use crate::{net, theme};
 use egui::{RichText, Ui};
 use std::sync::Arc;
 
-/// A link: its origin and path.
-type Link = (String, String);
+/// A tree node: its origin and path.
+type Node = (String, String);
 
 /// The list under one Contents table.
 #[derive(Default)]
 pub struct LinkList {
     /// The selected link and its request, while it is what the views show.
-    picked: Option<(Link, net::HistRow)>,
+    picked: Option<(Found, net::HistRow)>,
     /// Another tree node was selected: its first item is to be shown.
     node_changed: bool,
     /// The node's links, as places among the contents', and what they were
     /// made from.
     places: Vec<usize>,
-    of: Option<(u64, Link)>,
+    of: Option<(u64, Node)>,
 }
 
 /// The menu of a found item: the commands that need no response.
@@ -62,9 +62,20 @@ pub fn request_of(origin: &str, path: &str) -> Option<net::HistEntry> {
     ))
 }
 
+/// The request for what was found: a form's own, with the page's values.
+fn request_for(item: &Found) -> Option<net::HistEntry> {
+    let Some(request) = &item.form else {
+        return request_of(&item.origin, &item.path);
+    };
+    let (https, port) = service_of(&item.origin)?;
+    let host = origin_host(&item.origin);
+    let request = request.as_bytes();
+    Some(crate::view_menu::exchange(host, port, https, request, None))
+}
+
 impl LinkList {
     /// To be called with the node of the tree before and after its drawing.
-    pub fn node_picked(&mut self, before: &Option<Link>, now: &Option<Link>) {
+    pub fn node_picked(&mut self, before: &Option<Node>, now: &Option<Node>) {
         if before != now {
             self.node_changed = true;
             self.picked = None;
@@ -81,8 +92,8 @@ impl LinkList {
         self.picked = None;
     }
 
-    fn pick(&mut self, link: &Link) {
-        self.picked = request_of(&link.0, &link.1).map(|e| (link.clone(), Arc::new(e)));
+    fn pick(&mut self, item: &Found) {
+        self.picked = request_for(item).map(|e| (item.clone(), Arc::new(e)));
     }
 
     /// Read which links the node has. When the node was just selected and its
@@ -91,7 +102,7 @@ impl LinkList {
     pub fn follow(
         &mut self,
         contents: &SiteContents,
-        node: &Option<Link>,
+        node: &Option<Node>,
         rows: &SiteRows,
         rows_are_current: bool,
         items: &Items,
@@ -154,7 +165,7 @@ impl LinkList {
                     let Some(link) = contents.links.get(*at) else {
                         continue;
                     };
-                    let text = RichText::new(format!("GET  {}{}", link.0, link.1))
+                    let text = RichText::new(format!("{}  {}", link.method(), link.url()))
                         .size(12.5)
                         .color(theme::ink_hint());
                     let selected = self.picked.as_ref().is_some_and(|(l, _)| l == link);
@@ -178,12 +189,12 @@ impl LinkList {
         if let Some(link) = picked {
             self.pick(&link);
         }
-        let ((origin, path), cmd) = command?;
+        let (item, cmd) = command?;
         if cmd == "copy_url" {
-            ui.ctx().copy_text(format!("{origin}{path}"));
+            ui.ctx().copy_text(item.url());
             return None;
         }
-        Some((request_of(&origin, &path)?, cmd))
+        Some((request_for(&item)?, cmd))
     }
 }
 
@@ -276,5 +287,26 @@ mod tests {
         contents.follow(&shared, &SiteFilter::default(), &|_| true);
         assert_eq!(pick(&contents, &mut list, "/admin/"), None, "the same node");
         assert!(list.places.is_empty(), "it was requested");
+        // A form stays until it is submitted: its address may be a page too.
+        shared.crawl.forms.lock().add(net::FoundForm {
+            origin: "http://a.test".into(),
+            path: "/admin/".into(),
+            fields: vec!["name".into()],
+            request: "POST /admin/ HTTP/1.1\r\nHost: a.test\r\n\r\nname=x".into(),
+        });
+        contents.follow(&shared, &SiteFilter::default(), &|_| true);
+        pick(&contents, &mut list, "/admin/");
+        let form = &contents.links[list.places[0]];
+        assert_eq!((form.method(), list.places.len()), ("POST", 1));
+        let request = request_for(form).unwrap();
+        assert_eq!(request.method, "POST");
+        assert!(request.req_raw.ends_with(b"\r\n\r\nname=x") && request.resp_raw.is_none());
+        shared.history.push(net::HistEntry {
+            method: "POST".into(),
+            ..row(5, "/admin/")
+        });
+        contents.follow(&shared, &SiteFilter::default(), &|_| true);
+        pick(&contents, &mut list, "/admin/");
+        assert!(list.places.is_empty(), "it was submitted");
     }
 }

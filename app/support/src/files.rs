@@ -288,7 +288,10 @@ mod tests {
         });
         assert_eq!(pieces.unwrap(), 2);
         assert_eq!(text(&path), "one two");
-        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
     }
 
     #[test]

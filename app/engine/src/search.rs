@@ -517,10 +517,7 @@ fn find_in_exchange(
 }
 
 /// Positive or negative verdict for one item: `Some` when it is a hit.
-fn verdict(
-    opts: &SearchOptions,
-    found: Option<(MatchLocation, String)>,
-) -> Option<Found> {
+fn verdict(opts: &SearchOptions, found: Option<(MatchLocation, String)>) -> Option<Found> {
     match (found, opts.negative_match) {
         (Some((loc, text)), false) => Some((Some(loc), text, 0)),
         (None, true) => Some((None, String::new(), 0)),

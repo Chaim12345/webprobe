@@ -682,6 +682,8 @@ pub const APPLIED: &[&str] = &[
     "crawler.live_passive_crawl.add_all_urls",
     "crawler.live_passive_crawl.add_form_submissions",
     "crawler.live_passive_crawl.scope_type",
+    "crawler.live_passive_crawl.custom_scope.advanced_mode",
+    "crawler.live_passive_crawl.custom_scope.exclude",
     "crawler.live_passive_crawl.custom_scope.include",
     "scanner.modifying_parameter_locations.url_to_body",
     "scanner.modifying_parameter_locations.url_to_cookie",
@@ -1069,17 +1071,6 @@ fn not_applied_impl(
             // level or under `project_options`. On an options import so is
             // target.scope: `scope_from_options` applies it and writes its
             // own precise note when a rule cannot be read (#855).
-            // A live crawl's custom scope in simple mode with no exclusion
-            // is what a live task's URL scope holds (`live_crawl_scope`).
-            let plain_custom_scope = match p.as_str() {
-                "crawler.live_passive_crawl.custom_scope.advanced_mode" => {
-                    get_path(&c.tree, &p).and_then(Value::as_bool) == Some(false)
-                }
-                "crawler.live_passive_crawl.custom_scope.exclude" => get_path(&c.tree, &p)
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty),
-                _ => false,
-            };
             // crawl_strategy: "fastest" has its own behaviour and "faster" /
             // "normal" crawl as the default does; the "more complete" ones
             // are reported.
@@ -1088,7 +1079,6 @@ fn not_applied_impl(
                     .and_then(Value::as_str)
                     .is_some_and(|v| CRAWL_STRATEGIES_APPLIED.contains(&v));
             let applied_elsewhere = strategy_applied
-                || plain_custom_scope
                 || applied.iter().any(|a| stripped.starts_with(a.as_str()))
                 || matches!(
                     stripped,
@@ -1395,12 +1385,49 @@ mod tests {
             "x",
             r#"{"crawler":{"live_passive_crawl":{"custom_scope":{"advanced_mode":true,"exclude":[{"enabled":true,"prefix":"https://a.test/"}],"include":[]},"scope_type":"custom"}}}"#,
         );
-        assert_eq!(
-            not_applied(&[&excluding]).len(),
-            2,
+        assert!(
+            not_applied(&[&excluding]).is_empty(),
             "{:?}",
             not_applied(&[&excluding])
         );
+    }
+
+    /// `crawler.live_passive_crawl.scope_type` / `custom_scope`: suite
+    /// scope, or the rules of a scope of its own, simple or advanced.
+    #[test]
+    fn live_crawl_scope_reads_burps_scope_type() {
+        use crate::burp_config::live_crawl_scope;
+        use crate::net::LiveUrlScope;
+        use serde_json::json;
+        let read = |crawl: Value| {
+            let mut notes = Vec::new();
+            (live_crawl_scope(&crawl, &mut notes), notes)
+        };
+        let suite = json!({"scope_type": "suite", "custom_scope": {"include": []}});
+        assert_eq!(read(suite), (Some(LiveUrlScope::Suite), Vec::new()));
+        let custom =
+            |scope: Value| match read(json!({"scope_type": "custom", "custom_scope": scope})) {
+                (Some(LiveUrlScope::Own(scope)), notes) if notes.is_empty() => scope,
+                other => panic!("{other:?}"),
+            };
+        let simple = custom(json!({
+            "advanced_mode": false,
+            "include": [{"enabled": true, "prefix": "https://h.test/"},
+                        {"enabled": false, "prefix": "https://b.test/"}],
+            "exclude": [{"enabled": true, "prefix": "https://h.test/logout"}]}));
+        assert!(simple.in_scope("https://h.test/a"));
+        assert!(!simple.in_scope("https://h.test/logout"));
+        assert!(!simple.in_scope("https://b.test/"));
+        let advanced = custom(json!({
+            "advanced_mode": true,
+            "include": [{"enabled": true, "protocol": "https", "host": "^h\\.test$", "port": "^443$", "file": "^/api"}],
+            "exclude": []}));
+        assert!(advanced.in_scope("https://h.test/api/1"));
+        assert!(!advanced.in_scope("https://h.test/a"));
+        assert_eq!(read(json!({"add_links": true})).0, None);
+        let (scope, notes) = read(json!({"scope_type": "custom", "custom_scope": 7}));
+        assert_eq!(scope, None);
+        assert!(notes[0].starts_with("custom_scope"), "{notes:?}");
     }
 
     #[test]

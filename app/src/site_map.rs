@@ -4,6 +4,7 @@
 use crate::background_view::Stop;
 use crate::net::{HistRow, Listed, Shared};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use webprobe_core::history::{Cursor, Row, Shot, index_of};
 
 /// Burp's site map filter (the subset WebProbe offers).
@@ -313,9 +314,9 @@ pub struct SiteContents {
     /// The ids of the items, oldest first.
     history: Vec<u64>,
     crawl: Vec<u64>,
-    /// Unrequested items (origin, path): the passive crawl's links, then
-    /// the folders in `emptied`.
-    pub links: Vec<(String, String)>,
+    /// Unrequested items: the passive crawl's links and forms, then the
+    /// folders in `emptied`.
+    pub links: Vec<Found>,
     /// How many of `links` are the passive crawl's.
     found: usize,
     /// Every URL that was requested, shown or not, by its hash.
@@ -336,8 +337,9 @@ pub struct SiteContents {
     pub made: u64,
     history_at: Cursor,
     crawl_at: Cursor,
-    /// The crawl's links and the folders `links` was made from, counted.
-    links_from: Option<(usize, usize)>,
+    /// The crawl's links and forms and the folders `links` was made from,
+    /// counted.
+    links_from: Option<(usize, usize, usize)>,
     marked: String,
 }
 
@@ -366,6 +368,53 @@ impl Search {
         let found = self.term.as_ref().map(|term| self.pass.finds(term, item));
         found.is_none_or(|found| found != self.negative)
     }
+}
+
+/// What was found and nobody has requested: a link, or a POST form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub origin: String,
+    pub path: String,
+    /// For a form, the request that submits it.
+    pub form: Option<Arc<str>>,
+}
+
+impl Found {
+    pub fn link(origin: &str, path: &str) -> Self {
+        Found {
+            origin: origin.into(),
+            path: path.into(),
+            form: None,
+        }
+    }
+
+    fn form(form: &crate::net::FoundForm) -> Self {
+        Found {
+            form: Some(form.request.as_str().into()),
+            ..Self::link(&form.origin, &form.path)
+        }
+    }
+
+    pub fn method(&self) -> &'static str {
+        if self.form.is_some() { "POST" } else { "GET" }
+    }
+
+    pub fn url(&self) -> String {
+        format!("{}{}", self.origin, self.path)
+    }
+
+    /// What `SiteContents::requested` has once it was requested. For a link
+    /// any method counts, as it did before there were forms.
+    fn request_hash(&self) -> u64 {
+        match self.form {
+            Some(_) => hash_of(("POST", &self.origin, &self.path)),
+            None => hash_of((&self.origin, &self.path)),
+        }
+    }
+}
+
+fn forms_len(shared: &Shared) -> usize {
+    shared.crawl.forms.lock().len()
 }
 
 impl SiteContents {
@@ -417,7 +466,7 @@ impl SiteContents {
                 self.stand_for_older(&e, true);
             }
         }
-        let from = (links_len, self.emptied.len());
+        let from = (links_len, forms_len(shared), self.emptied.len());
         if self.links_from != Some(from) {
             self.links_from = Some(from);
             self.collect_links(shared, filter);
@@ -431,7 +480,8 @@ impl SiteContents {
     /// when it has to start over.
     pub fn unread(&self, shared: &Shared) -> Option<usize> {
         let links = shared.crawl.links.lock().len();
-        if self.links_from.is_some_and(|(n, _)| links < n) {
+        let fewer = |(l, f, _)| links < l || forms_len(shared) < f;
+        if self.links_from.is_some_and(fewer) {
             return None;
         }
         let history = shared.history.unread(&self.history_at)?;
@@ -496,10 +546,10 @@ impl SiteContents {
     pub fn unrequested(&self, origin: &str, node: &str) -> Vec<usize> {
         let links = self.links.iter().take(self.found).enumerate();
         links
-            .filter(|(_, (o, path))| {
-                o == origin
-                    && node_holds(path, node)
-                    && !self.requested.contains(&hash_of((o, path)))
+            .filter(|(_, item)| {
+                item.origin == origin
+                    && node_holds(&item.path, node)
+                    && !self.requested.contains(&item.request_hash())
             })
             .map(|(place, _)| place)
             .collect()
@@ -516,6 +566,9 @@ impl SiteContents {
     ) -> bool {
         let origin = crate::net::history_host(e);
         self.requested.insert(hash_of((&origin, e.path())));
+        if e.method() == "POST" {
+            self.requested.insert(hash_of(("POST", &origin, e.path())));
+        }
         let url = || format!("{origin}{}", e.path());
         if !filter.keeps(&origin, e.path(), || crate::net::in_scope(shared, &url())) {
             return false;
@@ -542,24 +595,33 @@ impl SiteContents {
         // What nobody requested has no messages to search.
         if !filter.hide_unrequested && !filter.rules.search.is_on() {
             // Copied first: the scope is not asked under the links' lock.
-            let all: Vec<_> = shared.crawl.links.lock().iter().cloned().collect();
-            self.links.extend(all.into_iter().filter(|(o, p)| {
-                filter.keeps(o, p, || crate::net::in_scope(shared, &format!("{o}{p}")))
-            }));
+            let links: Vec<_> = (shared.crawl.links.lock().iter())
+                .map(|(origin, path)| Found::link(origin, path))
+                .collect();
+            let forms: Vec<_> = (shared.crawl.forms.lock().iter())
+                .map(Found::form)
+                .collect();
+            self.links
+                .extend(links.into_iter().chain(forms).filter(|item| {
+                    let in_scope = || crate::net::in_scope(shared, &item.url());
+                    filter.keeps(&item.origin, &item.path, in_scope)
+                }));
         }
         self.found = self.links.len();
-        let listed: HashSet<_> = self.links.iter().cloned().collect();
+        let listed: HashSet<_> = (self.links.iter())
+            .map(|item| (item.origin.clone(), item.path.clone()))
+            .collect();
         self.links.extend(
             self.emptied
                 .iter()
                 .filter(|f| !listed.contains(*f))
-                .cloned(),
+                .map(|(origin, path)| Found::link(origin, path)),
         );
-        for (origin, path) in &self.links {
+        for item in &self.links {
             self.tree
-                .entry(origin.clone())
+                .entry(item.origin.clone())
                 .or_default()
-                .insert(path, false);
+                .insert(&item.path, false);
         }
     }
 

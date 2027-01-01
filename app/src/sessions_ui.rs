@@ -374,9 +374,10 @@ fn name_filter(ui: &mut Ui, id: &str, filter: &mut net::NameFilter) {
     });
 }
 
-/// The editor of a rule's custom scope: URL prefixes, or with advanced scope
-/// control a protocol and an expression each for host, port and file.
-fn own_scope(ui: &mut Ui, scope: &mut net::ScopeRules) {
+/// The editor of a custom scope, of a session rule or a live task: URL
+/// prefixes, or with advanced scope control a protocol and an expression each
+/// for host, port and file.
+pub(crate) fn own_scope(ui: &mut Ui, scope: &mut net::ScopeRules) {
     use webprobe_core::burp_config::{burp_prefix_of, prefix_pattern};
     let mut advanced_mode = scope.advanced_mode();
     let mut simple = scope.rules().to_vec();

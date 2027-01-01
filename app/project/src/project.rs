@@ -3675,6 +3675,9 @@ pub struct ProjectData {
     pub crawl_items: Vec<ProjectHistory>,
     #[serde(default)]
     pub site_links: Vec<(String, String)>,
+    /// Likewise the POST forms (#2473); none in older files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub site_forms: Vec<crate::net::FoundForm>,
     /// The pages the crawls loaded (#2099); none in older files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crawled_pages: Vec<crate::crawled_pages::CrawledPage>,
@@ -3867,6 +3870,7 @@ impl Default for ProjectData {
             listener_port: default_listener_port(),
             crawl_items: Vec::new(),
             site_links: Vec::new(),
+            site_forms: Vec::new(),
             crawled_pages: Vec::new(),
             scanner: ProjectScanner::default(),
             proxy: ProjectProxy::default(),
@@ -4773,6 +4777,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .map(|row| ProjectHistory::from_row(&row))
             .collect(),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
+        site_forms: shared.crawl.forms.lock().iter().cloned().collect(),
         crawled_pages: (crate::crawled_pages::all(shared).iter())
             .map(|page| (**page).clone())
             .collect(),
@@ -4823,6 +4828,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         audit_log: now.audit_log,
         crawl_items: now.crawl_items,
         site_links: now.site_links,
+        site_forms: now.site_forms,
         crawled_pages: now.crawled_pages,
         websockets: now.websockets,
         websocket_services: now.websocket_services,
@@ -5090,6 +5096,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
         .items
         .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
     *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
+    *shared.crawl.forms.lock() = data.site_forms.iter().cloned().collect();
     crate::crawled_pages::replace(shared, data.crawled_pages.clone());
     let renamed = shared.ws.replace_history_with(
         data.websockets
@@ -6306,6 +6313,12 @@ mod tests {
                 derived: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
+            site_forms: vec![crate::net::FoundForm {
+                origin: "https://example.com".into(),
+                path: "/order".into(),
+                fields: vec!["city".into()],
+                request: "POST /order HTTP/1.1\r\nHost: example.com\r\n\r\ncity=".into(),
+            }],
             crawled_pages: vec![crate::crawled_pages::CrawledPage::new(
                 "https://example.com/crawled#top",
                 "Crawled",
@@ -6712,13 +6725,22 @@ mod tests {
             pool: Some(serde_json::json!({"name": "slow", "limit": 2})),
             ..task.clone()
         };
+        // #2473: a scope with rules of its own.
+        let scoped = crate::net::LiveTask {
+            id: 5,
+            url_scope: crate::net::LiveUrlScope::Own(crate::net::ScopeRules::new(vec![
+                crate::net::ScopeRule::for_prefix("https://a.test/", true),
+                crate::net::ScopeRule::for_prefix("https://a.test/logout", false),
+            ])),
+            ..task.clone()
+        };
         let tasks = ProjectTasks {
-            live_tasks: vec![task.clone(), active.clone()],
+            live_tasks: vec![task.clone(), active.clone(), scoped.clone()],
             ..Default::default()
         };
         let back: ProjectTasks =
             serde_json::from_str(&serde_json::to_string(&tasks).unwrap()).unwrap();
-        assert_eq!(back.live_tasks, [task, active]);
+        assert_eq!(back.live_tasks, [task, active, scoped]);
         let old: ProjectTasks = serde_json::from_str("{}").unwrap();
         assert!(old.live_tasks.is_empty());
     }
@@ -7094,6 +7116,7 @@ mod tests {
         for k in [
             "crawl_items",
             "site_links",
+            "site_forms",
             "crawled_pages",
             "scanner",
             "proxy",
@@ -7117,6 +7140,7 @@ mod tests {
         assert_eq!(d.layout, ProjectLayout::default());
         assert_eq!(d.editors, ProjectEditors::default());
         assert!(d.crawl_items.is_empty() && d.site_links.is_empty());
+        assert!(d.site_forms.is_empty());
         assert!(d.crawled_pages.is_empty());
         assert_eq!(d.issues[0].timestamp, 0);
         assert_eq!(d.logger[0].mime, "");

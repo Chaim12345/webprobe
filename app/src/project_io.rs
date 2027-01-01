@@ -465,6 +465,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
     let locked_upstream = app.shared.egress.upstream.lock().clone();
     let locked_upstream_rules = app.shared.egress.rules.lock().clone();
     let locked_site_links = app.shared.crawl.links.lock().iter().cloned().collect();
+    let locked_site_forms = app.shared.crawl.forms.lock().iter().cloned().collect();
     // AR-03: one settings snapshot for the scanner, HTTP and live-audit
     // sections (was: a shared_config clone plus per-field atomic reads,
     // with HTTP options locked a second time below).
@@ -771,6 +772,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             }
         },
         site_links: locked_site_links,
+        site_forms: locked_site_forms,
         crawled_pages: (webprobe_core::crawled_pages::all(&app.shared).iter())
             .map(|page| (**page).clone())
             .collect(),
@@ -1591,6 +1593,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .items
             .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
         *app.shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
+        *app.shared.crawl.forms.lock() = data.site_forms.iter().cloned().collect();
         webprobe_core::crawled_pages::replace(&app.shared, data.crawled_pages.clone());
         project::callbacks::restore(&app.shared, &data.collaborator.callbacks);
     }

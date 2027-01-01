@@ -5,6 +5,7 @@
 
 use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
+use webprobe_core::burp_config;
 use webprobe_core::live_active;
 use webprobe_core::net::{self, LiveKind, LiveTask, LiveUrlScope};
 use webprobe_core::resource_pool::PoolOptions;
@@ -102,21 +103,14 @@ pub const POOL_COLUMNS: [&str; 7] = [
 ];
 
 /// The task the dialog's fields describe; None while no tool is chosen.
-pub fn task_of(draft: &LiveTask, scope: usize, custom: &str) -> Option<LiveTask> {
+pub fn task_of(draft: &LiveTask, scope: usize, custom: &net::ScopeRules) -> Option<LiveTask> {
     if !(draft.proxy || draft.repeater || draft.intruder) {
         return None;
     }
     let url_scope = match scope {
         0 => LiveUrlScope::Everything,
         1 => LiveUrlScope::Suite,
-        _ => LiveUrlScope::Custom(
-            custom
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect(),
-        ),
+        _ => LiveUrlScope::Own(custom.clone()),
     };
     let mut task = LiveTask {
         url_scope,
@@ -364,13 +358,13 @@ fn details_step(app: &mut App, ui: &mut Ui) {
         );
     }
     if app.dash.new_live_scope == 2 {
-        hint(ui, "One URL prefix per line.");
-        ui.add(
-            egui::TextEdit::multiline(&mut app.dash.new_live_custom)
-                .desired_rows(3)
-                .desired_width(480.0)
-                .hint_text("https://example.com/app/"),
-        );
+        let scope = &mut app.dash.new_live_custom;
+        ui.push_id("new_live_scope", |ui| {
+            crate::sessions_ui::own_scope(ui, scope)
+        });
+        if !scope.has_includes() {
+            hint(ui, "Without an include rule the task takes nothing.");
+        }
     }
     ui.add_space(6.0);
     ui.label(RichText::new("Deduplication").strong().size(13.5));
@@ -445,7 +439,12 @@ fn crawl_options(app: &mut App, ui: &mut Ui) {
             for (name, tree) in &configs {
                 if ui.selectable_label(false, name).clicked() {
                     *o = net::LiveCrawlOptions::default().from_tree(tree);
-                    picked_scope = net::live_crawl_scope(tree);
+                    let mut notes = Vec::new();
+                    picked_scope = burp_config::live_crawl_scope(tree, &mut notes);
+                    if !notes.is_empty() {
+                        let text = format!("The URL scope of {name}: {}", notes.join("; "));
+                        crate::feedback::toast(crate::feedback::Level::Warn, text);
+                    }
                 }
             }
         });
@@ -464,8 +463,9 @@ fn crawl_options(app: &mut App, ui: &mut Ui) {
     });
     ui.checkbox(
         &mut o.add_form_submissions,
-        "Add the submissions of GET forms in its response",
-    );
+        "Add the submissions of forms in its response",
+    )
+    .on_hover_text("With the values the page gives the fields");
     hint(
         ui,
         "Proxy items are in the history, which the site map shows, whatever is chosen here. The task sends no requests of its own.",
@@ -477,11 +477,15 @@ fn crawl_options(app: &mut App, ui: &mut Ui) {
 
 /// The dialog's URL scope fields for `scope`: the inverse of [`task_of`]'s
 /// reading of them.
-fn scope_fields(scope: &LiveUrlScope) -> (usize, String) {
+fn scope_fields(scope: &LiveUrlScope) -> (usize, net::ScopeRules) {
     match scope {
-        LiveUrlScope::Everything => (0, String::new()),
-        LiveUrlScope::Suite => (1, String::new()),
-        LiveUrlScope::Custom(prefixes) => (2, prefixes.join("\n")),
+        LiveUrlScope::Everything => (0, Default::default()),
+        LiveUrlScope::Suite => (1, Default::default()),
+        LiveUrlScope::Custom(prefixes) => {
+            let rules = prefixes.iter().map(|p| net::ScopeRule::for_prefix(p, true));
+            (2, net::ScopeRules::new(rules.collect()))
+        }
+        LiveUrlScope::Own(scope) => (2, scope.clone()),
     }
 }
 
@@ -603,21 +607,24 @@ mod tests {
         for scope in [
             LiveUrlScope::Everything,
             LiveUrlScope::Suite,
-            LiveUrlScope::Custom(vec!["https://a.test/api".into(), "https://b.test/".into()]),
+            LiveUrlScope::Own(net::ScopeRules::new(vec![
+                net::ScopeRule::for_prefix("https://a.test/", true),
+                net::ScopeRule::for_prefix("https://a.test/logout", false),
+            ])),
         ] {
             let (i, text) = scope_fields(&scope);
             assert_eq!(task_of(&d, i, &text).unwrap().url_scope, scope);
         }
-        let t = task_of(&d, 2, " https://a.test/api \n\n").unwrap();
-        assert_eq!(
-            t.url_scope,
-            LiveUrlScope::Custom(vec!["https://a.test/api".into()])
-        );
+        let none = net::ScopeRules::default();
+        let t = task_of(&d, 2, &none).unwrap();
         assert!(t.proxy && t.repeater && t.skip_duplicates);
-        assert_eq!(task_of(&d, 1, "").unwrap().url_scope, LiveUrlScope::Suite);
+        assert_eq!(
+            task_of(&d, 1, &Default::default()).unwrap().url_scope,
+            LiveUrlScope::Suite
+        );
         d.proxy = false;
         d.repeater = false;
-        assert!(task_of(&d, 0, "").is_none());
+        assert!(task_of(&d, 0, &Default::default()).is_none());
     }
 
     /// UG-2: no task is active unless chosen, and only an audit can be.
@@ -626,13 +633,13 @@ mod tests {
         assert!(!draft().active);
         let mut d = draft();
         d.active = true;
-        assert!(task_of(&d, 1, "").unwrap().active);
+        assert!(task_of(&d, 1, &Default::default()).unwrap().active);
         assert_eq!(
-            task_of(&d, 1, "").unwrap().title(),
+            task_of(&d, 1, &Default::default()).unwrap().title(),
             "Live audit (active) from Proxy (suite scope)"
         );
         d.kind = LiveKind::PassiveCrawl;
-        assert!(!task_of(&d, 1, "").unwrap().active);
+        assert!(!task_of(&d, 1, &Default::default()).unwrap().active);
     }
 
     /// UG-2: the dropdown, the steps and the pool table hold Burp's
@@ -650,7 +657,7 @@ mod tests {
         );
         for (name, which) in PREDEFINED {
             let (d, scope) = predefined(which);
-            let t = task_of(&d, scope, "").unwrap();
+            let t = task_of(&d, scope, &Default::default()).unwrap();
             assert!(t.proxy && !t.repeater && !t.intruder, "{name}");
             assert_eq!(t.active, which == Predefined::ActiveScan, "{name}");
             let want = if t.active {

@@ -182,6 +182,7 @@ macro_rules! for_each_section {
         $m!(crawl_items);
         $m!(target);
         $m!(site_links);
+        $m!(site_forms);
         $m!(crawled_pages);
         $m!(intruder_attacks);
         $m!(repeaters);
@@ -2952,6 +2953,12 @@ mod tests {
                 ("a".into(), "b".into()),
                 ("c".into(), "d".into()),
             ],
+            site_forms: vec![crate::net::FoundForm {
+                origin: "http://h.test".into(),
+                path: "/order".into(),
+                fields: vec!["city".into()],
+                request: "POST /order HTTP/1.1\r\n\r\ncity=".into(),
+            }],
             ..Default::default()
         };
         save(&path, &data, false).unwrap();
@@ -2972,6 +2979,7 @@ mod tests {
         assert_eq!(back.issues.len(), 40);
         assert_eq!(back.issues[6].name, "Issue 7");
         assert_eq!(back.site_links, data.site_links);
+        assert_eq!(back.site_forms, data.site_forms);
         assert_eq!(back.crawled_pages[0].title, "Home");
         assert_eq!(back.crawl_items.len(), 1);
         assert_eq!(back.crawl_items[0].note.as_deref(), Some("crawl"));

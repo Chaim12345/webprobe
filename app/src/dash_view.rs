@@ -142,7 +142,7 @@ pub struct DashView {
     pub new_live_open: bool,
     pub new_live: webprobe_core::net::LiveTask,
     pub new_live_scope: usize,
-    pub new_live_custom: String,
+    pub new_live_custom: webprobe_core::net::ScopeRules,
     /// New live task > Resource pool: the pool to create; None uses the
     /// named one below, or the default one.
     pub new_live_pool: Option<webprobe_core::resource_pool::NewPool>,
@@ -204,7 +204,7 @@ impl Default for DashView {
             new_live_open: false,
             new_live: crate::live_task_ui::draft(),
             new_live_scope: 0,
-            new_live_custom: String::new(),
+            new_live_custom: Default::default(),
             new_live_pool: None,
             new_live_existing: None,
             attacks: Default::default(),
