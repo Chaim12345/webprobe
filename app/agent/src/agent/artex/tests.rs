@@ -371,9 +371,19 @@ fn history_search_returns_comments_and_scripts_whole() {
         content["findings"],
         json!([{
             "text": script,
+            "bytes": script.len(),
+            "truncated": false,
             "urls": ["https://a.example/1.js", "https://a.example/3.js"],
             "whole": true,
         }])
+    );
+    let result = call(json!({ "q": "", "kind": "scripts", "whole": true, "max_bytes": 5 }));
+    let cut: serde_json::Value =
+        serde_json::from_str(result["content"].as_str().unwrap_or("null")).unwrap();
+    let first = &cut["findings"][0];
+    assert_eq!(
+        (&first["text"], &first["truncated"], &first["bytes"]),
+        (&json!("var a"), &json!(true), &json!(script.len()))
     );
     assert!(content.get("hits").is_none(), "{content}");
     let refused = call(json!({ "q": "x", "whole": true }));

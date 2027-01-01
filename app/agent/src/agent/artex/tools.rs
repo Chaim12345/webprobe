@@ -425,6 +425,7 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                     ),
                     "source": str_prop("of HTTP history (tool proxy), only rows from this source: proxy, scanner or crawler; default every row"),
                     "whole": bool_prop("with kind comments or scripts: return `findings` instead of `hits`, each text once and uncut with the urls it is at; a hit's excerpt ends after 1000 characters"),
+                    "max_bytes": int_prop("with whole: bound for each text, default 262144; one that is cut has `truncated` true"),
                 }),
                 &["q"],
             ),
@@ -685,10 +686,15 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
     });
     match outcome {
         Ok(summary) if whole => {
+            let max = args.get("max_bytes").and_then(serde_json::Value::as_u64);
+            let max = max.map_or(262_144, |n| usize::try_from(n).unwrap_or(usize::MAX));
             let mut findings = Vec::new();
             let read = crate::search::export::findings(ctx.shared, &listed, true, &mut |found| {
+                let end = found.text.floor_char_boundary(max);
                 findings.push(json!({
-                    "text": found.text,
+                    "text": &found.text[..end],
+                    "bytes": found.text.len(),
+                    "truncated": end < found.text.len(),
                     "urls": found.urls,
                     "whole": found.whole,
                 }));
