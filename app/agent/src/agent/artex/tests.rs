@@ -334,6 +334,62 @@ fn catalog_lists_and_dispatches_tools() {
     );
 }
 
+/// #2472: a comment or script longer than an excerpt comes whole, once, with
+/// every address in scope that has it.
+#[test]
+fn history_search_returns_comments_and_scripts_whole() {
+    let shared = Shared::in_memory();
+    let script = format!("{}\r\nlast();", "var a = 1;\r\n".repeat(300));
+    for (id, host) in [(1u64, "a.example"), (2, "b.example"), (3, "a.example")] {
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: host.into(),
+            port: 443,
+            https: true,
+            path: format!("/{id}.js"),
+            status: "200".into(),
+            req_raw: format!("GET /{id}.js HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\r\n{script}")
+                    .into_bytes()
+                    .into(),
+            ),
+            ..Default::default()
+        });
+    }
+    let call = |args: serde_json::Value| {
+        let origins = ["https://a.example".to_string()];
+        super::catalog::call(&shared, 1, "test", "goal", &origins, "history_search", args)
+    };
+    let result = call(json!({ "q": "", "kind": "scripts", "whole": true }));
+    let content: serde_json::Value =
+        serde_json::from_str(result["content"].as_str().unwrap_or("null")).unwrap();
+    assert_eq!(
+        content["findings"],
+        json!([{
+            "text": script,
+            "bytes": script.len(),
+            "truncated": false,
+            "urls": ["https://a.example/1.js", "https://a.example/3.js"],
+            "whole": true,
+        }])
+    );
+    let result = call(json!({ "q": "", "kind": "scripts", "whole": true, "max_bytes": 5 }));
+    let cut: serde_json::Value =
+        serde_json::from_str(result["content"].as_str().unwrap_or("null")).unwrap();
+    let first = &cut["findings"][0];
+    assert_eq!(
+        (&first["text"], &first["truncated"], &first["bytes"]),
+        (&json!("var a"), &json!(true), &json!(script.len()))
+    );
+    assert!(content.get("hits").is_none(), "{content}");
+    let refused = call(json!({ "q": "x", "whole": true }));
+    assert_eq!(refused["ok"], false, "{refused}");
+}
+
 /// #1706: `history_search` runs the Search engine. The old arguments keep
 /// their meaning, the new ones reach the engine, and the task scope stays a
 /// boundary.

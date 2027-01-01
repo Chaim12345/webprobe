@@ -24,8 +24,11 @@ pub enum LiveKind {
 pub enum LiveUrlScope {
     Everything,
     Suite,
-    /// URL prefixes ("https://host/path"); a blank line takes nothing.
+    /// URL prefixes ("https://host/path"); a blank line takes nothing. What
+    /// custom scopes were before they had rules; tasks saved then keep theirs.
     Custom(Vec<String>),
+    /// Include and exclude rules, as the suite scope has.
+    Own(ScopeRules),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -78,10 +81,9 @@ pub struct LiveCrawlOptions {
     pub add_urls_in_scope: bool,
     pub add_same_domain: bool,
     pub add_all_urls: bool,
-    /// Add the submissions of the response's GET forms (off by default, as
-    /// in Burp): the action with the fields' page values as the query. A
-    /// form's bare action is a link already. They pass the same domain and
-    /// scope filter as links.
+    /// Add the submissions of the response's forms (off by default, as in
+    /// Burp): a GET form's as a link, a POST form's as a [`FoundForm`]. They
+    /// pass the same domain and scope filter as links.
     pub add_form_submissions: bool,
 }
 
@@ -153,94 +155,42 @@ impl LiveCrawlOptions {
     }
 }
 
-/// The URL scope a `crawler.live_passive_crawl` object gives a live task:
-/// `scope_type` "suite" is suite scope; "custom" is the enabled include
-/// prefixes of `custom_scope` (simple mode). None when the object names no
-/// scope, or one a live task cannot hold (advanced mode, exclusions).
-pub fn live_crawl_scope(v: &serde_json::Value) -> Option<LiveUrlScope> {
-    match v.get("scope_type")?.as_str()? {
-        "suite" => Some(LiveUrlScope::Suite),
-        "custom" => {
-            let custom = v.get("custom_scope")?;
-            let advanced = custom
-                .get("advanced_mode")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let excludes = custom
-                .get("exclude")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|e| !e.is_empty());
-            if advanced || excludes {
-                return None;
-            }
-            let prefixes = custom
-                .get("include")?
-                .as_array()?
-                .iter()
-                .filter(|e| e.get("enabled").and_then(serde_json::Value::as_bool) != Some(false))
-                .filter_map(|e| e.get("prefix").and_then(serde_json::Value::as_str))
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(str::to_string)
-                .collect();
-            Some(LiveUrlScope::Custom(prefixes))
-        }
-        _ => None,
-    }
+/// What submitting the forms of a page would request.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FormTargets {
+    /// GET forms, as links: (origin, host, path), with the fields' page values
+    /// as the query. (A form's bare action is already one of the page's links.)
+    pub links: Vec<(String, String, String)>,
+    /// POST forms, with the host each goes to.
+    pub posts: Vec<(String, FoundForm)>,
 }
 
-/// The submissions of the GET forms in `resp`, the page at `page_url`, as
-/// (origin, host, path): the action with the fields' page values as the
-/// query. (A form's bare action is already one of the page's links.)
-pub fn form_targets(page_url: &str, resp: &[u8]) -> Vec<(String, String, String)> {
-    let parts = util::parse_http(resp);
-    let ct = util::get_header(&parts.headers, "Content-Type")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if !ct.contains("html") {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]);
-    let low = text.to_ascii_lowercase();
-    let enc = |s: &str| -> String {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    (b as char).to_string()
-                }
-                b' ' => "+".into(),
-                _ => format!("%{b:02X}"),
-            })
-            .collect()
-    };
-    let mut out = Vec::new();
-    for f in webprobe_support::html_forms::forms(&text, &low) {
-        let abs = webprobe_support::html_forms::resolve_action(page_url, &f.action);
-        let abs = abs.split('#').next().unwrap_or("").to_string();
-        let Some(bits) = url_bits(&abs) else { continue };
-        let default = if bits.scheme == "https" { 443 } else { 80 };
-        let origin = if bits.port == default {
-            format!("{}://{}", bits.scheme, bits.host)
-        } else {
-            format!("{}://{}:{}", bits.scheme, bits.host, bits.port)
-        };
-        if f.method_post || f.fields.is_empty() {
+/// The submissions of the forms in `resp`, the page at `path` of `origin`,
+/// with the values that the page gives the fields.
+pub fn form_targets(origin: &str, path: &str, resp: &[u8]) -> FormTargets {
+    let mut out = FormTargets::default();
+    for form in webprobe_crawl::page_forms::page_forms(origin, path, resp) {
+        let Some(bits) = url_bits(&form.spec.action) else {
             continue;
-        }
-        let query: Vec<String> = f
-            .fields
-            .iter()
-            .zip(&f.values)
-            .map(|(n, v)| format!("{}={}", enc(n), enc(v.as_deref().unwrap_or(""))))
-            .collect();
-        let path = format!(
-            "{}?{}",
-            bits.path.split('?').next().unwrap_or("/"),
-            query.join("&")
-        );
-        let t = (origin, bits.host.to_string(), path);
-        if !out.contains(&t) {
-            out.push(t);
+        };
+        let (to, host) = (bits.origin(), bits.host.clone());
+        let Some((path, request)) = form.request_as_page(origin, &format!("{origin}{path}")) else {
+            continue;
+        };
+        if form.spec.method == "POST" {
+            let fields = form.spec.fields.iter().map(|f| f.name.clone()).collect();
+            let form = FoundForm {
+                origin: to,
+                path,
+                fields,
+                request: String::from_utf8_lossy(&request).into_owned(),
+            };
+            out.posts.push((host, form));
+        } else if !form.spec.fields.is_empty() {
+            let link = (to, host, path);
+            if !out.links.contains(&link) {
+                out.links.push(link);
+            }
         }
     }
     out
@@ -273,12 +223,7 @@ pub fn other_origin_links(origin: &str, https: bool, resp: &[u8]) -> Vec<(String
         {
             continue;
         }
-        let default = if bits.scheme == "https" { 443 } else { 80 };
-        let o = if bits.port == default {
-            format!("{}://{}", bits.scheme, bits.host)
-        } else {
-            format!("{}://{}:{}", bits.scheme, bits.host, bits.port)
-        };
+        let o = bits.origin();
         if o.eq_ignore_ascii_case(origin) {
             continue;
         }
@@ -301,6 +246,21 @@ struct UrlBits<'a> {
     host: String,
     port: u16,
     path: &'a str,
+}
+
+impl UrlBits<'_> {
+    /// "scheme://host", with the port when it is not the scheme's own.
+    fn origin(&self) -> String {
+        let default = if self.scheme == "https" { 443 } else { 80 };
+        let host = match self.host.contains(':') {
+            true => format!("[{}]", self.host),
+            false => self.host.clone(),
+        };
+        match self.port == default {
+            true => format!("{}://{host}", self.scheme),
+            false => format!("{}://{host}:{}", self.scheme, self.port),
+        }
+    }
 }
 
 fn url_bits(url: &str) -> Option<UrlBits<'_>> {
@@ -377,6 +337,7 @@ impl LiveTask {
                     .iter()
                     .map(|p| p.trim())
                     .any(|p| !p.is_empty() && url_under(url, p)),
+                LiveUrlScope::Own(scope) => holds(scope, url),
             }
     }
 
@@ -404,7 +365,7 @@ impl LiveTask {
         let scope = match &self.url_scope {
             LiveUrlScope::Everything => "all traffic",
             LiveUrlScope::Suite => "suite scope",
-            LiveUrlScope::Custom(_) => "custom scope",
+            LiveUrlScope::Custom(_) | LiveUrlScope::Own(_) => "custom scope",
         };
         format!("{kind} from {tools} ({scope})")
     }
@@ -927,18 +888,35 @@ pub(super) fn run_added(
             }
         }
         let forms = if opts.reads_forms() {
-            form_targets(&url, resp)
+            form_targets(&origin, &e.path, resp)
         } else {
-            Vec::new()
+            FormTargets::default()
         };
+        let adds_form = |o: &str, path: &str, host: &str| {
+            opts.adds_form(&format!("{o}{path}"), host, &e.host, in_scope)
+        };
+        let posts = forms.posts.into_iter();
+        let posts = posts.filter(|(host, form)| adds_form(&form.origin, &form.path, host));
+        let posts: Vec<_> = posts.map(|(_, form)| form).collect();
+        let filled = {
+            let mut forms = shared.crawl.forms.lock();
+            let was_full = forms.is_full();
+            forms.extend(posts);
+            (forms.is_full() && !was_full).then(|| forms.len())
+        };
+        if let Some(most) = filled {
+            shared.log(&format!(
+                "Live passive crawl: the site map has {most} POST forms, further ones are left out"
+            ));
+        }
         let mut links = shared.crawl.links.lock();
         for (o, host, path) in found {
             if opts.adds_link(&format!("{o}{path}"), &host, &e.host, in_scope) {
                 links.insert((o, path));
             }
         }
-        for (o, host, path) in forms {
-            if opts.adds_form(&format!("{o}{path}"), &host, &e.host, in_scope) {
+        for (o, host, path) in forms.links {
+            if adds_form(&o, &path, &host) {
                 links.insert((o, path));
             }
         }
@@ -951,7 +929,10 @@ pub(super) fn run_added(
 /// Whether `url` is in the suite scope. A scope with no include rule takes
 /// nothing (#1122: no enabled include rule means nothing is in scope).
 fn in_suite_scope(shared: &Shared, url: &str) -> bool {
-    let scope = shared.scope.lock();
+    holds(&shared.scope.lock(), url)
+}
+
+fn holds(scope: &ScopeRules, url: &str) -> bool {
     scope.has_includes() && scope.in_scope(url)
 }
 
@@ -1295,34 +1276,122 @@ mod tests {
         );
     }
 
-    /// `crawler.live_passive_crawl.scope_type` / `custom_scope`: suite
-    /// scope, or the enabled simple-mode include prefixes; advanced mode
-    /// and exclusions are not something a live task holds.
+    /// #2473: a page's POST form is an item that was not requested, once for
+    /// all the pages that have it, and only where links are added too.
     #[test]
-    fn live_crawl_scope_reads_burps_scope_type() {
-        use serde_json::json as j;
+    fn a_post_form_is_found_once_and_never_sent() {
+        crate::scan::register_scan_hooks();
+        let shared = Shared::in_memory();
+        live_tasks(&shared).add(LiveTask {
+            crawl: LiveCrawlOptions {
+                add_form_submissions: true,
+                ..Default::default()
+            },
+            ..task(LiveKind::PassiveCrawl, LiveUrlScope::Everything)
+        });
+        let see = |path: &str, token: &str| {
+            let page = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n\
+                 <form method=post action=/order?step=2><input type=hidden name=token value={token}>\
+                 <input name=city value='Tel Aviv'></form>\
+                 <form method=post action=http://other.test/x><input name=z></form>"
+            );
+            observe_exchange(
+                &shared,
+                &SendContext::capture(),
+                "Repeater",
+                "lab.test",
+                8080,
+                false,
+                format!("GET {path} HTTP/1.1\r\nHost: lab.test:8080\r\n\r\n").as_bytes(),
+                page.as_bytes(),
+            );
+        };
+        see("/cart", "one");
+        see("/basket", "two");
+        let forms = shared.crawl.forms.lock().clone();
+        let forms: Vec<_> = forms.iter().collect();
+        assert_eq!(forms.len(), 1, "{forms:?}");
+        let form = forms[0];
         assert_eq!(
-            live_crawl_scope(&j!({"scope_type": "suite", "custom_scope": {"include": []}})),
-            Some(LiveUrlScope::Suite)
+            (form.origin.as_str(), form.path.as_str()),
+            ("http://lab.test:8080", "/order?step=2")
         );
-        assert_eq!(
-            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
-                "advanced_mode": false, "exclude": [],
-                "include": [{"enabled": true, "prefix": "https://a.test/api"},
-                            {"enabled": false, "prefix": "https://b.test/"}]}})),
-            Some(LiveUrlScope::Custom(vec!["https://a.test/api".into()]))
+        assert!(
+            form.request
+                .starts_with("POST /order?step=2 HTTP/1.1\r\nHost: lab.test:8080\r\n"),
+            "{}",
+            form.request
         );
-        assert_eq!(
-            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
-                "advanced_mode": true, "include": []}})),
-            None
+        assert!(
+            form.request
+                .contains("\r\nContent-Type: application/x-www-form-urlencoded\r\n"),
+            "{}",
+            form.request
         );
-        assert_eq!(
-            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
-                "include": [], "exclude": [{"enabled": true, "prefix": "https://a.test/x"}]}})),
-            None
+        assert!(
+            form.request.ends_with("\r\n\r\ntoken=one&city=Tel+Aviv"),
+            "{}",
+            form.request
         );
-        assert_eq!(live_crawl_scope(&j!({"add_links": true})), None);
+        assert!(shared.history.is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_form_that_goes_to_an_ipv6_address_keeps_its_brackets() {
+        let page = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n\
+            <form method=post action=http://[::1]:8080/x><input name=a></form>\
+            <form action=https://[::1]/y><input name=b></form>";
+        let found = form_targets("http://lab.test", "/", page);
+        assert_eq!(found.posts[0].1.origin, "http://[::1]:8080");
+        assert_eq!(found.links[0].0, "https://[::1]");
+    }
+
+    /// #2473: a custom scope has include and exclude rules, and is saved with
+    /// them. A task saved with prefixes reads as it was.
+    #[test]
+    fn a_custom_scope_leaves_out_what_its_exclude_rules_name() {
+        let own = |rules| LiveUrlScope::Own(ScopeRules::new(rules));
+        let t = task(
+            LiveKind::Audit,
+            own(vec![
+                ScopeRule::for_prefix("https://h.test/", true),
+                ScopeRule::for_prefix("https://h.test/logout", false),
+            ]),
+        );
+        let check = |t: &LiveTask| {
+            assert!(t.accepts("Repeater", "https://h.test/a", false));
+            assert!(!t.accepts("Repeater", "https://h.test/logout", true));
+            assert!(!t.accepts("Repeater", "https://other.test/a", true));
+        };
+        check(&t);
+        let back: LiveTask = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+        check(&back);
+        // Nothing but excludes, and no rule at all, take nothing.
+        for rules in [
+            vec![ScopeRule::for_prefix("https://h.test/logout", false)],
+            Vec::new(),
+        ] {
+            let t = task(LiveKind::Audit, own(rules));
+            assert!(!t.accepts("Repeater", "https://h.test/a", true));
+        }
+        let advanced = AdvancedScopeRule {
+            enabled: true,
+            include: true,
+            protocol: ScopeProtocol::Https,
+            host: "^h\\.test$".into(),
+            port: String::new(),
+            file: "^/api".into(),
+        };
+        let scope = ScopeRules::with_advanced(Vec::new(), vec![advanced], true);
+        let t = task(LiveKind::Audit, LiveUrlScope::Own(scope));
+        let back: LiveTask = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+        assert!(back.accepts("Repeater", "https://h.test/api/1", false));
+        assert!(!back.accepts("Repeater", "http://h.test/api/1", false));
+        let old: LiveUrlScope = serde_json::from_str(r#"{"Custom":["https://h.test/a"]}"#).unwrap();
+        assert_eq!(old, LiveUrlScope::Custom(vec!["https://h.test/a".into()]));
     }
 
     /// #1028 review: a custom prefix matches at URL boundaries.

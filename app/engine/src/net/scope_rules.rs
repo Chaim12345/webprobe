@@ -8,7 +8,7 @@
 pub const NEVER_MATCHING: &str = "[^\\s\\S]";
 
 /// Target scope entry. Include=false excludes a matching location.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScopeRule {
     pub enabled: bool,
     pub include: bool,
@@ -119,7 +119,7 @@ pub fn burp_prefix_of(rule: &ScopeRule) -> Option<(String, bool)> {
 
 /// The protocol an advanced scope rule applies to (Burp's `burp.Zik7.ZcT`
 /// index: 0 any, 1 HTTP, 2 HTTPS; build 51467).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScopeProtocol {
     #[default]
     Any,
@@ -128,6 +128,7 @@ pub enum ScopeProtocol {
     /// A name that is none of the three (a hand-edited file). Not offered in
     /// the rule table. An include rule with it matches nothing; an exclude
     /// rule with it matches every protocol, so neither widens the scope.
+    #[serde(other)]
     Unknown,
 }
 
@@ -186,7 +187,7 @@ impl ScopeProtocol {
 /// advanced list that means the invalid expression matches everything, so the
 /// rule excludes on its other fields (#737 H2). The simple list keeps the
 /// #246 ruling: an invalid exclude excludes nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AdvancedScopeRule {
     pub enabled: bool,
     pub include: bool,
@@ -833,6 +834,51 @@ impl PartialEq for ScopeRules {
         self.rules == other.rules
             && self.advanced_mode == other.advanced_mode
             && self.advanced == other.advanced
+    }
+}
+
+impl Eq for ScopeRules {}
+
+impl std::fmt::Debug for ScopeRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopeRules")
+            .field("rules", &self.rules)
+            .field("advanced_mode", &self.advanced_mode)
+            .field("advanced", &self.advanced)
+            .finish()
+    }
+}
+
+/// A scope as it is saved: its two lists and which of them decides.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedScope<'a> {
+    #[serde(default)]
+    rules: std::borrow::Cow<'a, [ScopeRule]>,
+    #[serde(default)]
+    advanced_mode: bool,
+    #[serde(default)]
+    advanced: std::borrow::Cow<'a, [AdvancedScopeRule]>,
+}
+
+impl serde::Serialize for ScopeRules {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        SavedScope {
+            rules: (&self.rules).into(),
+            advanced_mode: self.advanced_mode,
+            advanced: (&self.advanced).into(),
+        }
+        .serialize(to)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ScopeRules {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let saved = SavedScope::deserialize(from)?;
+        Ok(Self::with_advanced(
+            saved.rules.into_owned(),
+            saved.advanced.into_owned(),
+            saved.advanced_mode,
+        ))
     }
 }
 

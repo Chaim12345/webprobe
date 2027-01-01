@@ -16,6 +16,19 @@ pub(super) fn kept(text: &str) -> String {
     }
 }
 
+/// Whether [`kept`] left some of a finding out.
+pub(super) fn is_cut(excerpt: &str) -> bool {
+    excerpt.char_indices().nth(KEPT).is_some()
+}
+
+/// Tells a finding from another one that begins alike.
+pub(super) fn mark(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish().max(1)
+}
+
 /// Decoded response: (lower-case content type, body text).
 pub(super) fn response_text(resp: &[u8]) -> (String, String) {
     let norm = webprobe_codec::codec::normalize_response(resp);

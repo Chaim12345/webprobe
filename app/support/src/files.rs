@@ -83,17 +83,35 @@ fn place_with(temporary: &Path, out: &Path, linked: Result<()>) -> Result<()> {
 /// failure leaves the old one as it was. A symlink at `path` is replaced, not
 /// followed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write(path, bytes, false)
+    write(path, false, |file| file.write_all(bytes))
 }
 
 /// [`write_atomic`] for files that hold secrets: only the owner can read the
 /// file, from its creation on (mode 0600). That is so on Unix; elsewhere it has
 /// the folder's permissions.
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write(path, bytes, true)
+    write(path, true, |file| file.write_all(bytes))
 }
 
-fn write(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
+/// [`write_private_atomic`] for what is too large to hold in memory: `fill`
+/// writes it piece by piece, and an error of its own leaves the old file too.
+pub fn write_private_atomic_with<T>(
+    path: &Path,
+    fill: impl FnOnce(&mut dyn std::io::Write) -> Result<T>,
+) -> Result<T> {
+    write(path, true, |file| {
+        let mut buffered = std::io::BufWriter::new(file);
+        let filled = fill(&mut buffered)?;
+        buffered.flush()?;
+        Ok(filled)
+    })
+}
+
+fn write<T>(
+    path: &Path,
+    private: bool,
+    fill: impl FnOnce(&mut std::fs::File) -> Result<T>,
+) -> Result<T> {
     if path.file_name().is_none() {
         return Err(Error::new(ErrorKind::InvalidInput, "no file name"));
     }
@@ -107,12 +125,13 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             }
         }
-        file.write_all(bytes)?;
-        file.sync_all()
+        let filled = fill(&mut file)?;
+        file.sync_all()?;
+        Ok(filled)
     })();
     drop(file);
     written
-        .and_then(|()| replace(&temporary, path))
+        .and_then(|filled| replace(&temporary, path).map(|()| filled))
         .inspect_err(|_| {
             let _ = remove(&temporary);
         })
@@ -252,6 +271,29 @@ mod tests {
     }
 
     /// #1838: a new project on a drive without hard links.
+    #[test]
+    fn a_file_written_in_pieces_replaces_the_old_one_only_when_it_is_whole() {
+        let folder = Folder::new();
+        let path = folder.file("out.txt", "old");
+        let failed: Result<()> = write_private_atomic_with(&path, |out| {
+            out.write_all(b"half")?;
+            Err(Error::other("stopped"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(text(&path), "old");
+        let pieces = write_private_atomic_with(&path, |out| {
+            out.write_all(b"one ")?;
+            out.write_all(b"two")?;
+            Ok(2)
+        });
+        assert_eq!(pieces.unwrap(), 2);
+        assert_eq!(text(&path), "one two");
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
+
     #[test]
     fn a_file_is_placed_without_hard_links_and_never_over_another() {
         let no_links = || Err(ErrorKind::Unsupported.into());

@@ -67,7 +67,7 @@ mod authz_tests;
 #[cfg(test)]
 mod frame_cost;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod tls_column_tests;
 

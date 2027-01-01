@@ -250,7 +250,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         // #1028: Burp's dialog, not a switch on the built-in task.
                         app.dash.new_live = crate::live_task_ui::draft();
                         app.dash.new_live_scope = 0;
-                        app.dash.new_live_custom.clear();
+                        app.dash.new_live_custom = Default::default();
                         app.dash.new_live_pool = None;
                         app.dash.new_live_existing = None;
                         app.dash.new_live_open = true;
@@ -2582,10 +2582,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 .size(12.0)
                                 .color(theme::ink_hint()),
                             );
-                            for (origin, path) in links.iter() {
-                                let label = format!("{origin}{path}");
-                                let sel = app.target.node.as_ref()
-                                    == Some(&(origin.clone(), path.clone()));
+                            for item in links.iter() {
+                                let label = match item.form {
+                                    Some(_) => format!("{}  (form)", item.url()),
+                                    None => item.url(),
+                                };
+                                let node = Some((item.origin.clone(), item.path.clone()));
+                                let sel = app.target.node == node;
                                 if ui
                                     .selectable_label(
                                         sel,
@@ -2593,7 +2596,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     )
                                     .clicked()
                                 {
-                                    let node = Some((origin.clone(), path.clone()));
                                     app.target.links.node_picked(&app.target.node, &node);
                                     app.target.node = node;
                                 }
@@ -3640,7 +3642,9 @@ pub(crate) fn site_tree_matching(
         .filter_map(|key| items.row(key))
         .map(|e| (crate::site_index::origin_of(&e), e.path().to_string()));
     let mut out = std::collections::BTreeMap::new();
-    for (origin, path) in items.chain(contents.links.iter().cloned()) {
+    let found = contents.links.iter();
+    let found = found.map(|item| (item.origin.clone(), item.path.clone()));
+    for (origin, path) in items.chain(found) {
         if !format!("{origin}{path}")
             .to_ascii_lowercase()
             .contains(&query)

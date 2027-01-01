@@ -9,11 +9,14 @@
 //! search can go on with what is new since ([`watch`]).
 
 mod address;
+pub mod export;
 mod find;
 mod params;
 mod service;
 pub mod watch;
 
+#[cfg(test)]
+mod export_tests;
 #[cfg(test)]
 mod kind_tests;
 
@@ -343,6 +346,9 @@ pub struct SearchHit {
     /// The match with a little of the text around it; empty for a negative
     /// match.
     pub excerpt: String,
+    /// For a comment or a script: the mark of its whole text, of which
+    /// `excerpt` may be the beginning only. 0 for everything else.
+    pub mark: u64,
     /// For an HTTP history row: the tool it came from (#1666).
     pub history_source: Option<webprobe_support::hist::HistSource>,
 }
@@ -511,13 +517,10 @@ fn find_in_exchange(
 }
 
 /// Positive or negative verdict for one item: `Some` when it is a hit.
-fn verdict(
-    opts: &SearchOptions,
-    found: Option<(MatchLocation, String)>,
-) -> Option<(Option<MatchLocation>, String)> {
+fn verdict(opts: &SearchOptions, found: Option<(MatchLocation, String)>) -> Option<Found> {
     match (found, opts.negative_match) {
-        (Some((loc, text)), false) => Some((Some(loc), text)),
-        (None, true) => Some((None, String::new())),
+        (Some((loc, text)), false) => Some((Some(loc), text, 0)),
+        (None, true) => Some((None, String::new(), 0)),
         _ => None,
     }
 }
@@ -545,8 +548,9 @@ struct Query {
     target: Option<Address>,
 }
 
-/// What was found in one item: where, and the text around it or the finding.
-type Found = (Option<MatchLocation>, String);
+/// What was found in one item: where, the text around it or the finding, and
+/// the finding's [`SearchHit::mark`].
+type Found = (Option<MatchLocation>, String, u64);
 
 impl Query {
     fn new(opts: SearchOptions) -> Result<Query, SearchError> {
@@ -586,7 +590,7 @@ impl Query {
         let listed = |place: MatchLocation, all: Vec<String>| -> Vec<Found> {
             all.into_iter()
                 .filter(|text| self.matcher.find(text.as_bytes()).is_some())
-                .map(|text| (Some(place), find::kept(&text)))
+                .map(|text| (Some(place), find::kept(&text), find::mark(&text)))
                 .collect()
         };
         let read = || response.map(find::response_text);
@@ -607,14 +611,14 @@ impl Query {
             SearchKind::References => (self.target.as_ref())
                 .zip(response)
                 .and_then(|(target, response)| find::reference_in(target, service, path, response))
-                .map(|found| (Some(MatchLocation::Reference), found))
+                .map(|found| (Some(MatchLocation::Reference), found, 0))
                 .into_iter()
                 .collect(),
             SearchKind::Parameters => (params::params_of(request).into_iter())
                 .filter(|param| self.has_param(param))
                 .map(|param| {
                     let text = find::kept(&format!("{}={}", param.name, param.value));
-                    (Some(MatchLocation::Parameter(param.place)), text)
+                    (Some(MatchLocation::Parameter(param.place)), text, 0)
                 })
                 .collect(),
         }
@@ -723,7 +727,7 @@ impl Seen {
                 SearchKind::Parameters => hit.url.split('?').next().unwrap_or_default(),
                 _ => &hit.url,
             };
-            (url, hit.location, &hit.excerpt).hash(&mut key);
+            (url, hit.location, &hit.excerpt, hit.mark).hash(&mut key);
             match kind {
                 SearchKind::Text => (&hit.method, &hit.status, hit.length).hash(&mut key),
                 SearchKind::Parameters => hit.method.hash(&mut key),
@@ -814,10 +818,11 @@ impl Run<'_> {
 
     /// `hit` for each of `found`, which has their place and text.
     fn emit_all(&mut self, hit: SearchHit, found: Vec<Found>) {
-        for (location, excerpt) in found {
+        for (location, excerpt, mark) in found {
             self.emit(SearchHit {
                 location,
                 excerpt,
+                mark,
                 ..hit.clone()
             });
         }
@@ -935,6 +940,7 @@ impl Run<'_> {
             },
             location: None,
             excerpt: String::new(),
+            mark: 0,
             history_source: Some(e.source),
         };
         self.emit_all(hit, found);
@@ -991,6 +997,7 @@ impl Run<'_> {
                             length: response.as_deref().map_or(0, <[u8]>::len),
                             location: None,
                             excerpt: String::new(),
+                            mark: 0,
                             history_source: None,
                         };
                         self.emit_all(hit, found);
@@ -1046,6 +1053,7 @@ impl Run<'_> {
                             length: response.map_or(0, <[u8]>::len),
                             location: None,
                             excerpt: String::new(),
+                            mark: 0,
                             history_source: None,
                         };
                         self.emit_all(hit, found);
@@ -1113,7 +1121,7 @@ impl Run<'_> {
                             }
                         }
                     }
-                    if let Some((location, excerpt)) = verdict(&self.query.opts, found) {
+                    if let Some((location, excerpt, mark)) = verdict(&self.query.opts, found) {
                         let ev = issue.evidence.get(evidence);
                         let (port, https) = service::given(&issue).unwrap_or_else(|| {
                             let seen = services.get_or_insert_with(|| SeenServices::of(shared));
@@ -1142,6 +1150,7 @@ impl Run<'_> {
                                 .map_or(0, <[u8]>::len),
                             location,
                             excerpt,
+                            mark,
                             history_source: None,
                         });
                     }
@@ -1187,7 +1196,7 @@ impl Run<'_> {
                         .flatten()
                         .map(|(s, e)| (loc, excerpt(&w.payload, s, e)))
                 };
-                if let Some((location, excerpt)) = verdict(opts, found) {
+                if let Some((location, excerpt, mark)) = verdict(opts, found) {
                     self.emit(SearchHit {
                         source: SearchSource::WebSockets,
                         id: w.id,
@@ -1203,6 +1212,7 @@ impl Run<'_> {
                         length: w.payload.len(),
                         location,
                         excerpt,
+                        mark,
                         history_source: None,
                     });
                 }

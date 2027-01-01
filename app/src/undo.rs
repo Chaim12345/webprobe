@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use webprobe_core::history::{ProxyHistory, Row};
+use webprobe_core::net::FoundForm;
 use webprobe_core::util::plurals;
 
 use crate::App;
@@ -27,6 +28,8 @@ enum Deleted {
         crawl: Placed<Row>,
         /// Paths the site map knew from links alone: (origin, path).
         links: Vec<(String, String)>,
+        /// Likewise, forms.
+        forms: Vec<FoundForm>,
     },
     Issues(Placed<ScanIssue>),
     /// In the order they were taken out.
@@ -56,7 +59,7 @@ pub(crate) fn delete_rows(app: &mut App, ids: &[u64], crawl_ids: &[u64]) -> usiz
     };
     let history = take(&app.shared.history, ids);
     let crawl = take(&app.shared.crawl.items, crawl_ids);
-    offer_rows(app, history, crawl, Vec::new())
+    offer_rows(app, history, crawl, Vec::new(), Vec::new())
 }
 
 /// Delete the part of the site map that `row` and `link` (origin, path)
@@ -76,7 +79,8 @@ pub(crate) fn delete_branch(
         }
         gone
     };
-    offer_rows(app, history, crawl, links)
+    let forms = app.shared.crawl.forms.lock().take(link);
+    offer_rows(app, history, crawl, links, forms)
 }
 
 fn offer_rows(
@@ -84,14 +88,16 @@ fn offer_rows(
     history: Placed<Row>,
     crawl: Placed<Row>,
     links: Vec<(String, String)>,
+    forms: Vec<FoundForm>,
 ) -> usize {
     let n = history.len() + crawl.len();
-    if n == 0 && links.is_empty() {
+    let found = links.len() + forms.len();
+    if n == 0 && found == 0 {
         return 0;
     }
     rows_changed(app);
     let text = if n == 0 {
-        plurals(format!("Deleted {} link(s)", links.len()))
+        plurals(format!("Deleted {found} found item(s)"))
     } else {
         plurals(format!("Deleted {n} item(s)"))
     };
@@ -99,6 +105,7 @@ fn offer_rows(
         history,
         crawl,
         links,
+        forms,
     };
     offer(app, text, deleted);
     n
@@ -160,17 +167,19 @@ pub(crate) fn poll(app: &mut App) {
                 history,
                 crawl,
                 links,
+                forms,
             } => {
                 let rows = history.len() + crawl.len();
-                let known = links.len();
+                let known = links.len() + forms.len();
                 app.shared.crawl.links.lock().extend(links);
+                app.shared.crawl.forms.lock().extend(forms);
                 let mut restored = app.shared.history.restore(history);
                 if !crawl.is_empty() {
                     restored += app.shared.crawl.items.restore(crawl);
                 }
                 rows_changed(app);
                 if rows == 0 {
-                    ("link", known, known)
+                    ("found item", known, known)
                 } else {
                     ("item", restored, rows)
                 }
@@ -316,12 +325,20 @@ mod tests {
         }
         let link = ("http://h.test".to_string(), "/linked".to_string());
         app.shared.crawl.links.lock().insert(link.clone());
+        app.shared.crawl.forms.lock().add(FoundForm {
+            origin: link.0.clone(),
+            path: "/order".into(),
+            fields: Vec::new(),
+            request: "POST /order HTTP/1.1\r\n\r\n".into(),
+        });
         assert_eq!(delete_branch(&mut app, |e| e.id == 1, |_, _| true), 1);
         assert_eq!(app.shared.history.len(), 1);
         assert!(app.shared.crawl.links.lock().is_empty());
+        assert!(app.shared.crawl.forms.lock().is_empty());
         assert!(undo(&mut app));
         assert_eq!(app.shared.history.len(), 2);
         assert!(app.shared.crawl.links.lock().contains(&link));
+        assert_eq!(app.shared.crawl.forms.lock().len(), 1);
     }
 
     /// What was deleted belongs to its project: once another one is open,

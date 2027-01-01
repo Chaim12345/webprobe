@@ -98,6 +98,12 @@ Two things to know:
   `location` and `excerpt`; the answer also says how many items were
   `searched` and whether it was `truncated` at the limit. An invalid
   regular expression, address, kind or tool name is an error.
+  With `kind` `comments` or `scripts`, `whole` gives `findings` instead of
+  `hits`: each text once and uncut (`text`), the addresses it is at (`urls`),
+  and `whole`, which is false when the rest of a long text could not be read
+  any more. `limit` counts the hits before the same texts are put together.
+  `max_bytes` (default 262144) bounds each text; `bytes` is its full size
+  and `truncated` says that the bound cut it.
 - **History rows have a source.** HTTP history holds the proxied exchanges
   and, while "Add scanner and crawler requests to HTTP history" is on (see
   below), the requests the Scanner and its crawl sent. `history_rows` gives

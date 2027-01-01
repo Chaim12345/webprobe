@@ -204,6 +204,8 @@ fn forms(html: &str) -> Vec<PageForm> {
                     minlength: tag.get("minlength").unwrap_or_default().to_string(),
                     maxlength: tag.get("maxlength").unwrap_or_default().to_string(),
                     accept: tag.get("accept").unwrap_or_default().to_string(),
+                    checked: tag.get("checked").is_some(),
+                    picked: None,
                 });
             }
             "select" => {
@@ -211,6 +213,7 @@ fn forms(html: &str) -> Vec<PageForm> {
                     name: tag.get("name").unwrap_or_default().to_string(),
                     kind: "select".into(),
                     value: String::new(),
+                    picked: tag.get("multiple").map(|_| Vec::new()),
                     ..Default::default()
                 };
                 let off = tag.get("disabled").is_some();
@@ -223,6 +226,11 @@ fn forms(html: &str) -> Vec<PageForm> {
                         decoded(html[i..end].trim())
                     };
                     let value = tag.get("value").map_or_else(text, str::to_string);
+                    if let Some(picked) = &mut field.picked
+                        && tag.get("selected").is_some()
+                    {
+                        picked.push(value.clone());
+                    }
                     // The first option is chosen unless another says so.
                     if tag.get("selected").is_some() || field.opts.is_empty() {
                         field.value = value.clone();
@@ -317,13 +325,17 @@ pub fn page_forms(origin: &str, req_path: &str, resp: &[u8]) -> Vec<PageForm> {
 }
 
 impl PageForm {
-    /// What the form sends, filled in as the browser's crawl fills it and
-    /// submitted with its submit button number `button`.
-    fn entries(&self, origin: &str, button: usize) -> Vec<(&FormField, String)> {
-        let plan = form_plan(&self.spec, true, origin);
+    /// What the form sends, submitted with its submit button number `button`:
+    /// filled in as the browser's crawl fills it, or as the page left it.
+    fn entries(&self, origin: &str, button: usize, fill: bool) -> Vec<(&FormField, String)> {
+        let plan = form_plan(&self.spec, fill, origin);
         let mut submits = 0;
         let mut out = Vec::new();
         for (i, field) in self.spec.fields.iter().enumerate() {
+            if let (false, Some(picked)) = (fill, &field.picked) {
+                out.extend(picked.iter().map(|value| (field, value.clone())));
+                continue;
+            }
             let filled = plan.iter().find(|(at, ..)| *at == i);
             let value = match field.kind.as_str() {
                 "reset" | "button" | "image" => continue,
@@ -335,13 +347,14 @@ impl PageForm {
                     field.value.clone()
                 }
                 "checkbox" | "radio" => match (filled, field.value.as_str()) {
-                    (None, _) => continue,
+                    (None, _) if fill || !field.checked => continue,
                     (_, "") => "on".to_string(),
                     (_, value) => value.to_string(),
                 },
                 "select" if field.opts.is_empty() => continue,
                 // A form that does not carry files sends the name alone.
-                "file" => upload_for(&field.accept).name,
+                "file" if fill => upload_for(&field.accept).name,
+                "file" => String::new(),
                 _ => filled.map_or_else(|| field.value.clone(), |(_, value, _)| value.clone()),
             };
             out.push((field, value));
@@ -362,8 +375,23 @@ impl PageForm {
         page: &str,
         button: usize,
     ) -> Option<(String, Vec<u8>)> {
+        self.build(origin, page, button, true)
+    }
+
+    /// The request a user would send who changes nothing in the form.
+    pub fn request_as_page(&self, origin: &str, page: &str) -> Option<(String, Vec<u8>)> {
+        self.build(origin, page, 0, false)
+    }
+
+    fn build(
+        &self,
+        origin: &str,
+        page: &str,
+        button: usize,
+        fill: bool,
+    ) -> Option<(String, Vec<u8>)> {
         let mut action = url::Url::parse(&self.spec.action).ok()?;
-        let entries = self.entries(origin, button);
+        let entries = self.entries(origin, button, fill);
         let encoded = || {
             let mut out = url::form_urlencoded::Serializer::new(String::new());
             for (field, value) in &entries {
@@ -402,7 +430,7 @@ impl PageForm {
                     let boundary = format!("----WebProbeForm{:016x}", rand::random::<u64>());
                     (
                         format!("multipart/form-data; boundary={boundary}"),
-                        multipart(&boundary, &entries),
+                        multipart(&boundary, &entries, fill),
                     )
                 }
             };
@@ -426,7 +454,7 @@ fn header_value(url: &str) -> String {
         .collect()
 }
 
-fn multipart(boundary: &str, entries: &[(&FormField, String)]) -> Vec<u8> {
+fn multipart(boundary: &str, entries: &[(&FormField, String)], fill: bool) -> Vec<u8> {
     let mut out = Vec::new();
     for (field, value) in entries {
         // As browsers escape a name.
@@ -434,7 +462,10 @@ fn multipart(boundary: &str, entries: &[(&FormField, String)]) -> Vec<u8> {
         out.extend(
             format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"").into_bytes(),
         );
-        if field.kind == "file" {
+        if field.kind == "file" && !fill {
+            // What a browser sends when no file was chosen.
+            out.extend(b"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n");
+        } else if field.kind == "file" {
             let file = upload_for(&field.accept);
             out.extend(
                 format!(
@@ -513,6 +544,24 @@ one &lt; two</textarea>
             "{sent:?}"
         );
         assert!(sent[1].starts_with("POST /a?b=c HTTP/1.1\r\n"), "{sent:?}");
+    }
+
+    #[test]
+    fn a_form_as_the_page_left_it_has_nothing_filled_in() {
+        let html = r#"<form method=post action=/save><input type=hidden name=id value=7>
+            <input name=email><input type=checkbox name=news checked>
+            <input type=checkbox name=terms><input type=radio name=c value=1>
+            <input type=radio name=c value=2 checked><input type=file name=f>
+            <select name=s><option>A<option selected>B</select>
+            <select name=m multiple><option selected>1<option>2<option selected>3</select>
+            <select name=none multiple><option>1</select></form>"#;
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{html}");
+        let form = page_forms(ORIGIN, "/", resp.as_bytes()).remove(0);
+        let (target, raw) = form.request_as_page(ORIGIN, "http://shop.test/").unwrap();
+        assert_eq!(target, "/save");
+        let raw = String::from_utf8(raw).unwrap();
+        let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert_eq!(body, "id=7&email=&news=on&c=2&f=&s=B&m=1&m=3");
     }
 
     #[test]

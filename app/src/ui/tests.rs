@@ -5248,7 +5248,7 @@ fn comparer_lists_large_items_by_their_start() {
 /// and where its middle is. The screen is wide enough for every Audit items
 /// column.
 #[cfg(test)]
-fn painted_frame(
+pub(crate) fn painted_frame(
     ctx: &egui::Context,
     events: Vec<egui::Event>,
     app: &mut App,
@@ -5289,7 +5289,7 @@ fn painted_at(
 /// A click of `button` on the middle of the painted text `label`, then a few
 /// frames for what it opened to settle. The texts of the last frame.
 #[cfg(test)]
-fn click_text(
+pub(crate) fn click_text(
     ctx: &egui::Context,
     app: &mut App,
     draw: fn(&mut App, &mut egui::Ui),
@@ -5320,7 +5320,7 @@ fn click_text(
 }
 
 #[cfg(test)]
-fn has_text(texts: &[(String, egui::Pos2)], want: &str) -> bool {
+pub(crate) fn has_text(texts: &[(String, egui::Pos2)], want: &str) -> bool {
     texts.iter().any(|(t, _)| t == want)
 }
 

@@ -3140,6 +3140,31 @@ pub fn out_of_scope_from_options(
     })
 }
 
+/// The URL scope a `crawler.live_passive_crawl` object gives a live task: its
+/// `scope_type` is "suite", or "custom" with the rules of `custom_scope`, which
+/// has the form of `target.scope`. None when it names no scope or one that
+/// cannot be read; `notes` has what was left out.
+pub fn live_crawl_scope(
+    crawl: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::LiveUrlScope> {
+    use crate::net::LiveUrlScope;
+    match crawl.get("scope_type")?.as_str()? {
+        "suite" => Some(LiveUrlScope::Suite),
+        "custom" => {
+            let scope = crawl.get("custom_scope")?;
+            let as_target = json!({ "target": { "scope": scope } });
+            let from = notes.len();
+            let scope = scope_from_options(&as_target, notes);
+            for note in notes.iter_mut().skip(from) {
+                *note = note.replace("target.scope", "custom_scope");
+            }
+            scope.map(LiveUrlScope::Own)
+        }
+        _ => None,
+    }
+}
+
 /// Whether a Burp options file has a scope. When it has one and
 /// [`scope_from_options`] gives None, that scope could not be read.
 pub fn names_scope(json: &Value) -> bool {
